@@ -13,6 +13,36 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     weak var hotkeyManager: HotkeyManager?
 
+    // Dictation Setup card
+    let setupEnvironment: VoiceSetupEnvironment
+    let voiceSetupHeadline = DevTypeTheme.makeLabel(
+        "",
+        style: .callout, weight: .semibold,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    lazy var voicePermissionsSection = VoicePermissionsSectionView(
+        statusProvider: setupEnvironment.permissionStatus,
+        requestHandler: setupEnvironment.requestPermission,
+        showsHeader: false,
+        context: {
+            VoicePermissionsSectionView.EngineContext(
+                engine: VoicePreferences.transcriptionEngine,
+                liveRecognitionRequested: VoicePreferences.liveDeliveryMode.usesLiveRecognition
+            )
+        }
+    )
+    lazy var voiceMicrophoneRow = VoiceMicrophoneTestRow(loc: loc)
+    let voiceEngineStepRow = VoiceSetupStepRow(frame: .zero)
+    let voiceTextDeliveryStepRow = VoiceSetupStepRow(frame: .zero)
+    let voiceShortcutStepRow = VoiceSetupStepRow(frame: .zero)
+    /// The last headline that was a verdict rather than "checking".
+    var lastVoiceSetupVerdict: String?
+    var voiceMicrophoneTestTask: Task<Void, Never>?
+    var voiceMicrophoneTestGeneration = 0
+    /// Whether a key is stored, never the key. Read once per reload.
+    lazy var geminiCredential = GeminiCredentialDisplayState.resolve(setupEnvironment.readGeminiKey())
+
     let voiceModelPopup = DevTypeTheme.makePopUpButton()
     let voiceEngines = TranscriptionEngine.allCases
     let voiceTonePopup = DevTypeTheme.makePopUpButton()
@@ -40,6 +70,14 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    let whisperLanguageNotice = DevTypeTheme.makeLabel(
+        "",
+        style: .micro, weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    let whisperMultilingualButton = CapsuleButton(title: "", style: .secondary)
+    var whisperConfigContainer: NSView?
     lazy var whisperProgressRow = AsyncProgressRowView(
         operationCenter: operationCenter,
         kind: .whisperModelDownload,
@@ -77,12 +115,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
-    let voiceEventTapBanner = DevTypeTheme.makeLabel(
-        "",
-        style: .micro, weight: .medium,
-        color: DevTypeTheme.statusOrange,
-        wrapping: true
-    )
+    /// Shown while the dictation shortcut cannot start a dictation, with the reason.
+    let voiceShortcutNoticeRow = VoiceSetupStepRow(frame: .zero)
     let voiceDictionaryTable = NSTableView()
     let voiceDictionaryEmptyLabel = DevTypeTheme.makeLabel(
         "",
@@ -101,8 +135,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceTriggerPhraseField = NSTextField()
     let voiceTriggerActionPopup = DevTypeTheme.makePopUpButton()
     var voiceTriggerEntries: [(phrase: String, action: String)] = []
-    var voiceMicPermissionPill: PillBadgeView?
-    var voiceSpeechPermissionPill: PillBadgeView?
     var voiceEngineInventoryRows: [TranscriptionEngine: AccessibleInventoryRow] = [:]
     var voiceEngineStatusLabels: [TranscriptionEngine: NSTextField] = [:]
     var appleSpeechReadiness: ProviderReadiness?
@@ -130,6 +162,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var geminiKeyStatusPill: PillBadgeView?
     var geminiKeySaveButton: CapsuleButton?
     var geminiKeyDeleteButton: CapsuleButton?
+    var geminiKeySaveAnywayButton: CapsuleButton?
+    var geminiKeyActionBar: AdaptiveButtonBar?
+    var geminiUnverifiedKeyOffer: GeminiUnverifiedKeyOffer?
     var geminiKeyValidationLifecycle = GeminiKeyValidationLifecycle()
     var geminiKeyValidationTask: Task<Void, Never>?
     let geminiConfigContainer = NSStackView()
@@ -231,13 +266,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
         speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
         speechPreviewDebounceDelay: TimeInterval = 0.15,
-        syncedPreferencesStore: SyncedPreferencesStore = .shared
+        syncedPreferencesStore: SyncedPreferencesStore = .shared,
+        setupEnvironment: VoiceSetupEnvironment = .live
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
         self.speechSynthesizer = speechSynthesizer
         self.speechPreviewDebounceDelay = max(0, speechPreviewDebounceDelay)
         self.syncedPreferencesStore = syncedPreferencesStore
+        self.setupEnvironment = setupEnvironment
         super.init()
         wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
         wasAppleSpeechInstallActive = operationCenter.isRunning(.appleSpeechInstall)
@@ -270,6 +307,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         localModelScanTask?.cancel()
         localTTSReadinessTask?.cancel()
         geminiKeyValidationTask?.cancel()
+        voiceMicrophoneTestTask?.cancel()
     }
 
     /// Cancels every view-scoped provider operation this pane owns. Coordinator-owned
@@ -277,6 +315,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     /// closing Preferences and remain observable from the menu bar and reopened Preferences.
     func retireLiveOperations() {
         stopSpeechPreview()
+        cancelMicrophoneTest()
+        lastVoiceSetupVerdict = nil
         appleSpeechReadinessTask?.cancel()
         appleSpeechReadinessTask = nil
         appleSpeechReadinessRefresh.invalidate()
@@ -319,7 +359,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     }
 
     override func build(into stack: NSStackView) {
-        let permCard = makeVoicePermissionCard()
+        let setupCard = makeVoiceSetupCard()
         let modelsCard = makeVoiceModelsCard()
         let localTTSCard = makeLocalTTSCard()
         let optionsCard = makeVoiceOptionsCard()
@@ -331,7 +371,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
         let cards = [
-            permCard,
+            setupCard,
             modelsCard,
             optionsCard,
             historyCard,
@@ -351,28 +391,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     override func reload() {
         guard isViewLoaded else { return }
 
-        let micStatus = DurableVoiceCapture.microphonePermissionStatus()
-        let micPresentation = voicePermissionPresentation(for: micStatus)
-        voiceMicPermissionPill?.update(
-            text: micPresentation.text,
-            tint: micPresentation.color
-        )
-
-        let speechAuthorization = SpeechAuthorization.status()
-        let speechPresentation = voicePermissionPresentation(for: speechAuthorization)
-        voiceSpeechPermissionPill?.update(
-            text: speechPresentation.text,
-            tint: speechPresentation.color
-        )
-
+        let speechAuthorization = setupEnvironment.permissionStatus().speechStatus
         let currentEngine = VoicePreferences.transcriptionEngine
         if let index = TranscriptionEngine.allCases.firstIndex(of: currentEngine) {
             voiceModelPopup.selectItem(at: index)
         }
 
-        // One keychain read per reload, shared by the credential pill and the engine rows.
-        let geminiState = GeminiAPIKeyStore.readState()
-        refreshGeminiCredentialPresentation(state: geminiState)
+        // One keychain read per reload, shared by the credential pill, the engine rows and set-up.
+        refreshGeminiCredentialPresentation(state: setupEnvironment.readGeminiKey())
+        updateGeminiKeySaveAvailability()
         geminiCloudConsentSwitch.state = VoicePreferences.hasCloudAudioConsent ? .on : .off
 
         // A previous capability result may be stale after a locale/TCC/system-resource change.
@@ -381,11 +408,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         localAICorrectionProviderID = nil
         whisperModelStatus = nil
         for engine in voiceEngines {
-            let presentation = voiceEngineStatus(
-                for: engine,
-                speechAuthorization: speechAuthorization,
-                geminiState: geminiState
-            )
+            let presentation = voiceEngineStatus(for: engine, speechAuthorization: speechAuthorization)
             voiceEngineInventoryRows[engine]?.updateStatus(
                 text: presentation.text,
                 color: presentation.color,
@@ -471,6 +494,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
         voiceShortcutRecorder?.setShortcut(HotkeyPreferences.voiceShortcut)
         refreshVoiceTriggerControls()
+        refreshVoiceSetup()
 
         let dict = VoicePreferences.customDictionary
         voiceDictEntries = dict.map { (spoken: $0.key, replacement: $0.value) }.sorted { $0.spoken < $1.spoken }
@@ -496,6 +520,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             // Editing the submitted draft is a newer user action. Cancellation is advisory; the
             // generation gate is what prevents the old response from saving or repainting later.
             invalidateGeminiKeyValidation(resetPresentation: true)
+            updateGeminiKeySaveAvailability()
         } else if field === localLLMEndpointField {
             invalidateLocalModelScan(resetPresentation: true)
         } else if field === localTTSEndpointField {

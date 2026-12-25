@@ -422,6 +422,45 @@ public final class SecretSyncCoordinator {
         }
     }
 
+    /// Re-encrypts the unlocked sync vault under `newPassphrase` on the sync queue, so no push or
+    /// pull runs beside it. On failure the vault keeps its old passphrase.
+    public func changePassphrase(
+        in packageURL: URL,
+        newPassphrase: String,
+        secretStore: SecretStore? = nil,
+        iterations: Int? = nil,
+        completion: @escaping (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void
+    ) {
+        let resolvedIterations = iterations ?? self.iterations
+        cancelPendingDebouncedPush()
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            self.publishState(.syncing)
+            let tombstones = self.tombstoneStore.tombstones(for: packageURL)
+            let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
+                try SecretSyncVault.changePassphrase(
+                    in: packageURL,
+                    newPassphrase: newPassphrase,
+                    snippetStore: self.store,
+                    secretStore: secretStore,
+                    iterations: resolvedIterations,
+                    now: self.nowProvider(),
+                    additionalTombstones: tombstones
+                )
+            }
+            switch outcome {
+            case .success:
+                self.refreshBaselineFromStore(for: packageURL)
+                self.publishState(.idle)
+            case .failure(let error):
+                self.publishState(.error(error as? SecretSyncVault.SyncError))
+            }
+            DispatchQueue.main.async {
+                completion(outcome)
+            }
+        }
+    }
+
     public func disableSync(
         in packageURL: URL,
         secretStore: SecretStore? = nil,

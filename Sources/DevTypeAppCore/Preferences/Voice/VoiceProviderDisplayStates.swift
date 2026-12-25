@@ -73,6 +73,15 @@ enum GeminiValidationDisplayState: CaseIterable, Equatable {
         }
     }
 
+    /// The check could not say whether the key works, so keeping it is the user's call. A key Google
+    /// rejected is never offered.
+    var allowsSavingUnverified: Bool {
+        switch self {
+        case .valid, .invalid: return false
+        case .rateLimited, .quotaExhausted, .networkError: return true
+        }
+    }
+
     var localizationKey: String {
         switch self {
         case .valid: return "prefs.voice.gemini.validation.valid"
@@ -95,6 +104,9 @@ enum AppleSpeechReadinessDisplayState: Equatable {
     case needsPermission
     case denied
     case restricted
+    case needsDownload
+    case downloading
+    case temporarilyUnavailable
     case onDeviceUnavailable
     case buildLacksSpeechAnalyzer
 
@@ -115,8 +127,10 @@ enum AppleSpeechReadinessDisplayState: Equatable {
         case .requiresPermission: return .needsPermission
         case .unsupported(reason: .buildLacksSpeechAnalyzer):
             return .buildLacksSpeechAnalyzer
-        case .downloading, .requiresConfiguration, .temporarilyUnavailable,
-             .incompatible, .corrupt, .unsupported:
+        case .requiresConfiguration(.missingModelDownload): return .needsDownload
+        case .downloading: return .downloading
+        case .temporarilyUnavailable: return .temporarilyUnavailable
+        case .requiresConfiguration, .incompatible, .corrupt, .unsupported:
             return .onDeviceUnavailable
         }
     }
@@ -128,6 +142,9 @@ enum AppleSpeechReadinessDisplayState: Equatable {
         case .needsPermission: return "prefs.voice.speechModels.status.needsSpeech"
         case .denied: return "prefs.voice.speechModels.status.speechDenied"
         case .restricted: return "prefs.voice.speechModels.status.speechRestricted"
+        case .needsDownload: return "prefs.voice.speechModels.status.needsModel"
+        case .downloading: return "prefs.voice.appleAssets.installing"
+        case .temporarilyUnavailable: return "prefs.voice.speechModels.status.temporarilyUnavailable"
         case .onDeviceUnavailable:
             return "prefs.voice.speechModels.status.onDeviceUnavailable"
         case .buildLacksSpeechAnalyzer:
@@ -137,9 +154,11 @@ enum AppleSpeechReadinessDisplayState: Equatable {
 
     var tintRole: TintRole {
         switch self {
-        case .checking: return .checking
+        case .checking, .downloading: return .checking
         case .ready: return .ready
-        case .needsPermission, .denied, .restricted, .onDeviceUnavailable, .buildLacksSpeechAnalyzer: return .attention
+        case .needsPermission, .denied, .restricted, .needsDownload, .temporarilyUnavailable,
+             .onDeviceUnavailable, .buildLacksSpeechAnalyzer:
+            return .attention
         }
     }
 }
@@ -154,6 +173,9 @@ enum LocalAIReadinessDisplayState: Equatable {
     case needsPermission
     case denied
     case restricted
+    case needsDownload
+    case downloading
+    case temporarilyUnavailable
     case onDeviceUnavailable
     case buildLacksSpeechAnalyzer
 
@@ -170,6 +192,9 @@ enum LocalAIReadinessDisplayState: Equatable {
         case .needsPermission: return .needsPermission
         case .denied: return .denied
         case .restricted: return .restricted
+        case .needsDownload: return .needsDownload
+        case .downloading: return .downloading
+        case .temporarilyUnavailable: return .temporarilyUnavailable
         case .onDeviceUnavailable: return .onDeviceUnavailable
         case .buildLacksSpeechAnalyzer: return .buildLacksSpeechAnalyzer
         case .ready: break
@@ -189,6 +214,9 @@ enum LocalAIReadinessDisplayState: Equatable {
         case .needsPermission: return "prefs.voice.speechModels.status.needsSpeech"
         case .denied: return "prefs.voice.speechModels.status.speechDenied"
         case .restricted: return "prefs.voice.speechModels.status.speechRestricted"
+        case .needsDownload: return "prefs.voice.speechModels.status.needsModel"
+        case .downloading: return "prefs.voice.appleAssets.installing"
+        case .temporarilyUnavailable: return "prefs.voice.speechModels.status.temporarilyUnavailable"
         case .onDeviceUnavailable: return "prefs.voice.speechModels.status.onDeviceUnavailable"
         case .buildLacksSpeechAnalyzer: return "prefs.voice.speechModels.status.buildLacksSpeech"
         }
@@ -196,9 +224,10 @@ enum LocalAIReadinessDisplayState: Equatable {
 
     var tintRole: AppleSpeechReadinessDisplayState.TintRole {
         switch self {
-        case .checking: return .checking
+        case .checking, .downloading: return .checking
         case .ready: return .ready
-        case .basicCleanup, .needsPermission, .denied, .restricted, .onDeviceUnavailable, .buildLacksSpeechAnalyzer:
+        case .basicCleanup, .needsPermission, .denied, .restricted, .needsDownload, .temporarilyUnavailable,
+             .onDeviceUnavailable, .buildLacksSpeechAnalyzer:
             return .attention
         }
     }

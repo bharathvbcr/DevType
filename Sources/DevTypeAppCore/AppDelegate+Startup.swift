@@ -329,12 +329,39 @@ extension AppDelegate {
             }
         }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: status.snapshot.canListenTap)
+        if let loss = activityTransitionTracker.expansionLoss(
+            for: status,
+            isSetupComplete: ProcessIdentity.onboardingPosture() == .completedFull
+        ), !isPermissionRecoveryVisible, !isOnboardingVisible {
+            // Both windows already show each permission; a message over them would say it twice.
+            expansionLossPresenter(loss)
+        }
         if isPermissionRecoveryVisible,
            let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.applyCoordinatorStatus(status)
         }
         refreshStatusItemUI()
         NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
+    }
+
+    /// A message rather than the Recovery window: opening a window here would take the keyboard
+    /// away from whatever the user is typing in.
+    nonisolated static func presentExpansionLoss(_ loss: ActivityTransitionTracker.ExpansionLoss) {
+        let loc = LocalizationManager.shared
+        switch loss {
+        case .lost(let kinds):
+            let copy = PermissionCopy.localized(using: loc)
+            let names = kinds.map { copy.settingsToggleDisplayName(for: $0) }.joined(separator: ", ")
+            ToastPanel.show(
+                loc.s("toast.expansionLost.title", names),
+                detail: loc.s("toast.expansionLost.detail"),
+                symbol: "exclamationmark.triangle.fill",
+                tone: .warning,
+                preempt: true
+            )
+        case .restored:
+            ToastPanel.show(loc.s("toast.expansionRestored"), tone: .success)
+        }
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {

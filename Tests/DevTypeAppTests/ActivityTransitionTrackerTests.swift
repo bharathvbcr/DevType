@@ -34,6 +34,40 @@ final class ActivityTransitionTrackerTests: XCTestCase {
         )
     }
 
+    func testExpansionLossIsReportedOnceAndRestoredOnlyAfterIt() {
+        var tracker = ActivityTransitionTracker()
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        let healthyStatus = status(snapshot: healthy, tapRunning: true)
+        let deniedStatus = status(snapshot: denied, tapRunning: false)
+
+        XCTAssertNil(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true))
+        XCTAssertEqual(
+            tracker.expansionLoss(for: deniedStatus, isSetupComplete: true),
+            .lost([.inputMonitoring])
+        )
+        XCTAssertNil(tracker.expansionLoss(for: deniedStatus, isSetupComplete: true))
+        XCTAssertEqual(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true), .restored)
+        XCTAssertNil(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true))
+    }
+
+    func testExpansionLossIgnoresLaunchUnfinishedSetupAndPostEvents() {
+        let none = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let noPostEvents = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        var launch = ActivityTransitionTracker()
+        XCTAssertNil(launch.expansionLoss(for: status(snapshot: none, tapRunning: false), isSetupComplete: true))
+        XCTAssertNil(
+            launch.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: true),
+            "Nothing was reported lost, so nothing came back"
+        )
+        XCTAssertNil(launch.expansionLoss(for: status(snapshot: noPostEvents, tapRunning: true), isSetupComplete: true))
+
+        var unfinished = ActivityTransitionTracker()
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: false))
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: none, tapRunning: false), isSetupComplete: false))
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: true))
+    }
+
     func testInjectFailureIsEdgeTriggeredAndRearmsAfterSuccess() {
         var tracker = ActivityTransitionTracker()
         _ = tracker.signals(for: status(snapshot: healthy, tapRunning: true))

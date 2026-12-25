@@ -4,6 +4,78 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+### Permissions and setup
+
+- **Reset stale permissions from inside DevType.** When a switch looks on in System Settings but macOS still blocks DevType, Permission Recovery and Setup now offer **Reset Permissions…**. It clears only DevType's own missing permissions, relaunches, and lets you grant them again. No Terminal needed.
+- **Open at Login in Setup.** The last step has an opt-in switch that shows the real state, including when macOS is waiting for your approval.
+- **Set Up Voice… in Setup.** The last step shows your dictation shortcut and leads straight to the voice options.
+- **Text size from the first screen.** Setup's Welcome step can change DevType's text size, and Setup links to all accessibility options. With VoiceOver on, Setup says where to change spoken feedback.
+- **Clearer permission wording.** Terminal & Cursor Support is described as recommended, with what stays off without it, and Welcome explains when Microphone and Speech Recognition are asked for.
+- **Updated permissions guide** covering the Permissions pane, Open at Login, Post Events, the reset button, and what to do after denying the microphone.
+- **Permissions tab.** Preferences now has one place that shows what macOS lets DevType do, what is missing, and the one step that fixes it, including voice dictation and Open at Login.
+- **Clickable status.** The status at the bottom of the Preferences sidebar opens the Permissions tab, works from the keyboard, and updates while System Settings is open.
+- **Open at Login tells the truth.** When macOS is waiting for your approval, the switch stays on and a button takes you to Login Items. Copies of DevType that are not installed explain why the option is unavailable.
+- **You are told when expansion stops.** If a required permission is turned off after setup, DevType says which one, and a new Fix Permissions… menu item appears. It also tells you when expansion works again.
+- **Clearer limited mode.** Home and Preferences now say when terminal paste and cursor placement are off because Post Events is missing, instead of showing Active.
+- **Voice setup on Home.** An optional row under Getting Started shows what voice dictation still needs. It does not count toward your progress.
+- The Hotkeys tab now shows the Voice Dictation shortcut, with a button to change it in the Voice tab.
+- Diagnostic reports include the Open at Login state.
+- `devtype://preferences?tab=permissions` and `?tab=accessibility` open the new tabs, and Command-0 selects the tenth tab.
+
+### Secrets
+
+- The Secrets window marks secrets that have no value on this Mac and offers to unlock the library's encrypted sync vault when that is where they may be.
+- Copying or expanding a secret without a value now explains a locked sync vault, and tries again once you unlock it.
+- The Secrets window shows whether secrets sync between your Macs, with a button to set it up. The iCloud key-sharing switch is hidden in builds that cannot use it.
+- Snippets settings can change the sync passphrase after Touch ID or your login password. If the change fails, the old passphrase keeps working.
+- Entering a wrong sync passphrase now explains what to do if you forgot it.
+- Turning off secret sync warns you when the sync vault may hold the only copy of a value, and offers to unlock and sync first.
+- DevType shows when your secrets were last backed up and reminds you once if they never were.
+- Vault Recovery offers only the actions that can fix the current problem: unlock the keychain, authorize access, or restore and reset.
+- A locked login keychain is now shown as locked, with a button to unlock it, instead of as a healthy vault.
+- **Secret protection explains what is missing.** If your Mac has no login password, no enrolled fingerprint, or a sensor that is locked out or disconnected, Preferences and the protection popover say so. When the fix is in System Settings, they offer a button to open it.
+- **Ask every time.** Preferences > Snippets > Secrets can now ask for Touch ID or your password on every copy instead of reusing a check for 30 seconds.
+- **Choose how long a copied secret stays on the clipboard**: 15, 30, 60, 90 or 180 seconds. Making either setting looser needs authentication while DevType requires it for secrets.
+- **Safer passphrases.** Passphrase sheets have a Show button and tell you whether a new passphrase is weak, fair or strong. A passphrase of only spaces is no longer accepted.
+- **More ways to reach your secrets**: Manage Secrets in Preferences, Manage Secrets and Add Secret in the Command Palette, an add button in an empty Search Secrets panel, and Add Secrets in the import summary when secrets were skipped.
+- **Clearer cloud API key set-up** in AI preferences: open the provider's key page, test a saved key, reuse your Gemini key from Voice, and confirm before deleting. A key that could not be checked because you were offline or rate limited is now kept.
+- Secret protection settings now name what your Mac actually uses instead of always saying Touch ID.
+
+### Voice
+
+- When dictation or Read Aloud is stopped by a permission, a missing key, a missing model or cloud consent, the voice HUD now shows an Open Settings or Voice Preferences button that goes straight to the fix.
+- On Macs where an organization or Screen Time blocks the microphone or speech recognition, dictation now says so instead of pointing to a setting you cannot change.
+- Push-to-talk no longer goes silent the first time you use it. If you let go of the key to answer the macOS permission prompt, DevType tells you when the microphone is ready and never starts recording on its own.
+- Choosing Local Whisper without its model downloaded now stops before recording and says whether the model is missing or still downloading.
+- If Local Whisper cannot run and Apple Speech transcribes instead, the HUD names the engine that was used.
+- Gemini dictation checks for an API key before asking for consent to upload audio.
+- **Dictation Setup.** Preferences > Voice now opens with a card that says whether you can dictate with the selected engine. If you cannot, it lists each missing step with a button for it.
+- **Test your microphone.** The card names the microphone in use and shows its level for up to ten seconds. Nothing is recorded or saved.
+- Voice permission buttons now appear only when they can do something. A permission that your organization or Screen Time controls says so.
+- Local Whisper picks a multilingual model the first time you choose it for a language other than English, and warns when an English-only model does not match your dictation language.
+- Apple Speech now says whether its model needs downloading, is downloading, is temporarily unavailable, or cannot run on-device for your language.
+- If Google cannot be reached or is rate-limiting, you can choose Save Anyway to keep a Gemini API key unverified. Keys that Google rejects are still never saved. A new button opens the page where you can get a key.
+- Voice preferences explains why the dictation shortcut does nothing when none is set, keyboard shortcuts are turned off, or keyboard monitoring is not running.
+- The voice documentation now says that Local Whisper runs inside DevType and that the dictation shortcut is in Preferences > Voice.
+
+### Accessibility
+
+- New Accessibility tab in Preferences: set text size, contrast, motion, transparency, spoken feedback, timing, and sounds for DevType in one place.
+- Make text in DevType's windows and panels 110%, 125%, or 150% of the standard size. The change applies right away.
+- Increase contrast, reduce motion, reduce transparency, or differentiate without color in DevType only. Settings already on in macOS always stay on.
+- Choose how long messages stay on screen, how long Backspace can undo an expansion, and how long DevType waits before expanding a trigger that starts a longer one. No Terminal command or relaunch needed.
+- The VoiceOver feedback setting in General is now called Expansion announcements, and a separate setting covers messages and tasks.
+- Preview the dictation start, finish, and failure sounds, or use the macOS alert sound if you rely on the screen flash.
+- The macro palette, completion suggestions, Transcription Studio timestamps, and empty lists now make room for larger text.
+- AI previews open in the full, keyboard-operable panel when VoiceOver, Switch Control, or Full Keyboard Access is on. A new setting, **Show previews in** (Preferences > AI), makes that the choice for everyone.
+- Escape cancels the inline rewrite bar without clicking into it, and VoiceOver announces when a result is ready or has failed.
+- The inline rewrite bar grows with the text size and wraps its buttons instead of clipping them.
+- Scrolling no longer dismisses warnings and errors, and a click dismisses them only once they have been up long enough to read.
+- **Show Last Message** in the menu bar menu brings back the latest warning or error.
+- Messages and the voice HUD follow the new message duration setting.
+- DevType's spoken messages can be limited to warnings and errors, and spoken shortcut hints can be turned off. The speech choices sync with your library; display choices stay on each Mac.
+- Dictation has distinct sounds for start, finish, and failure. An option restores the macOS alert sound, which can also flash the screen.
+
 ## [1.5.0]
 
 **DevType 1.5.0 — local and opt-in cloud AI, richer snippets, voice, library packages, and reliable delivery**

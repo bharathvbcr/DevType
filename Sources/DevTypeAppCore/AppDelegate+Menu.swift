@@ -4,6 +4,7 @@ import ExpanderEngine
 import ServiceManagement
 
 extension AppDelegate {
+
     // MARK: - Menu bar
 
     func setupStatusItem() {
@@ -47,6 +48,15 @@ extension AppDelegate {
     /// on screen (Troubleshooting › Setup Wizard… stays available either way).
     var shouldOfferCompleteSetupMenuItem: Bool {
         !ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults) && !isOnboardingVisible
+    }
+
+    /// Complete Setup leads to the same permissions, so the two never show together.
+    static func offersFixPermissions(display: EngineDisplayStatus, offersCompleteSetup: Bool) -> Bool {
+        guard !offersCompleteSetup else { return false }
+        switch display {
+        case .needsPermissions, .tapFailed: return true
+        case .active, .secure, .paused: return false
+        }
     }
 
     func rebuildMenu() {
@@ -204,6 +214,16 @@ extension AppDelegate {
         menu.addItem(completeSetupItem)
         completeSetupMenuItem = completeSetupItem
 
+        // `refreshStatusItemUI` runs at the end of every rebuild and decides whether it shows.
+        let fixPermissionsItem = item(
+            loc.s("menu.fixPermissions"),
+            "lock.shield",
+            #selector(openPermissionRecovery(_:))
+        )
+        fixPermissionsItem.isHidden = true
+        menu.addItem(fixPermissionsItem)
+        fixPermissionsMenuItem = fixPermissionsItem
+
         // §4.1: ⌘, is the platform convention for settings. It used to open the
         // snippet manager; the manager moves to ⌘⇧M.
         menu.addItem(AppMenuCommand.preferences.makeMenuItem(target: self, loc: loc, includeIcon: true))
@@ -280,6 +300,14 @@ extension AppDelegate {
         undoAIItem.isHidden = !AIUndoStore.hasUndo
         menu.addItem(undoAIItem)
         undoAIMenuItem = undoAIItem
+        let showLastMessageItem = item(
+            loc.s("menu.showLastMessage"),
+            "text.bubble",
+            #selector(showLastMessage(_:))
+        )
+        showLastMessageItem.isHidden = !ToastPanel.hasLastImportantMessage
+        menu.addItem(showLastMessageItem)
+        showLastMessageMenuItem = showLastMessageItem
         // The two secure-field routes. Neither needs a keystroke DevType has to observe: the menu
         // is driven by the mouse, the clipboard write is an API call, and the ⌘V is the user's own
         // key going to their own app. That is the whole reason these exist — inside a password
@@ -754,8 +782,14 @@ extension AppDelegate {
         focusActivityHUDMenuItem?.isHidden = !activityHUDCanFocus()
         focusActivityHUDMenuItem?.keyEquivalent = hotkeyManager.focusActivityHUDShortcut?.menuKeyEquivalent ?? ""
         focusActivityHUDMenuItem?.keyEquivalentModifierMask = hotkeyManager.focusActivityHUDShortcut?.menuModifierFlags ?? []
-        completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
+        let offersCompleteSetup = shouldOfferCompleteSetupMenuItem
+        completeSetupMenuItem?.isHidden = !offersCompleteSetup
+        fixPermissionsMenuItem?.isHidden = !Self.offersFixPermissions(
+            display: display,
+            offersCompleteSetup: offersCompleteSetup
+        )
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
+        showLastMessageMenuItem?.isHidden = !ToastPanel.hasLastImportantMessage
         let temporaryPauseMode = EventTapEngine.shared.temporaryPauseMode
         let presentation = StatusItemPresentation(
             display: display,
@@ -1000,6 +1034,11 @@ extension AppDelegate {
             DevTypeLog.app.info("[App] skip-next expansion armed")
         }
         refreshStatusItemUI()
+    }
+
+    /// Brings back the latest warning or error for a user who missed it.
+    @objc func showLastMessage(_ sender: Any?) {
+        ToastPanel.showLastImportantMessage()
     }
 
     @objc func undoLastAI(_ sender: Any?) {

@@ -12,7 +12,7 @@ enum SidebarNavDirection {
 }
 
 /// System Settings–style sidebar row: icon + label, rounded selection, hover
-/// wash, and a ⌘1…⌘N key equivalent so the window is keyboard-navigable.
+/// wash, and a ⌘-digit key equivalent so the window is keyboard-navigable.
 final class SidebarNavRow: NSButton, ThemeReactive {
     let tab: PreferencesTab
     private let symbolName: String
@@ -39,7 +39,7 @@ final class SidebarNavRow: NSButton, ThemeReactive {
         wantsLayer = true
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
-        keyEquivalent = String(index + 1)
+        keyEquivalent = Self.keyEquivalent(forIndex: index)
         keyEquivalentModifierMask = [.command]
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
@@ -48,6 +48,16 @@ final class SidebarNavRow: NSButton, ThemeReactive {
         setAccessibilityLabel(tab.title)
         ThemeEngine.shared.register(self)
         syncAccessibilitySelection()
+    }
+
+    /// ⌘1…⌘9 for the first nine tabs, ⌘0 for the tenth. A two-digit key equivalent never matches a
+    /// key press, so later tabs get none.
+    static func keyEquivalent(forIndex index: Int) -> String {
+        switch index {
+        case 0..<9: return String(index + 1)
+        case 9: return "0"
+        default: return ""
+        }
     }
 
     private func syncAccessibilitySelection() {
@@ -206,5 +216,92 @@ final class SidebarNavRow: NSButton, ThemeReactive {
         let textSize = (title as NSString).size(withAttributes: attributes)
         let textRect = titleDrawingRect(for: bounds, iconWidth: iconWidth, textHeight: textSize.height)
         (title as NSString).draw(in: textRect, withAttributes: attributes)
+    }
+}
+
+// MARK: - Sidebar status pill
+
+/// The engine status at the foot of the sidebar, as a button that opens the Permissions tab.
+final class SidebarStatusPillButton: NSButton {
+    let pill: PillBadgeView
+    private var hovering = false { didSet { updateAppearance() } }
+
+    init(pill: PillBadgeView, help: String, target: AnyObject?, action: Selector?) {
+        self.pill = pill
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        title = ""
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        focusRingType = .none
+        toolTip = help
+        translatesAutoresizingMaskIntoConstraints = false
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.dtHideSubviewsFromAccessibility()
+        pill.dtSetAccessibilityElement(false)
+        addSubview(pill)
+        // The margin leaves room for the focus ring, which is drawn under the pill.
+        NSLayoutConstraint.activate([
+            pill.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            pill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            pill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            pill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+        ])
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(pill.text)
+        setAccessibilityHelp(help)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(text: String, tint: NSColor) {
+        pill.update(text: text, tint: tint)
+        setAccessibilityLabel(text)
+    }
+
+    /// The pill fills the button, so without this the click lands on the label inside it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { dtFocusRingDidBecomeFirstResponder() }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { dtFocusRingDidResignFirstResponder() }
+        return resigned
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: 8)
+    }
+
+    private func updateAppearance() {
+        dtPerformWithEffectiveAppearance {
+            layer?.backgroundColor = hovering
+                ? DevTypeTheme.contrastOverlay(0.10).cgColor
+                : NSColor.clear.cgColor
+        }
     }
 }

@@ -178,6 +178,15 @@ public enum DiagnosticReport {
         }
     }
 
+    /// The login item as macOS reports it. The app layer supplies it, because only the app target
+    /// links ServiceManagement. A finite type, so nothing else can enter the report with it.
+    public enum OpenAtLoginState: String, Equatable, Sendable {
+        case enabled
+        case disabled
+        case requiresApproval = "requires approval in System Settings"
+        case notFound = "not found by macOS"
+    }
+
     /// Static / live state captured for the dump header (no OSLog I/O).
     public struct Context: Equatable {
         public var generatedAt: Date
@@ -264,6 +273,8 @@ public enum DiagnosticReport {
         /// finite status values, so a configured path or trace payload cannot enter the report.
         public var debugTraceHealth: DebugTrace.Health?
         public var expansionUndoEnabled: Bool?
+        /// `nil` when the caller did not supply it.
+        public var openAtLogin: OpenAtLoginState?
         /// Counts of what the library keeps for recovery: conflict-recovery folders retained by
         /// the last prune pass, and library backups on disk. Counts only — never a path or name.
         public var libraryRecoveryLine: String?
@@ -721,8 +732,8 @@ public enum DiagnosticReport {
             "Secret snippets: \(all.lazy.filter { $0.isSecret }.count)",
             "Biometry: \(capability)",
             "Require authentication: \(gateOn ? "on" : "off")",
-            "Reuse window: \(Int(BiometricGate.reuseWindow))s",
-            "Clipboard auto-clear: \(Int(SecretClipboard.defaultClearAfter))s",
+            "Reuse window: \(SecretPreferences.asksEveryTime(defaults: defaults) ? 0 : Int(BiometricGate.reuseWindow))s",
+            "Clipboard auto-clear: \(SecretPreferences.clipboardClearSeconds(defaults: defaults))s",
             // §8.10: tells "keychain asked for the login password" apart from every other
             // prompt in a report. "healed partition" here means the self-signed-cert rebuild
             // problem fired and was absorbed silently, exactly as designed.
@@ -741,13 +752,13 @@ public enum DiagnosticReport {
             // active keychain tier, Vault Sync state and the archive key-epoch guard (#249).
             "Storage: \(safeStorageDescription)"
         ]
-        + (pendingAuthorization > 0
-            ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]
-            : [])
-        + recoveryLines
-        // The step trail: every fetch/heal/migrate with its OSStatus, accounts aliased to
-        // "item A/B/…" — the exact sequence that produced whatever the user just saw.
-        + trailLines
+            + (pendingAuthorization > 0
+                ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]
+                : [])
+            + recoveryLines
+            // The step trail: every fetch/heal/migrate with its OSStatus, accounts aliased to
+            // "item A/B/…" — the exact sequence that produced whatever the user just saw.
+            + trailLines
     }
 
     /// Production report path: the store counts all learned entries while selecting only the
@@ -1027,8 +1038,9 @@ public enum DiagnosticReport {
             "Engine enabled: \(context.engineEnabled)",
             "Backspace expansion undo: \(context.expansionUndoEnabled.map { $0 ? "enabled" : "disabled" } ?? "unavailable")",
             "Secure Input active: \(context.secureInputActive)",
+            "Open at Login: \(context.openAtLogin?.rawValue ?? "not captured")",
             "Display status: \(boundedScalar(context.displayStatus, label: "displayStatus", domain: "display-status"))",
-            "Last inject: \(boundedOptionalScalar(context.lastInjectOutcome, label: "injectOutcome", domain: "inject-outcome", nilValue: "(none)"))",
+            "Last inject: \(boundedOptionalScalar(context.lastInjectOutcome, label: "injectOutcome", domain: "inject-outcome", nilValue: "(none)"))"
         ])
         lines.append("")
         lines.append("-- Voice permissions --")
@@ -1112,7 +1124,7 @@ public enum DiagnosticReport {
             "Bundle ID: \(boundedOptionalScalar(context.frontmostBundleID, label: "frontmostBundleID", domain: "frontmost-bundle-id", nilValue: "(none)"))",
             "PID: \(context.frontmostPID.map(String.init) ?? "(none)")",
             "",
-            "-- Muted apps --",
+            "-- Muted apps --"
         ])
         appendBoundedHeaderProjection(
             context.mutedAppsProjection
@@ -1323,7 +1335,7 @@ public enum DiagnosticReport {
             "Secure field: \(optionalBool(gate.isSecureField))",
             "IME marked text: \(optionalBool(gate.hasIMEMarkedText))",
             "Should block expand: \(gate.shouldBlockExpand)",
-            "Block reason: \(boundedScalar(gate.blockReason, label: "blockReason", domain: "expand-gate-reason"))",
+            "Block reason: \(boundedScalar(gate.blockReason, label: "blockReason", domain: "expand-gate-reason"))"
         ]
     }
 
@@ -1528,7 +1540,7 @@ public enum DiagnosticReport {
         Set(
             [
                 ProcessInfo.processInfo.processName,
-                Bundle.main.executableURL?.lastPathComponent,
+                Bundle.main.executableURL?.lastPathComponent
             ].compactMap { name in
                 guard let name, !name.isEmpty else { return nil }
                 return name
@@ -1553,10 +1565,13 @@ public enum DiagnosticReport {
         cdHash: String? = nil,
         lookback: TimeInterval = defaultLogLookback,
         limit: Int = defaultLogLineLimit,
+        openAtLogin: @autoclosure @escaping () -> OpenAtLoginState? = nil,
         completion: @escaping (String) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let context = captureContext(cdHash: cdHash)
+            var context = captureContext(cdHash: cdHash)
+            // A synchronous system-service round trip, so it runs here rather than on main.
+            context.openAtLogin = openAtLogin()
             let logs = fetchRecentLogLines(lookback: lookback, limit: limit)
             let report = formatFullReport(context: context, logLines: logs)
             DispatchQueue.main.async {

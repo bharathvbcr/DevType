@@ -101,9 +101,11 @@ final class GhostTextHUDPanel: NSPanel {
         tabBadge.update(text: loc.s("ai.ghost.tabHint"), tint: DevTypeTheme.accent)
         setAccessibilityLabel(displayText)
 
+        let maxWidth = ThemeEngine.currentSnapshot.scaled(Self.maxPillWidth)
+        maxWidthConstraint.constant = maxWidth
         glass.layoutSubtreeIfNeeded()
         let fitting = glass.fittingSize
-        let width = min(Self.maxPillWidth, max(88, ceil(fitting.width)))
+        let width = min(maxWidth, max(88, ceil(fitting.width)))
         let height = max(Self.minPillHeight, ceil(fitting.height))
         setContentSize(NSSize(width: width, height: height))
     }

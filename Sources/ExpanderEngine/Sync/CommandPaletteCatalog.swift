@@ -26,10 +26,12 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
 public enum PaletteNavigateAction: String, Sendable, Equatable {
     case preferences
     case manageSnippets
+    case manageSecrets
     case permissionRecovery
     case voicePreferences
     case createSnippet
     case createSnippetFromClipboard
+    case createSecret
     case editLastExpandedSnippet
     case toggleExpansion
     case importLibrary
@@ -348,6 +350,16 @@ public enum CommandPaletteCatalog {
                 action: .navigate(.manageSnippets)
             ),
             PaletteCommand(
+                id: "nav.secrets",
+                section: .commands,
+                trigger: "secrets",
+                titleKey: "palette.nav.secrets",
+                subtitleKey: "palette.nav.secrets.detail",
+                // "password" itself belongs to the password generator.
+                aliases: ["manage secrets", "secrets", "vault", "passwords", "credentials", "api keys", "open secrets"],
+                action: .navigate(.manageSecrets)
+            ),
+            PaletteCommand(
                 id: "nav.recovery",
                 section: .commands,
                 trigger: "perms",
@@ -443,6 +455,18 @@ public enum CommandPaletteCatalog {
                     "clipnew", "clip snippet"
                 ],
                 action: .navigate(.createSnippetFromClipboard)
+            ),
+            PaletteCommand(
+                id: "nav.createSecret",
+                section: .commands,
+                trigger: "newsecret",
+                titleKey: "palette.command.createSecret",
+                subtitleKey: "palette.command.createSecret.detail",
+                aliases: [
+                    "add secret", "new secret", "create secret", "save password", "save token",
+                    "add credential", "store api key"
+                ],
+                action: .navigate(.createSecret)
             ),
             PaletteCommand(
                 id: "nav.editLastExpandedSnippet",

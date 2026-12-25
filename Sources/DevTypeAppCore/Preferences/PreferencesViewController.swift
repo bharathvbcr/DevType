@@ -36,7 +36,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     private var paneIconBadge: IconBadgeView?
     private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.home]
     /// Glanceable engine state pinned to the bottom of the sidebar.
-    private var engineStatusPill: PillBadgeView?
+    private var engineStatusButton: SidebarStatusPillButton?
     private var sidebarView: NSView?
     private var sidebarWidthConstraint: NSLayoutConstraint?
     private var navScrollView: NSScrollView?
@@ -53,6 +53,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     // Tab controllers are created with the host, as their controls always were; each one's view
     // is built only when its tab is first selected.
     private let general: GeneralPreferencesViewController
+    private let permissions: PermissionsPreferencesViewController
     private let snippets: SnippetsPreferencesViewController
     var snippetsPaneForTesting: SnippetsPreferencesViewController { snippets }
     private let stats = StatsPreferencesViewController()
@@ -60,6 +61,12 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     private let voice: VoicePreferencesViewController
     private let ai = AIPreferencesViewController()
     private let advanced: AdvancedPreferencesViewController
+    private let accessibility = AccessibilityPreferencesViewController()
+    private var liveStatusObserver: NSObjectProtocol?
+    private var hasPendingLiveStatusRefresh = false
+    /// Voice permissions as the Voice pane last showed them. Reloading that pane also re-reads the
+    /// keychain and its engine readiness, so a live update does it only when these change.
+    private var shownVoicePermissionSignature: String?
     /// Cleared immediately after first view load so an unsaved credential draft is not retained
     /// in a second long-lived String after it has been restored to the secure field.
     private var restorationState: PreferencesLocalizationState?
@@ -70,9 +77,12 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
         speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
         operationCenter: AsyncOperationCenter = .shared,
-        vaultCoordinator: SecretVaultOperationCoordinator = .shared
+        vaultCoordinator: SecretVaultOperationCoordinator = .shared,
+        permissions: PermissionsPreferencesViewController? = nil
     ) {
         self.operationCenter = operationCenter
+        let permissions = permissions ?? PermissionsPreferencesViewController()
+        self.permissions = permissions
         self.notifyBlockingOperationEnded = onLocalizationBlockingOperationDidEnd
         self.restorationState = restorationState
         self.general = GeneralPreferencesViewController(operationCenter: operationCenter)
@@ -94,6 +104,17 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
             self?.stats.reload()
             NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
         }
+        permissions.onPermissionStateChanged = { [weak self] in self?.refreshLiveStatus() }
+        hotkeys.onOpenVoiceTab = { [weak self] in
+            self?.applyTabSelection(.voice, animated: true)
+        }
+        liveStatusObserver = NotificationCenter.default.addObserver(
+            forName: .devTypeLiveStatusChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleLiveStatusRefresh()
+        }
         hadLocalizationBlockingOperation = operationCenter.hasPreferencesLocalizationBlockingOperation
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             guard let self else { return }
@@ -109,6 +130,9 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     deinit {
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
+        }
+        if let liveStatusObserver {
+            NotificationCenter.default.removeObserver(liveStatusObserver)
         }
     }
 
@@ -134,6 +158,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     override func viewWillDisappear() {
         super.viewWillDisappear()
         voice.retireLiveOperations()
+        permissions.stopLiveRefresh()
     }
 
     /// The window controller gates replacement until every view-owned operation has retired.
@@ -157,6 +182,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
         // MARK: Sidebar — brand, nav rows, engine status.
+
         let sidebar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
         sidebar.translatesAutoresizingMaskIntoConstraints = false
 
@@ -214,16 +240,23 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
             tint: DevTypeTheme.statusGreen,
             showsDot: true
         )
-        engineStatusPill = statusPill
+        let statusButton = SidebarStatusPillButton(
+            pill: statusPill,
+            help: loc.s("ax.preferences.engineStatus.hint"),
+            target: self,
+            action: #selector(engineStatusTapped)
+        )
+        engineStatusButton = statusButton
         sidebarView = sidebar
 
         sidebar.addSubview(brand)
         sidebar.addSubview(navScroll)
         sidebar.addSubview(sidebarHairline)
         sidebar.addSubview(engineCaption)
-        sidebar.addSubview(statusPill)
+        sidebar.addSubview(statusButton)
 
         // MARK: Content — section title + swappable pane host.
+
         let separator = HairlineView(axis: .vertical)
 
         let content = NSView()
@@ -313,11 +346,11 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
 
             engineCaption.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
             engineCaption.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -14),
-            engineCaption.bottomAnchor.constraint(equalTo: statusPill.topAnchor, constant: -6),
+            engineCaption.bottomAnchor.constraint(equalTo: statusButton.topAnchor, constant: -3),
 
-            statusPill.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
-            statusPill.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -14),
-            statusPill.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16),
+            statusButton.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
+            statusButton.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -10),
+            statusButton.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -13),
 
             separator.topAnchor.constraint(equalTo: root.topAnchor),
             separator.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -363,13 +396,16 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     var navScrollViewForTesting: NSScrollView? { navScrollView }
     var sidebarHairlineForTesting: NSView? { sidebarHairlineView }
     var engineCaptionForTesting: NSTextField? { engineCaptionLabel }
-    var engineStatusPillForTesting: PillBadgeView? { engineStatusPill }
+    var engineStatusPillForTesting: PillBadgeView? { engineStatusButton?.pill }
+    var engineStatusButtonForTesting: SidebarStatusPillButton? { engineStatusButton }
+    var permissionsPaneForTesting: PermissionsPreferencesViewController { permissions }
 
     override func viewWillAppear() {
         super.viewWillAppear()
         if let window = view.window {
             attachFocusManager(to: window)
         }
+        if selectedTab == .permissions { permissions.startLiveRefresh() }
     }
 
     override func viewDidLoad() {
@@ -387,6 +423,10 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
 
     @objc private func navRowTapped(_ sender: SidebarNavRow) {
         applyTabSelection(sender.tab, animated: true)
+    }
+
+    @objc private func engineStatusTapped() {
+        applyTabSelection(.permissions, animated: true)
     }
 
     private func navigateSidebar(from row: SidebarNavRow, direction: SidebarNavDirection) {
@@ -432,7 +472,8 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         } else {
             paneViews = []
         }
-        return [navRows, paneViews]
+        let statusViews: [NSView] = engineStatusButton.map { [$0] } ?? []
+        return [navRows, statusViews, paneViews]
     }
 
     func rebuildKeyViewLoop() {
@@ -483,12 +524,14 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         switch tab {
         case .home: return nil
         case .general: return general
+        case .permissions: return permissions
         case .snippets: return snippets
         case .stats: return stats
         case .hotkeys: return hotkeys
         case .voice: return voice
         case .ai: return ai
         case .advanced: return advanced
+        case .accessibility: return accessibility
         }
     }
 
@@ -496,6 +539,9 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         let previousTab = selectedTab
         if previousTab == .voice, tab != .voice {
             voice.stopSpeechPreview()
+        }
+        if previousTab == .permissions, tab != .permissions {
+            permissions.stopLiveRefresh()
         }
         let isFirstPresentation = tabsShownAtLeastOnce.insert(tab).inserted
         let wasBuilt = panes[tab] != nil
@@ -568,26 +614,48 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
             isSecureInputActive: EventTapEngine.shared.isSecureInputActive,
             hasAttemptedTapStart: EventTapEngine.shared.hasAttemptedTapStart
         )
-        let text: String
+        let posture = ProcessIdentity.onboardingPosture()
+        // The menu's own wording, so the two never disagree about what is wrong.
+        let text = EngineDisplayPresentation.statusName(
+            for: display,
+            urgentInject: false,
+            isInsertionDegraded: snapshot.isDegradedInject,
+            onboardingPosture: posture,
+            temporaryPauseMode: EventTapEngine.shared.temporaryPauseMode,
+            loc: loc
+        )
         let tint: NSColor
         switch display {
         case .active:
-            text = loc.s("status.active")
-            tint = DevTypeTheme.statusGreen
-        case .secure:
-            text = loc.s("status.secure")
-            tint = DevTypeTheme.statusBlue
-        case .paused:
-            text = loc.s("status.paused")
-            tint = DevTypeTheme.statusGray
-        case .needsPermissions:
-            text = loc.s("status.needsPermissions")
-            tint = DevTypeTheme.accent
-        case .tapFailed:
-            text = loc.s("status.tapFailed")
-            tint = DevTypeTheme.accent
+            tint = snapshot.isDegradedInject || posture == .deferred
+                ? DevTypeTheme.statusOrange
+                : DevTypeTheme.statusGreen
+        case .secure: tint = DevTypeTheme.statusBlue
+        case .paused: tint = DevTypeTheme.statusGray
+        case .needsPermissions, .tapFailed: tint = DevTypeTheme.accent
         }
-        engineStatusPill?.update(text: text, tint: tint)
+        engineStatusButton?.update(text: text, tint: tint)
+    }
+
+    /// Several status changes can arrive in one pass; the window reads the result once.
+    private func scheduleLiveStatusRefresh() {
+        guard isViewLoaded, view.window?.isVisible == true, !hasPendingLiveStatusRefresh else { return }
+        hasPendingLiveStatusRefresh = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.hasPendingLiveStatusRefresh = false
+            if self.selectedTab == .permissions { self.permissions.refreshPermissions() }
+            self.refreshLiveStatus()
+        }
+    }
+
+    /// Brings what the window says about permissions up to date without a full reload.
+    private func refreshLiveStatus() {
+        refreshEngineStatus()
+        let signature = VoicePermissionStatus.live().signature
+        guard signature != shownVoicePermissionSignature else { return }
+        shownVoicePermissionSignature = signature
+        if panes[.voice] != nil { voice.reload() }
     }
 
     /// Re-pulls every value from its source of truth.
@@ -600,10 +668,11 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         guard isViewLoaded else { return }
         reloadAllCount += 1
         for tab in PreferencesTab.allCases
-        where panes[tab] != nil && !reloadedSinceLastPass.contains(tab) {
+            where panes[tab] != nil && !reloadedSinceLastPass.contains(tab) {
             reload(tab)
         }
         reloadedSinceLastPass.removeAll()
+        shownVoicePermissionSignature = VoicePermissionStatus.live().signature
         refreshEngineStatus()
     }
 
@@ -667,7 +736,10 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     func refreshPermissionState() {
         guard isViewLoaded else { return }
         voice.reload()
+        shownVoicePermissionSignature = VoicePermissionStatus.live().signature
         homeViewController?.refresh()
+        permissions.refreshPermissions()
+        general.refreshLoginItem()
         refreshEngineStatus()
     }
 

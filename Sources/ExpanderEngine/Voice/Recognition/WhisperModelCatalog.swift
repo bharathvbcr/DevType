@@ -145,6 +145,15 @@ public enum WhisperModelCatalog {
         modelsByID[WhisperServerSetup.defaultModel] ?? models[0]
     }
 
+    /// The Base model that suits `language`: English-only for English, multilingual for anything
+    /// else, "auto" included. The English-only models decode all speech as English.
+    public static func recommendedModelID(
+        for language: DictationLanguage,
+        systemLocale: Locale = .current
+    ) -> String {
+        language.whisperLanguageCode(systemLocale: systemLocale) == "en" ? "base.en" : "base"
+    }
+
     public static func fileURL(
         for modelID: String,
         in directory: URL = WhisperServerSetup.suggestedModelDirectoryURL

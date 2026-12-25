@@ -292,6 +292,12 @@ public struct VoiceTerminalDiagnostic: Codable, Equatable, Sendable, Identifiabl
         return providerContext(for: synthetic, snapshot: snapshot)
     }
 
+    /// Engine family behind a speech provider id. Apple's analyzer and legacy recognizers share
+    /// one, as do the two Whisper runtimes, so a fallback between them is not a change of engine.
+    static func speechProviderFamily(id: String) -> Provider {
+        descriptorContext(id: id, fallbackRoute: .onDeviceOnly).provider
+    }
+
     private static func descriptorContext(
         id: String,
         fallbackRoute: PrivacyRoute

@@ -65,7 +65,6 @@
 "menu.textExpanderWarning" = "TextExpander が実行中です — 競合を避けるには無効にしてください。";
 "menu.espansoWarning" = "Espanso が実行中です — 競合を避けるには無効にしてください。";
 "status.active" = "動作中";
-"status.authorized" = "許可済み";
 "status.checking" = "確認中…";
 "status.notRequested" = "未リクエスト";
 "status.denied" = "拒否";
@@ -185,7 +184,7 @@
 "home.quickActions.title" = "クイックアクション";
 "home.quickActions.openSnippets" = "スニペットを開く";
 "home.quickActions.newSnippet" = "新規スニペット";
-"home.quickActions.openVault" = "Touch ID ボールトを開く";
+"home.quickActions.openVault" = "シークレットを開く";
 "home.quickActions.templates" = "テンプレート一覧";
 "home.quickActions.import" = "ライブラリのインポート";
 "home.conflicts.tooltip" = "クリックしてトリガーの競合で絞り込んだスニペット管理を開く";
@@ -238,7 +237,7 @@
 "home.checklist.step.createSnippet" = "最初のカスタムスニペットを作成";
 "home.checklist.step.searchPalette" = "検索パレットを開く";
 "home.checklist.step.aiTransform" = "オンデバイス AI 変換を試す";
-"home.checklist.step.secretVault" = "Touch ID 暗号化ボールトを設定";
+"home.checklist.step.secretVault" = "シークレットのボールトを設定";
 "home.checklist.ai.status.ready" = "この Mac で Apple Intelligence を利用できます";
 "home.checklist.ai.status.requiresMacOS26" = "Apple Intelligence には macOS 26 が必要です・ローカルアクションは今すぐ利用可能";
 "home.checklist.ai.status.localOnly" = "%@・ローカルアクションは今すぐ利用可能";
@@ -476,3 +475,17 @@
 "diagnostics.crashes.inspect" = "詳細確認と報告…";
 "menu.focusVoiceHUD" = "音声HUDにフォーカス";
 "menu.focusActivityHUD" = "アクティビティ HUD にフォーカス";
+"menu.fixPermissions" = "権限の問題を解決…";
+"toast.expansionLost.title" = "テキスト展開が停止しました。%@をもう一度オンにしてください。";
+"toast.expansionLost.detail" = "DevType メニューから「権限の問題を解決」を選んでください。";
+"toast.expansionRestored" = "テキスト展開が再開しました";
+"home.insertionLimited.title" = "一部の挿入機能が制限されています";
+"home.insertionLimited.message" = "スニペットは展開されますが、イベント送信を許可するまで、ターミナルへのペーストとスニペット内へのカーソル配置はオフのままです。";
+"home.voiceSetup.title" = "音声入力を設定";
+"home.voiceSetup.detail" = "任意 · %@";
+"home.voiceSetup.needsMicrophone" = "マイクの許可が必要";
+"home.voiceSetup.needsSpeech" = "音声認識の許可が必要";
+"home.voiceSetup.microphoneOff" = "システム設定でマイクがオフ";
+"home.voiceSetup.speechOff" = "システム設定で音声認識がオフ";
+"home.voiceSetup.managed" = "組織またはスクリーンタイムが管理";
+"menu.showLastMessage" = "最後のメッセージを表示";

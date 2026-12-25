@@ -1,6 +1,5 @@
 import AppKit
 import ExpanderEngine
-import ServiceManagement
 
 // MARK: - General (§4.1 / §4.8)
 
@@ -8,8 +7,24 @@ import ServiceManagement
 final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     private let openAtLoginSwitch = NSSwitch()
+    /// Why Open at Login is not simply on or off: waiting for approval, or not installed.
+    private let loginItemNote = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private var loginItemButtons: AdaptiveButtonBar?
+    private let loginItem: LoginItemControlling
+    private let canRegisterLoginItem: Bool
     private let automaticUpdateSwitch = NSSwitch()
     private let expansionUndoSwitch = NSSwitch()
+    private let undoHint = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     private let voiceOverFeedbackPopup = DevTypeTheme.makePopUpButton()
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
@@ -44,8 +59,12 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         operationCenter: AsyncOperationCenter = .shared,
         ruleStore: AppRuleStore = .shared,
         policyStore: AppInjectionPolicyStore? = nil,
-        timingStore: InjectTimingStore = .shared
+        timingStore: InjectTimingStore = .shared,
+        loginItem: LoginItemControlling = LoginItemController.shared,
+        canRegisterLoginItem: Bool = ProcessIdentity.shared.isPackaged
     ) {
+        self.loginItem = loginItem
+        self.canRegisterLoginItem = canRegisterLoginItem
         self.operationCenter = operationCenter
         appRulesEditor = AppRulesEditorView(
             ruleStore: ruleStore,
@@ -88,6 +107,17 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             toggle: openAtLoginSwitch,
             action: #selector(openAtLoginChanged)
         )
+        loginItemNote.translatesAutoresizingMaskIntoConstraints = false
+        let loginItemButtons = AdaptiveButtonBar(buttons: [
+            CapsuleButton(
+                title: loc.s("login.action.openSettings"),
+                symbol: "gearshape",
+                style: .secondary,
+                target: self,
+                action: #selector(openLoginItemSettings)
+            )
+        ])
+        self.loginItemButtons = loginItemButtons
         let appearanceNote = DevTypeTheme.makeLabel(
             loc.s("prefs.general.appearanceNote"),
             style: .micro,
@@ -95,16 +125,20 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         appearanceNote.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(startupCard, views: [loginRow, appearanceNote])
+        let accessibilityOptions = AdaptiveButtonBar(buttons: [
+            CapsuleButton(
+                title: loc.s("prefs.general.accessibilityOptions"),
+                symbol: "accessibility",
+                target: self,
+                action: #selector(openAccessibilityOptions)
+            )
+        ])
+        stackInCard(startupCard, views: [loginRow, loginItemNote, loginItemButtons, appearanceNote, accessibilityOptions])
 
         let undoCard = makeCard(title: loc.s("prefs.general.typing"), symbol: "keyboard")
         let undoRow = makeToggleRow(
             title: loc.s("prefs.general.undo"), toggle: expansionUndoSwitch,
             action: #selector(expansionUndoChanged)
-        )
-        let undoHint = DevTypeTheme.makeLabel(
-            loc.s("prefs.general.undo.hint"), style: .micro,
-            color: DevTypeTheme.textTertiary, wrapping: true
         )
         undoHint.translatesAutoresizingMaskIntoConstraints = false
         voiceOverFeedbackPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -257,15 +291,21 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         guard let raw = voiceOverFeedbackPopup.selectedItem?.representedObject as? String,
               let selected = VoiceOverFeedbackVerbosity(rawValue: raw) else { return }
         VoiceOverFeedbackPreferences.verbosity = selected
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func openAccessibilityOptions() {
+        (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .accessibility)
     }
 
     override func reload() {
-        openAtLoginSwitch.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        refreshLoginItem()
         automaticUpdateSwitch.state = UpdatePreferences.automaticCheckEnabled ? .on : .off
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
+        undoHint.stringValue = loc.s("prefs.general.undo.hint", InjectTiming.effectiveUndoWindow)
         let currentVerbosity = VoiceOverFeedbackPreferences.verbosity.rawValue
         for (index, mode) in VoiceOverFeedbackVerbosity.allCases.enumerated()
-        where mode.rawValue == currentVerbosity {
+            where mode.rawValue == currentVerbosity {
             voiceOverFeedbackPopup.selectItem(at: index)
         }
         refreshUpdateStatusLabel()
@@ -273,13 +313,36 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         refreshPreviousBackupAvailability()
         let current = loc.language.rawValue
         for (index, language) in AppLanguage.allCases.enumerated()
-        where language.rawValue == current {
+            where language.rawValue == current {
             languagePopup.selectItem(at: index)
         }
         appRulesEditor.reload()
     }
 
     override var refreshesOnSelect: Bool { true }
+
+    /// Re-reads the login item, which the user can approve or switch off in System Settings.
+    func refreshLoginItem() {
+        guard isViewLoaded else { return }
+        let state = loginItem.state
+        openAtLoginSwitch.state = state.isRequested ? .on : .off
+        // An unpackaged build cannot be registered, but an item it somehow has can be turned off.
+        openAtLoginSwitch.isEnabled = canRegisterLoginItem || state.isRequested
+        switch state {
+        case .requiresApproval:
+            loginItemNote.stringValue = loc.s("login.waiting.detail")
+        case .disabled, .notFound:
+            loginItemNote.stringValue = canRegisterLoginItem ? "" : loc.s("login.install.detail")
+        case .enabled:
+            loginItemNote.stringValue = ""
+        }
+        loginItemNote.isHidden = loginItemNote.stringValue.isEmpty
+        loginItemButtons?.isHidden = state != .requiresApproval
+    }
+
+    var openAtLoginSwitchForTesting: NSSwitch { openAtLoginSwitch }
+    var loginItemNoteForTesting: NSTextField { loginItemNote }
+    var loginItemButtonsForTesting: AdaptiveButtonBar? { loginItemButtons }
 
     @objc private func automaticUpdateCheckChanged() {
         UpdatePreferences.automaticCheckEnabled = automaticUpdateSwitch.state == .on
@@ -402,12 +465,10 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func openAtLoginChanged() {
-        let service = SMAppService.mainApp
         do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
+            let state = try loginItem.setEnabled(openAtLoginSwitch.state == .on)
+            if state == .requiresApproval {
+                DevTypeAccessibility.announce(loc.s("login.waiting.detail"))
             }
         } catch {
             DevTypeAlert.warn(
@@ -416,7 +477,11 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
                 window: view.window
             )
         }
-        reload()
+        refreshLoginItem()
+    }
+
+    @objc private func openLoginItemSettings() {
+        loginItem.openSystemSettings()
     }
 
     @objc private func languageChanged() {

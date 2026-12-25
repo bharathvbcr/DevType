@@ -3,6 +3,7 @@ import ExpanderEngine
 import ObjectiveC
 
 // MARK: - §5.1 / §5.2 — DevType's own accessibility surface
+
 //
 // DevType requires the Accessibility permission and reads other apps' AX trees,
 // yet before this file the app exposed *nothing* over AX itself: bare
@@ -22,7 +23,10 @@ enum DevTypeAccessibility {
 
     // MARK: System display preferences (§5.2)
 
-    /// Internal test overrides; `nil` in production so system preferences govern.
+    // Each flag is the test override, else the macOS setting OR DevType's own preference, so
+    // the preference can add an accommodation for DevType but never remove a system-wide one.
+
+    /// Internal test overrides; `nil` in production so the settings govern.
     static var reduceTransparencyOverride: Bool?
     static var increaseContrastOverride: Bool?
     static var reduceMotionOverride: Bool?
@@ -32,22 +36,46 @@ enum DevTypeAccessibility {
     /// User asked for status to be legible without relying on hue.
     /// Every colour-coded affordance in DevType pairs with a glyph or text when true.
     static var differentiateWithoutColor: Bool {
-        differentiateWithoutColorOverride ?? NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
+        differentiateWithoutColorOverride
+            ?? (SystemDisplayOptions.current.differentiateWithoutColor
+                || AccessibilityDisplayPreferences.differentiateWithoutColor)
     }
 
     /// User asked for reduced motion — the palette fade/scale is skipped when true.
     static var reduceMotion: Bool {
-        reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        reduceMotionOverride
+            ?? (SystemDisplayOptions.current.reduceMotion || AccessibilityDisplayPreferences.reduceMotion)
     }
 
     /// User asked for reduced transparency — glass surfaces fall back to solid fills.
     static var reduceTransparency: Bool {
-        reduceTransparencyOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        reduceTransparencyOverride
+            ?? (SystemDisplayOptions.current.reduceTransparency
+                || AccessibilityDisplayPreferences.reduceTransparency)
     }
 
     /// User asked for increased contrast — hairlines and text are strengthened.
     static var increaseContrast: Bool {
-        increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        increaseContrastOverride
+            ?? (SystemDisplayOptions.current.increaseContrast || AccessibilityDisplayPreferences.increaseContrast)
+    }
+
+    /// What macOS itself currently asks for, before any DevType preference or test override.
+    struct SystemDisplayOptions: Equatable {
+        var increaseContrast = false
+        var reduceMotion = false
+        var reduceTransparency = false
+        var differentiateWithoutColor = false
+
+        static var current: SystemDisplayOptions {
+            let workspace = NSWorkspace.shared
+            return SystemDisplayOptions(
+                increaseContrast: workspace.accessibilityDisplayShouldIncreaseContrast,
+                reduceMotion: workspace.accessibilityDisplayShouldReduceMotion,
+                reduceTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
+                differentiateWithoutColor: workspace.accessibilityDisplayShouldDifferentiateWithoutColor
+            )
+        }
     }
 
     // MARK: Dynamic VoiceOver Announcements (§5.1 / §16)
@@ -211,7 +239,7 @@ enum DevTypeAccessibility {
     /// from the symbol name (`"square.and.arrow.down"` → `"square and arrow down"`)
     /// so no image in the app is ever announced as an unlabeled element.
     static func symbolDescription(_ name: String) -> String {
-        if let key = Self.symbolLocalizationKeys[name] {
+        if let key = symbolLocalizationKeys[name] {
             return LocalizationManager.shared.s(key)
         }
         return humanize(name)
@@ -581,4 +609,3 @@ struct RowAccessibilityDescriptor {
         #endif
     }
 }
-

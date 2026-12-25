@@ -26,6 +26,8 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable, Sendable {
     public var speechRate: Float?
     public var speechPitch: Float?
     public var speechVolume: Float?
+    public var voiceOverFeedbackRawValue: String?
+    public var messageSpeechRawValue: String?
     public var macroCounters: [String: Int]?
 
     public init(
@@ -47,6 +49,8 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable, Sendable {
         speechRate: Float? = nil,
         speechPitch: Float? = nil,
         speechVolume: Float? = nil,
+        voiceOverFeedbackRawValue: String? = nil,
+        messageSpeechRawValue: String? = nil,
         macroCounters: [String: Int]? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -67,6 +71,8 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable, Sendable {
         self.speechRate = speechRate
         self.speechPitch = speechPitch
         self.speechVolume = speechVolume
+        self.voiceOverFeedbackRawValue = voiceOverFeedbackRawValue
+        self.messageSpeechRawValue = messageSpeechRawValue
         self.macroCounters = macroCounters
     }
 }
@@ -106,6 +112,8 @@ public final class SyncedPreferencesStore {
         VoicePreferences.ttsRateKey,
         VoicePreferences.ttsPitchKey,
         VoicePreferences.ttsVolumeKey,
+        VoiceOverFeedbackVerbosity.defaultsKey,
+        AccessibilityDisplayPreferences.messageSpeechKey,
         MacroCounterStore.defaultDefaultsKey
     ]
 
@@ -122,7 +130,14 @@ public final class SyncedPreferencesStore {
         VoicePreferences.ttsLocalVoiceOverrideKey,
         TypedRepetitionPreferences.consentKey,
         ScriptMacroPreferences.enabledKey,
-        ScriptMacroPreferences.requireBiometryKey
+        ScriptMacroPreferences.requireBiometryKey,
+        // Text size, contrast and message timing depend on the display in front of the user.
+        AccessibilityDisplayPreferences.textScaleKey,
+        AccessibilityDisplayPreferences.increaseContrastKey,
+        AccessibilityDisplayPreferences.reduceMotionKey,
+        AccessibilityDisplayPreferences.reduceTransparencyKey,
+        AccessibilityDisplayPreferences.differentiateWithoutColorKey,
+        AccessibilityDisplayPreferences.messageDurationKey
     ]
 
     private let explicitFileURL: URL?
@@ -331,6 +346,8 @@ public final class SyncedPreferencesStore {
             speechRate: speechRate,
             speechPitch: speechPitch,
             speechVolume: speechVolume,
+            voiceOverFeedbackRawValue: defaults.string(forKey: VoiceOverFeedbackVerbosity.defaultsKey),
+            messageSpeechRawValue: defaults.string(forKey: AccessibilityDisplayPreferences.messageSpeechKey),
             macroCounters: macroCounters
         )
     }
@@ -391,6 +408,13 @@ public final class SyncedPreferencesStore {
         if let volume = snapshot.speechVolume {
             defaults.set(VoicePreferences.clampSpeechVolume(volume), forKey: VoicePreferences.ttsVolumeKey)
         }
+        if let verbosity = snapshot.voiceOverFeedbackRawValue, VoiceOverFeedbackVerbosity(rawValue: verbosity) != nil {
+            defaults.set(verbosity, forKey: VoiceOverFeedbackVerbosity.defaultsKey)
+        }
+        if let messageSpeech = snapshot.messageSpeechRawValue,
+           MessageSpeechPreference(rawValue: messageSpeech) != nil {
+            defaults.set(messageSpeech, forKey: AccessibilityDisplayPreferences.messageSpeechKey)
+        }
         if let counters = snapshot.macroCounters {
             let normalized = MacroCounterStore.normalizeCounters(counters)
             if normalized.isEmpty {
@@ -442,6 +466,8 @@ public final class SyncedPreferencesStore {
         let speechRate: Float
         let speechPitch: Float
         let speechVolume: Float
+        let voiceOverFeedbackRawValue: String
+        let messageSpeechRawValue: String
         let macroCounters: [String: Int]
 
         func changedKeys(comparedTo after: EffectivePortableState) -> Set<String> {
@@ -493,6 +519,12 @@ public final class SyncedPreferencesStore {
             }
             if speechVolume != after.speechVolume {
                 changed.insert(VoicePreferences.ttsVolumeKey)
+            }
+            if voiceOverFeedbackRawValue != after.voiceOverFeedbackRawValue {
+                changed.insert(VoiceOverFeedbackVerbosity.defaultsKey)
+            }
+            if messageSpeechRawValue != after.messageSpeechRawValue {
+                changed.insert(AccessibilityDisplayPreferences.messageSpeechKey)
             }
             if macroCounters != after.macroCounters {
                 changed.insert(MacroCounterStore.defaultDefaultsKey)
@@ -557,6 +589,13 @@ public final class SyncedPreferencesStore {
             macroCounters = [:]
         }
 
+        let voiceOverFeedbackRawValue = defaults.string(forKey: VoiceOverFeedbackVerbosity.defaultsKey)
+            .flatMap(VoiceOverFeedbackVerbosity.init(rawValue:))?.rawValue
+            ?? VoiceOverFeedbackVerbosity.all.rawValue
+        let messageSpeechRawValue = defaults.string(forKey: AccessibilityDisplayPreferences.messageSpeechKey)
+            .flatMap(MessageSpeechPreference.init(rawValue:))?.rawValue
+            ?? MessageSpeechPreference.all.rawValue
+
         return EffectivePortableState(
             expansionUndoEnabled: expansionUndoEnabled,
             appLanguageRawValue: appLanguageRawValue,
@@ -574,6 +613,8 @@ public final class SyncedPreferencesStore {
             speechRate: speechRate,
             speechPitch: speechPitch,
             speechVolume: speechVolume,
+            voiceOverFeedbackRawValue: voiceOverFeedbackRawValue,
+            messageSpeechRawValue: messageSpeechRawValue,
             macroCounters: macroCounters
         )
     }
@@ -666,6 +707,8 @@ public final class SyncedPreferencesStore {
             && lhs.speechRate == rhs.speechRate
             && lhs.speechPitch == rhs.speechPitch
             && lhs.speechVolume == rhs.speechVolume
+            && lhs.voiceOverFeedbackRawValue == rhs.voiceOverFeedbackRawValue
+            && lhs.messageSpeechRawValue == rhs.messageSpeechRawValue
             && lhs.macroCounters == rhs.macroCounters
     }
 

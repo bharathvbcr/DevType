@@ -2,6 +2,7 @@ import AppKit
 import ExpanderEngine
 
 // MARK: - §4.1 — a real Preferences window
+
 //
 // Configuration used to be scattered across `AppDelegate.buildMenu()`: Open at
 // Login (:332), Language (:338-349), Mute Frontmost (:361), Muted Apps (:362) —
@@ -21,23 +22,27 @@ import ExpanderEngine
 enum PreferencesTab: Int, CaseIterable {
     case home
     case general
+    case permissions
     case snippets
     case stats
     case hotkeys
     case voice
     case ai
     case advanced
+    case accessibility
 
     var title: String {
         switch self {
         case .home: return LocalizationManager.shared.s("prefs.tab.home")
         case .general: return LocalizationManager.shared.s("prefs.tab.general")
+        case .permissions: return LocalizationManager.shared.s("prefs.tab.permissions")
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets")
         case .stats: return LocalizationManager.shared.s("prefs.tab.stats")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys")
         case .voice: return LocalizationManager.shared.s("prefs.tab.voice")
         case .ai: return LocalizationManager.shared.s("prefs.tab.ai")
         case .advanced: return LocalizationManager.shared.s("prefs.tab.advanced")
+        case .accessibility: return LocalizationManager.shared.s("prefs.tab.accessibility")
         }
     }
 
@@ -45,12 +50,14 @@ enum PreferencesTab: Int, CaseIterable {
         switch self {
         case .home: return "house"
         case .general: return "gearshape"
+        case .permissions: return "lock.shield"
         case .snippets: return "square.stack.3d.up"
         case .stats: return "chart.bar"
         case .hotkeys: return "keyboard"
         case .voice: return "waveform.and.mic"
         case .ai: return "sparkles"
         case .advanced: return "wrench.and.screwdriver"
+        case .accessibility: return "accessibility"
         }
     }
 
@@ -58,12 +65,14 @@ enum PreferencesTab: Int, CaseIterable {
         switch self {
         case .home: return LocalizationManager.shared.s("prefs.tab.home.subtitle")
         case .general: return LocalizationManager.shared.s("prefs.tab.general.subtitle")
+        case .permissions: return LocalizationManager.shared.s("prefs.tab.permissions.subtitle")
         case .snippets: return LocalizationManager.shared.s("prefs.tab.snippets.subtitle")
         case .stats: return LocalizationManager.shared.s("prefs.tab.stats.subtitle")
         case .hotkeys: return LocalizationManager.shared.s("prefs.tab.hotkeys.subtitle")
         case .voice: return LocalizationManager.shared.s("prefs.tab.voice.subtitle")
         case .ai: return LocalizationManager.shared.s("prefs.tab.ai.subtitle")
         case .advanced: return LocalizationManager.shared.s("prefs.tab.advanced.subtitle")
+        case .accessibility: return LocalizationManager.shared.s("prefs.tab.accessibility.subtitle")
         }
     }
 

@@ -227,10 +227,11 @@ flowchart LR
 ```
 
 - **Push-to-Talk or Toggle**: Press or hold **`⌘⌥V`** to dictate into whatever application has focus.
+- **Dictation Setup**: The first card in **Preferences → Voice** says whether you can dictate now, lists what is still missing with a button for each step, names the microphone in use, and has a **Test Microphone** button that records nothing.
 - **Selectable Recognizers** in **Preferences → Voice**:
   - 🍎 **Apple Speech**: On-device recognition with deterministic formatting. macOS 26 prefers SpeechAnalyzer when ready; the legacy recognizer is a readiness-checked fallback. Locale support, permissions, and speech assets matter.
   - 🧠 **Local AI**: On-device Apple Speech recognition polished by local Apple Intelligence Foundation Models (macOS 26+) or a local HTTP endpoint (Ollama / llama.cpp).
-  - ⚡ **Local Whisper**: Talks to a local `whisper.cpp` server on loopback (`http://127.0.0.1:8080/inference`). Runs locally once its server and model are ready. Setup can require a model download.
+  - ⚡ **Local Whisper**: Runs `whisper.cpp` inside DevType, with no separate server. It needs a one-time model download; models marked **(English)** transcribe only English.
   - ☁️ **Gemini 3.5 Transcribe**: Opt-in cloud engine with native disfluency and punctuation handling. Inert until you store your own API key in your login Keychain and separately grant cloud-audio consent in Preferences; a missing prerequisite is refused before recording.
 - **Thought-Revision & Smart Polish**: Automatically handles mid-sentence self-corrections ("tomorrow at 3... actually make that 4 PM"), removes verbal fillers (*"um"*, *"uh"*, *"like"*), and applies custom vocabulary.
 - **Multi-Register Tone**: Style transcripts for *Natural*, *Email*, *Chat*, *Code* (identifier formatting), or *Verbatim*.
@@ -263,14 +264,14 @@ Press **`⌘/`** anywhere in macOS to bring up DevType's unified Command Palette
 
 ## 8. Secrets & Touch ID
 
-Open **menu bar → Copy Secret → Manage Secrets…** to add a secret with a name and value. There is no trigger or shortcut to configure. The **Secrets** chip in the snippet manager opens this separate manager.
+Open **menu bar → Copy Secret → Manage Secrets…**, **Preferences → Snippets → Manage Secrets…**, or type "secrets" in the Command Palette to add a secret with a name and value. There is no trigger or shortcut to configure. The **Secrets** chip in the snippet manager opens this separate manager.
 
 1. Add or edit a secret. Stored values are never prefilled. The editor conceals newly entered text by default; **Show/Hide** reveals only what you are entering in that sheet.
 2. Select an enabled secret and copy it from the manager, **Copy Secret** submenu, or **Search Secrets**. Return copies the selected manager row; Delete removes it when the list has focus.
 3. Authenticate when required. Touch ID supports a system-password fallback; the short reuse window is invalidated when DevType resigns active. Turning off an active, available authentication requirement needs fresh authentication; cancelling leaves it enabled.
 4. Focus the destination and paste with `⌘V`. When macOS Secure Input is active, the menu bar's **Copy Secret** button opens Search Secrets directly. Control-click or right-click opens the full menu.
 
-Copies clear after 90 seconds if DevType still owns the clipboard. Concealed/transient markers request exclusion from compatible clipboard managers, but cannot stop another app from retaining a copy. The submenu shows up to 20 entries and reports omitted entries; use Search Secrets for the rest.
+Copies clear after 90 seconds if DevType still owns the clipboard; **Preferences → Snippets → Secrets** can change that to between 15 and 180 seconds, and **Ask every time** there turns off the 30-second reuse window. Concealed/transient markers request exclusion from compatible clipboard managers, but cannot stop another app from retaining a copy. The submenu shows up to 20 entries and reports omitted entries; use Search Secrets for the rest.
 
 Values are AES-GCM encrypted with a master key in Keychain. Secret metadata occupies a separate collection in the library; values do not enter library JSON or snippet exports. If storage needs attention, use **Preferences → Advanced → Repair Secret Storage**. See [Secrets](../SECRETS.md) for recovery and device-only key limitations. The [command line](#12-command-line-devtype-cli) can list that metadata. It will not print or change a value.
 
@@ -321,16 +322,18 @@ the local store. A failed relocation is reported without changing the active lib
 
 ## 10. Preferences & Customization
 
-Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
+Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 10 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
-2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), **Muted Apps** (denylist) / **Allowlist** app-filtering mode, and per-app trigger and delivery overrides.
-3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
-4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
-5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 12 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), Cancel Active Task (`⌃⌥⌘X`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD — plus hotkey macro actions.
-6. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
-7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
-8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.
+2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, expansion announcements for VoiceOver, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), **Muted Apps** (denylist) / **Allowlist** app-filtering mode, and per-app trigger and delivery overrides.
+3. 🔐 **Permissions**: What macOS currently lets DevType do for text expansion, voice dictation, and opening at login, with a button to allow whatever is missing.
+4. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
+5. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
+6. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 12 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), Cancel Active Task (`⌃⌥⌘X`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, Mute or Unmute Frontmost App, New Snippet from Selection, New Snippet from Clipboard, Edit Last Expanded Snippet, and Focus Activity HUD — plus hotkey macro actions.
+7. 🎙️ **Voice**: A Dictation Setup card with permissions and a microphone test, the dictation shortcut, a speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, and voice action triggers.
+8. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
+9. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.
+10. ♿ **Accessibility**: Text size, contrast, motion, spoken feedback, timing, and sounds for DevType itself. See [Accessibility options](#accessibility-options).
 
 <!-- CAPABILITIES:START:user-guide-app-filtering-summary -->
 App filtering and per-app overrides are persisted in `app-rules.json` (and travel inside `.devtype` packages). In **Muted Apps** (denylist) mode, DevType expands everywhere except listed apps; in **Allowlist** mode, DevType expands only in listed apps. The menu bar adapts automatically (**Mute Frontmost App** / **Allow Frontmost App**, **Muted Apps…**), and per-app rules let you override trigger/delimiter policies and delivery backends for individual apps.
@@ -347,9 +350,21 @@ Choose **Recent Activity…** from the menu bar to review warnings and events th
 
 ---
 
+### Accessibility options
+
+**Preferences → Accessibility** changes how DevType looks, speaks, and waits. It is separate from the macOS Accessibility *permission*, which lets DevType type into other apps; **Check Permission…** at the top opens that. `devtype://preferences?tab=accessibility` opens the tab directly.
+
+- **Display**: Set **Text size** to 110%, 125%, or 150% for DevType's windows and panels. Increase contrast, reduce motion, reduce transparency, or differentiate without color in DevType only. If macOS already has one of these on, its switch is on and locked: DevType never overrides the system setting. Pop-up menus and other standard controls keep following macOS.
+- **Spoken feedback** (VoiceOver): **Expansion announcements** covers snippets that expand, are refused, or are undone, and can be turned off. **Messages and tasks** covers on-screen messages, dictation, and other tasks, and can be limited to warnings and errors, which are always spoken. Shortcut hints at the end of task messages can be turned off separately.
+- **Timing**: Keep messages on screen two or four times as long. Set how long Backspace can undo an expansion (0.5 to 5 seconds) and how long DevType waits before expanding a trigger that is also the start of a longer one (100 to 2000 ms). Changes apply at once, and **Reset Timing** restores all three.
+- **Missed a message?** Choose **Show Last Message** from the menu bar to bring back the latest warning or error. DevType keeps it only until it quits.
+- **Sound**: Dictation has different sounds for starting, finishing, and failing; **Preview Sounds** plays them. If macOS is set to flash the screen for alert sounds, turn on **Use the macOS alert sound instead**, because only that sound triggers the flash.
+- **AI previews**: Short selections open a small bar that only a pointer can use. Choose the full panel to work from the keyboard. DevType always uses the full panel while VoiceOver, Switch Control, or Full Keyboard Access is on.
+- **Running tasks from the keyboard**: **Cancel Active Task** (`⌃⌥⌘X`) stops the current task from any app. To reach the buttons on the activity display, record a shortcut for **Focus Activity HUD** in **Preferences → Hotkeys**; it has none by default.
+
 ### Backspace expansion undo
 
-**Preferences → General → Typing → Undo expansion with Backspace** controls DevType's automatic reversal of a recently expanded snippet. It is enabled by default. Turn it off to make Backspace perform ordinary deletion. The change is immediate, persists across launches, and clears outstanding expansion-undo records. Re-enabling it applies to future expansions. Native `⌘Z`, snippet-editor Undo, and **Undo last AI** are separate features.
+**Preferences → General → Typing → Undo expansion with Backspace** controls DevType's automatic reversal of a recently expanded snippet. It is enabled by default. Turn it off to make Backspace perform ordinary deletion. The change is immediate, persists across launches, and clears outstanding expansion-undo records. Re-enabling it applies to future expansions. The time limit is 2 seconds; change it in **Preferences → Accessibility → Timing**. Native `⌘Z`, snippet-editor Undo, and **Undo last AI** are separate features.
 
 When enabled, DevType checks that the original process and field still match before reversing an expansion. Input, focus changes, engine pause, and cancellation can revoke queued work. If the field is unreadable after intervening input, reversal is refused. “Posted, unverified” means DevType sent the paste but could not confirm receipt; it is not confirmed success or confirmed failure.
 

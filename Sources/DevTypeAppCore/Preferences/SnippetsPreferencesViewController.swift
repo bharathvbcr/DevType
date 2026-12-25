@@ -22,7 +22,47 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let mountedFoldersListStack = NSStackView()
     let restoreProgressRow: AsyncProgressRowView
 
+    private let settingsOpener: SystemSettingsPaneOpener
+    private let openSecretManager: () -> Void
+
     private let requireBiometrySwitch = NSSwitch()
+    private weak var requireBiometryTitleLabel: NSTextField?
+    private let secretProtectionNoteLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
+    /// What this Mac still needs for stronger protection. Hidden when there is nothing to do.
+    private let secretSetupHintLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    private var secretSetupHintButton: CapsuleButton?
+    private var manageSecretsButton: CapsuleButton?
+    private let secretCountLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary
+    )
+    private var manageSecretsRow: AdaptiveFlowRow?
+    private let askEveryTimeSwitch = NSSwitch()
+    private let clipboardClearPopup = DevTypeTheme.makePopUpButton()
+    /// A weakening change is waiting for authentication; its controls stay off until it settles.
+    private var isChangingSecretSetting = false
+    var manageSecretsButtonForTesting: NSButton? { manageSecretsButton }
+    var secretCountTextForTesting: String { secretCountLabel.stringValue }
+    var requireBiometryTitleForTesting: String? { requireBiometryTitleLabel?.stringValue }
+    var secretProtectionNoteForTesting: String { secretProtectionNoteLabel.stringValue }
+    var secretSetupHintTextForTesting: String? {
+        secretSetupHintLabel.isHidden ? nil : secretSetupHintLabel.stringValue
+    }
+
+    var secretSetupHintButtonForTesting: NSButton? { secretSetupHintButton }
+    var askEveryTimeSwitchForTesting: NSSwitch { askEveryTimeSwitch }
+    var clipboardClearPopupForTesting: NSPopUpButton { clipboardClearPopup }
     var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
     var secretSyncVaultSwitchForTesting: NSSwitch { secretSyncVaultSwitch }
     var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
@@ -54,6 +94,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     var ioButtonsBarForTesting: AdaptiveButtonBar? { ioButtonsBar }
     var locationButtonsBarForTesting: AdaptiveButtonBar? { locationButtonsBar }
     private(set) var secretSyncVaultUnlockButton: CapsuleButton?
+    private(set) var changeSyncPassphraseButton: CapsuleButton?
+    private(set) var moveLibraryForSyncButton: CapsuleButton?
+    private var secretSyncButtonsBar: AdaptiveButtonBar?
+    let secretBackupStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -98,8 +147,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         vaultCoordinator: SecretVaultOperationCoordinator? = nil,
         biometricGate: BiometricGate = .shared,
         defaults: UserDefaults = .standard,
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        settingsOpener: SystemSettingsPaneOpener = .shared,
+        openSecretManager: (() -> Void)? = nil
     ) {
+        self.settingsOpener = settingsOpener
+        self.openSecretManager = openSecretManager ?? {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
+        }
         self.operationCenter = operationCenter
         self.secretSyncCoordinator = secretSyncCoordinator
         self.biometricGate = biometricGate
@@ -340,6 +395,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
         refreshScriptMacrosCard()
+        refreshSecretProtectionControls()
+        refreshSecretCount()
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
         refreshMountedFoldersList()
@@ -663,29 +720,58 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let availability = biometricGate.availability()
         let card = makeCard(title: loc.s("prefs.secrets.card"), symbol: "key.fill")
 
-        requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate
+        let manageButton = CapsuleButton(
+            title: loc.s("prefs.secrets.manage"),
+            symbol: "key.fill",
+            style: .secondary,
+            target: self,
+            action: #selector(manageSecretsClicked)
+        )
+        manageSecretsButton = manageButton
+        secretCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        let manageRow = AdaptiveFlowRow(views: [manageButton, secretCountLabel])
+        manageSecretsRow = manageRow
 
         let row = makeToggleRow(
-            title: loc.s("prefs.secrets.requireBiometry"),
+            title: SecretProtectionCopy.requirementTitle(for: availability, loc: loc),
             toggle: requireBiometrySwitch,
             action: #selector(requireBiometryChanged)
         )
-
-        let detail: String
-        switch availability {
-        case .biometry(let name): detail = loc.s("prefs.secrets.note.biometry", name)
-        case .passwordOnly: detail = loc.s("prefs.secrets.note.password")
-        case .unavailable: detail = loc.s("prefs.secrets.note.unavailable")
-        }
-        let note = DevTypeTheme.makeLabel(
-            detail,
-            style: .micro,
-            color: DevTypeTheme.textTertiary,
-            wrapping: true
+        requireBiometryTitleLabel = row.subviews.compactMap { $0 as? NSTextField }.first
+        secretProtectionNoteLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretSetupHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretSetupHintLabel.isHidden = true
+        let hintButton = CapsuleButton(
+            title: loc.s("secret.setupHint.openSettings"),
+            symbol: "gear",
+            style: .secondary,
+            target: self,
+            action: #selector(openLoginPasswordSettingsClicked)
         )
-        note.translatesAutoresizingMaskIntoConstraints = false
+        hintButton.isHidden = true
+        secretSetupHintButton = hintButton
+
+        let askEveryTimeRow = makeToggleRow(
+            title: loc.s("prefs.secrets.askEveryTime"),
+            toggle: askEveryTimeSwitch,
+            action: #selector(askEveryTimeChanged)
+        )
+        askEveryTimeSwitch.setAccessibilityHelp(
+            loc.s("prefs.secrets.askEveryTime.help", "\(Int(BiometricGate.reuseWindow))")
+        )
+
+        clipboardClearPopup.removeAllItems()
+        for seconds in SecretPreferences.allowedClipboardClearSeconds {
+            clipboardClearPopup.addItem(withTitle: loc.s("prefs.secrets.clipboardClear.seconds", "\(seconds)"))
+            clipboardClearPopup.lastItem?.representedObject = seconds
+        }
+        clipboardClearPopup.target = self
+        clipboardClearPopup.action = #selector(clipboardClearChanged)
+        clipboardClearPopup.setAccessibilityLabel(loc.s("prefs.secrets.clipboardClear"))
+        let clipboardClearRow = makeLabeledControlRow(
+            title: loc.s("prefs.secrets.clipboardClear"),
+            control: clipboardClearPopup
+        )
 
         let scope = DevTypeTheme.makeLabel(
             loc.s("prefs.secrets.note.scope"),
@@ -710,6 +796,29 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         unlockButton.isHidden = true
         secretSyncVaultUnlockButton = unlockButton
+        let changePassphraseButton = CapsuleButton(
+            title: loc.s("secrets.syncVault.changePassphrase.button"),
+            symbol: "key",
+            style: .secondary,
+            target: self,
+            action: #selector(changeSyncPassphraseClicked)
+        )
+        changePassphraseButton.isHidden = true
+        changeSyncPassphraseButton = changePassphraseButton
+        // Sync needs a library package, and the card above that makes one is easy to miss.
+        let moveLibraryButton = CapsuleButton(
+            title: loc.s("prefs.snippets.library.move"),
+            symbol: "externaldrive",
+            style: .secondary,
+            target: self,
+            action: #selector(libraryMoveClicked)
+        )
+        moveLibraryButton.isHidden = true
+        moveLibraryForSyncButton = moveLibraryButton
+        let syncButtonsBar = AdaptiveButtonBar(buttons: [unlockButton, changePassphraseButton, moveLibraryButton])
+        syncButtonsBar.translatesAutoresizingMaskIntoConstraints = false
+        secretSyncButtonsBar = syncButtonsBar
+        secretBackupStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         vaultOperationSpinner.style = .spinning
         vaultOperationSpinner.controlSize = .small
@@ -743,12 +852,18 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         stackInCard(
             card,
             views: [
+                manageRow,
                 row,
-                note,
+                secretProtectionNoteLabel,
+                secretSetupHintLabel,
+                hintButton,
+                askEveryTimeRow,
+                clipboardClearRow,
                 scope,
                 syncRow,
                 secretSyncVaultNoteLabel,
-                unlockButton,
+                syncButtonsBar,
+                secretBackupStatusLabel,
                 vaultBusyRow,
                 retainedDeletedSecretsLabel,
                 eraseButton
@@ -756,18 +871,121 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         stack.addArrangedSubview(card)
         pinWidth(of: [card], to: stack)
+        refreshSecretProtectionControls()
+        refreshSecretCount()
         refreshSecretSyncControls()
         applyVaultOperationState(vaultCoordinator.state)
         refreshRetainedDeletedSecretsControls()
     }
 
     func refreshSecretsCard() {
-        let availability = biometricGate.availability()
-        requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate && !vaultCoordinator.isBusy
+        refreshSecretProtectionControls()
+        refreshSecretCount()
         refreshSecretSyncControls()
         refreshRetainedDeletedSecretsControls()
+    }
+
+    /// Everything that depends on what this Mac can ask for, and on the settings in force.
+    private func refreshSecretProtectionControls() {
+        let availability = biometricGate.availability()
+        let required = SecretPreferences.requireBiometry(defaults: defaults, availability: availability)
+        let settled = !vaultCoordinator.isBusy && !isChangingSecretSetting
+
+        let title = SecretProtectionCopy.requirementTitle(for: availability, loc: loc)
+        requireBiometryTitleLabel?.stringValue = title
+        requireBiometrySwitch.setAccessibilityLabel(title)
+        requireBiometrySwitch.state = required ? .on : .off
+        requireBiometrySwitch.isEnabled = availability.canGate && settled
+        secretProtectionNoteLabel.stringValue = SecretProtectionCopy.detail(
+            for: availability,
+            defaults: defaults,
+            loc: loc
+        )
+
+        let hint = biometricGate.setupHint()
+        let hintText = SecretProtectionCopy.setupHint(hint, loc: loc)
+        secretSetupHintLabel.stringValue = hintText ?? ""
+        secretSetupHintLabel.isHidden = hintText == nil
+        secretSetupHintButton?.isHidden = !hint.opensSystemSettings
+
+        askEveryTimeSwitch.state = SecretPreferences.asksEveryTime(defaults: defaults) ? .on : .off
+        askEveryTimeSwitch.isEnabled = required && settled
+        let clearSeconds = SecretPreferences.clipboardClearSeconds(defaults: defaults)
+        if let index = SecretPreferences.allowedClipboardClearSeconds.firstIndex(of: clearSeconds) {
+            clipboardClearPopup.selectItem(at: index)
+        }
+        clipboardClearPopup.isEnabled = settled
+    }
+
+    private func refreshSecretCount() {
+        let count = store.loadSecrets().count
+        secretCountLabel.stringValue = count == 0
+            ? loc.s("prefs.secrets.count.none")
+            : loc.p("prefs.secrets.count", count: count, "\(count)")
+        manageSecretsRow?.invalidateLayout()
+    }
+
+    @objc private func manageSecretsClicked() {
+        openSecretManager()
+    }
+
+    @objc private func openLoginPasswordSettingsClicked() {
+        settingsOpener.open(.touchID)
+    }
+
+    @objc private func askEveryTimeChanged() {
+        beginSecretSettingChange { gate, defaults, completion in
+            SecretPreferences.requestAsksEveryTime(
+                self.askEveryTimeSwitch.state == .on,
+                defaults: defaults,
+                gate: gate,
+                completion: completion
+            )
+        }
+    }
+
+    @objc private func clipboardClearChanged() {
+        beginSecretSettingChange { gate, defaults, completion in
+            guard let seconds = self.clipboardClearPopup.selectedItem?.representedObject as? Int else {
+                return completion(.cancelled)
+            }
+            SecretPreferences.requestClipboardClearSeconds(
+                seconds,
+                defaults: defaults,
+                gate: gate,
+                completion: completion
+            )
+        }
+    }
+
+    /// Runs one change at a time and then shows what is in force, so a declined check springs the
+    /// control back instead of leaving it on the value the user asked for.
+    private func beginSecretSettingChange(
+        _ request: (BiometricGate, UserDefaults, @escaping (BiometricGate.Outcome) -> Void) -> Void
+    ) {
+        guard !vaultCoordinator.isBusy, !isChangingSecretSetting else {
+            refreshSecretProtectionControls()
+            return
+        }
+        isChangingSecretSetting = true
+        request(biometricGate, defaults) { [weak self] outcome in
+            guard let self else { return }
+            self.isChangingSecretSetting = false
+            self.refreshSecretProtectionControls()
+            if case .failed(let reason) = outcome {
+                DevTypeAlert.warn(
+                    title: self.loc.s("prefs.secrets.changeFailed.title"),
+                    message: reason,
+                    window: self.view.window
+                )
+            }
+        }
+        // Still waiting for an answer: hold the controls where the user put them, but inactive.
+        if isChangingSecretSetting {
+            requireBiometrySwitch.isEnabled = false
+            askEveryTimeSwitch.isEnabled = false
+            clipboardClearPopup.isEnabled = false
+        }
     }
 
     func refreshRetainedDeletedSecretsControls() {
@@ -837,8 +1055,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         if busy, let window = view.window {
             let disablingControls: [NSView] = [
                 requireBiometrySwitch,
+                askEveryTimeSwitch,
+                clipboardClearPopup,
                 secretSyncVaultSwitch,
-                secretSyncVaultUnlockButton
+                secretSyncVaultUnlockButton,
+                changeSyncPassphraseButton
             ].compactMap { $0 }
             if let captured = ModalSheetPresenter.captureFirstResponder(from: window) as? NSView,
                disablingControls.contains(where: { captured === $0 || captured.isDescendant(of: $0) }) {
@@ -850,11 +1071,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
 
         let availability = biometricGate.availability()
-        requireBiometrySwitch.isEnabled = availability.canGate && !busy
-        let hasPackage = store.activePackageURL != nil
-        let isSyncing = secretSyncCoordinator.state == .syncing
-        secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy && !isSyncing
-        secretSyncVaultUnlockButton?.isEnabled = !busy && !isSyncing
+        requireBiometrySwitch.isEnabled = availability.canGate && !busy && !isChangingSecretSetting
+        askEveryTimeSwitch.isEnabled = requireBiometrySwitch.isEnabled
+            && SecretPreferences.requireBiometry(defaults: defaults, availability: availability)
+        clipboardClearPopup.isEnabled = !busy && !isChangingSecretSetting
+        // Availability only: the switch keeps the position the user just chose until the
+        // operation ends and its completion shows what is in force.
+        applySecretSyncAvailability(secretSyncPresentation())
+        if !busy { refreshSecretBackupStatus() }
 
         if !busy, let savedResponder = preBusyVaultFirstResponder {
             preBusyVaultFirstResponder = nil
@@ -873,64 +1097,98 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         _ = window.makeFirstResponder(responder)
     }
 
+    private func secretSyncPresentation() -> SecretSyncStatusPresentation {
+        let packageURL = store.activePackageURL
+        return SecretSyncStatusPresentation(
+            hasPackage: packageURL != nil,
+            hasVault: packageURL.map(SecretSyncVault.hasSyncVault(in:)) ?? false,
+            isUnlocked: packageURL.map(SecretSyncVault.isUnlocked(for:)) ?? false,
+            state: secretSyncCoordinator.state,
+            availability: biometricGate.availability(),
+            isBusy: vaultCoordinator.isBusy
+        )
+    }
+
+    private func applySecretSyncAvailability(_ presentation: SecretSyncStatusPresentation) {
+        secretSyncVaultSwitch.isEnabled = presentation.isSwitchEnabled
+        secretSyncVaultUnlockButton?.isEnabled = presentation.isPrimaryActionEnabled
+        changeSyncPassphraseButton?.isEnabled = presentation.isChangePassphraseEnabled
+    }
+
     private func refreshSecretSyncControls() {
-        let availability = biometricGate.availability()
-        let busy = vaultCoordinator.isBusy
-        guard let packageURL = store.activePackageURL else {
-            secretSyncVaultSwitch.state = .off
-            secretSyncVaultSwitch.isEnabled = false
-            secretSyncVaultUnlockButton?.isHidden = true
-            secretSyncVaultUnlockButton?.isEnabled = false
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.requiresPackage")
-            return
-        }
-        let hasVault = SecretSyncVault.hasSyncVault(in: packageURL)
-        let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
-        let syncState = secretSyncCoordinator.state
-        let isSyncing = syncState == .syncing
-        secretSyncVaultSwitch.state = hasVault ? .on : .off
-        secretSyncVaultSwitch.isEnabled = availability.canGate && !busy && !isSyncing
+        let presentation = secretSyncPresentation()
+        applySecretSyncAvailability(presentation)
+        secretSyncVaultSwitch.state = presentation.isSwitchOn ? .on : .off
 
-        if !hasVault {
-            secretSyncVaultUnlockButton?.isHidden = true
-            secretSyncVaultUnlockButton?.isEnabled = false
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
-            return
-        }
-
-        if isUnlocked {
-            secretSyncVaultUnlockButton?.isHidden = false
+        switch presentation.primaryAction {
+        case .syncNow:
             secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
             secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
-            secretSyncVaultUnlockButton?.isEnabled = !busy && !isSyncing
-        } else {
-            secretSyncVaultUnlockButton?.isHidden = false
+        case .unlock:
             secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
             secretSyncVaultUnlockButton?.setSymbol("lock.open")
-            secretSyncVaultUnlockButton?.isEnabled = availability.canGate && !busy && !isSyncing
+        case nil:
+            break
         }
+        secretSyncVaultUnlockButton?.isHidden = presentation.primaryAction == nil
+        changeSyncPassphraseButton?.isHidden = !presentation.showsChangePassphrase
+        moveLibraryForSyncButton?.isHidden = !presentation.showsMoveLibrary
+        secretSyncButtonsBar?.isHidden = presentation.primaryAction == nil
+            && !presentation.showsChangePassphrase
+            && !presentation.showsMoveLibrary
+        secretSyncButtonsBar?.invalidateLayout()
 
-        switch syncState {
-        case .syncing:
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.syncing")
-        case .pendingWhileLocked:
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.pendingWhileLocked")
-        case .error(let syncError):
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
+        secretSyncVaultNoteLabel.stringValue = secretSyncNote(presentation.note)
+        secretSyncVaultNoteLabel.textColor = presentation.noteNeedsAttention
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.textTertiary
+        refreshSecretBackupStatus()
+    }
+
+    private func secretSyncNote(_ note: SecretSyncStatusPresentation.Note) -> String {
+        switch note {
+        case .requiresPackage: return loc.s("secrets.syncVault.note.requiresPackage")
+        case .off: return loc.s("secrets.syncVault.note.off")
+        case .locked: return loc.s("secrets.syncVault.note.locked")
+        case .unlocked: return loc.s("secrets.syncVault.note.unlocked")
+        case .syncing: return loc.s("secrets.syncVault.note.syncing")
+        case .pendingWhileLocked: return loc.s("secrets.syncVault.note.pendingWhileLocked")
+        case .error(let error):
             let detail = SecretSyncVaultFlow.errorMessage(
-                for: syncError ?? SecretSyncVault.SyncError.ioFailed,
+                for: error ?? SecretSyncVault.SyncError.ioFailed,
                 loc: loc
             )
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.error", detail)
-        case .idle:
-            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
-            secretSyncVaultNoteLabel.stringValue = isUnlocked
-                ? loc.s("secrets.syncVault.note.unlocked")
-                : loc.s("secrets.syncVault.note.locked")
+            return loc.s("secrets.syncVault.note.error", detail)
+        }
+    }
+
+    private func refreshSecretBackupStatus() {
+        let status = BackupStatus.evaluate(
+            secretUpdatedAt: store.loadSecrets().map(\.updatedAt),
+            lastExportDate: SecretBackupPreferences(defaults: defaults).lastExportDate,
+            hasSyncVault: store.activePackageURL.map(SecretSyncVault.hasSyncVault(in:)) ?? false
+        )
+        let text = status.statusText(loc: loc)
+        secretBackupStatusLabel.stringValue = text ?? ""
+        secretBackupStatusLabel.isHidden = text == nil
+        secretBackupStatusLabel.textColor = status.needsAttention
+            ? DevTypeTheme.statusOrange
+            : DevTypeTheme.textTertiary
+    }
+
+    @objc private func changeSyncPassphraseClicked() {
+        guard !vaultCoordinator.isBusy, let packageURL = store.activePackageURL else {
+            refreshSecretSyncControls()
+            return
+        }
+        let started = vaultCoordinator.beginSyncPassphraseChange(
+            in: packageURL,
+            from: view.window
+        ) { [weak self] in
+            self?.refreshSecretSyncControls()
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
@@ -999,7 +1257,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             // failed or declined has to spring back rather than sit there claiming the gate is
             // off while every read still prompts.
             self.requireBiometrySwitch.state = result.inForce ? .on : .off
-            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && !self.vaultCoordinator.isBusy
+            self.refreshSecretProtectionControls()
             self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
         }
     }

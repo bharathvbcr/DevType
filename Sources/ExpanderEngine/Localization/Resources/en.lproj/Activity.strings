@@ -67,7 +67,6 @@
 
 /* §5.2: non-colour status channel. */
 "status.active" = "Active";
-"status.authorized" = "Authorized";
 "status.checking" = "Checking…";
 "status.notRequested" = "Not Requested";
 "status.denied" = "Denied";
@@ -194,7 +193,7 @@
 "home.quickActions.title" = "Quick Actions";
 "home.quickActions.openSnippets" = "Open Snippets";
 "home.quickActions.newSnippet" = "New Snippet";
-"home.quickActions.openVault" = "Open Touch ID Vault";
+"home.quickActions.openVault" = "Open Secrets";
 "home.quickActions.templates" = "Browse Templates";
 "home.quickActions.import" = "Import Library";
 "home.conflicts.tooltip" = "Click to open Snippet Manager filtered to trigger conflicts";
@@ -247,7 +246,7 @@
 "home.checklist.step.createSnippet" = "Create your first custom snippet";
 "home.checklist.step.searchPalette" = "Open the Search Palette";
 "home.checklist.step.aiTransform" = "Try an on-device AI transform";
-"home.checklist.step.secretVault" = "Set up Touch ID encrypted vault";
+"home.checklist.step.secretVault" = "Set up your secrets vault";
 "home.checklist.ai.status.ready" = "Apple Intelligence ready on this Mac";
 "home.checklist.ai.status.requiresMacOS26" = "Requires macOS 26 for Apple Intelligence · Local actions ready now";
 "home.checklist.ai.status.localOnly" = "%@ · Local actions ready now";
@@ -485,3 +484,17 @@
 "diagnostics.crashes.inspect" = "Inspect & Report…";
 "menu.focusVoiceHUD" = "Focus Voice HUD";
 "menu.focusActivityHUD" = "Focus Activity HUD";
+"menu.fixPermissions" = "Fix Permissions…";
+"toast.expansionLost.title" = "Text expansion stopped. Turn on %@ again.";
+"toast.expansionLost.detail" = "Choose Fix Permissions in the DevType menu.";
+"toast.expansionRestored" = "Text expansion is working again";
+"home.insertionLimited.title" = "Some Insertion Is Limited";
+"home.insertionLimited.message" = "Snippets expand, but pasting into terminals and placing the cursor inside a snippet stay off until you allow Post Events.";
+"home.voiceSetup.title" = "Set up voice dictation";
+"home.voiceSetup.detail" = "Optional · %@";
+"home.voiceSetup.needsMicrophone" = "Needs Microphone";
+"home.voiceSetup.needsSpeech" = "Needs Speech Recognition";
+"home.voiceSetup.microphoneOff" = "Microphone is off in System Settings";
+"home.voiceSetup.speechOff" = "Speech Recognition is off in System Settings";
+"home.voiceSetup.managed" = "Managed by your organization or Screen Time";
+"menu.showLastMessage" = "Show Last Message";

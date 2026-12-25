@@ -65,7 +65,14 @@ extension VoicePreferencesViewController {
             whisperDeleteButton.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: -2)
         ])
 
-        let container = NSStackView(views: [headerRow, whisperModelStatusLabel, whisperProgressRow])
+        whisperLanguageNotice.translatesAutoresizingMaskIntoConstraints = false
+        whisperMultilingualButton.title = loc.s("prefs.voice.whisper.useMultilingual")
+        whisperMultilingualButton.target = self
+        whisperMultilingualButton.action = #selector(useMultilingualWhisperModel)
+
+        let container = NSStackView(views: [
+            headerRow, whisperModelStatusLabel, whisperLanguageNotice, whisperMultilingualButton, whisperProgressRow
+        ])
         container.orientation = .vertical
         container.alignment = .leading
         container.spacing = 6
@@ -81,6 +88,7 @@ extension VoicePreferencesViewController {
             container.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
             headerRow.widthAnchor.constraint(equalTo: container.widthAnchor),
             whisperModelStatusLabel.widthAnchor.constraint(equalTo: container.widthAnchor),
+            whisperLanguageNotice.widthAnchor.constraint(equalTo: container.widthAnchor),
             whisperProgressRow.widthAnchor.constraint(equalTo: container.widthAnchor)
         ])
         return wrapper
@@ -148,20 +156,27 @@ extension VoicePreferencesViewController {
             hasFileOnDisk: hasFileOnDisk
         )
 
-        let tint: NSColor
-        switch presentation.tintRole {
-        case .checking: tint = DevTypeTheme.statusGray
-        case .ready: tint = DevTypeTheme.statusGreen
-        case .attention: tint = DevTypeTheme.statusOrange
-        }
-
-        let engineStatusText = loc.s(presentation.engineStatusKey)
-        let detail = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
+        let engineRow = voiceEngineStatus(for: .whisperLocal)
         voiceEngineInventoryRows[.whisperLocal]?.updateStatus(
-            text: engineStatusText,
-            color: tint,
-            detail: detail
+            text: engineRow.text,
+            color: engineRow.color,
+            detail: engineRow.detail
         )
+
+        let isShown = WhisperSetupPolicy.showsModelManager(
+            engine: VoicePreferences.transcriptionEngine,
+            isDownloading: isDownloading,
+            hasModelsOnDisk: whisperTotalDiskUsageBytes > 0 || !whisperInstalledModelIDs.isEmpty
+        )
+        whisperConfigContainer?.isHidden = !isShown
+
+        whisperLanguageNotice.stringValue = whisperLanguageNoticeText ?? ""
+        whisperLanguageNotice.isHidden = whisperLanguageNoticeText == nil
+        // Auto-detect with an English model works for English speech, so that one is only a note.
+        let isWrongModel = whisperLanguageFit == .englishOnlyForOtherLanguage
+        whisperLanguageNotice.textColor = isWrongModel ? DevTypeTheme.statusOrange : DevTypeTheme.textSecondary
+        whisperMultilingualButton.isHidden = !isWrongModel
+        whisperMultilingualButton.isEnabled = !isDownloading
 
         whisperModelPopup.isEnabled = presentation.isModelPopupEnabled
         whisperDownloadButton.isHidden = presentation.isDownloadButtonHidden
@@ -180,6 +195,48 @@ extension VoicePreferencesViewController {
             statusText,
             formattedDiskUsage
         )
+        refreshVoiceSetup()
+    }
+
+    // MARK: Language
+
+    var whisperLanguageFit: WhisperLanguageFit {
+        WhisperLanguageFit.resolve(
+            modelID: VoicePreferences.whisperModel,
+            language: VoicePreferences.dictationLanguage
+        )
+    }
+
+    /// Nil while the selected model suits the dictation language.
+    var whisperLanguageNoticeText: String? {
+        let modelID = VoicePreferences.whisperModel
+        let modelName = WhisperModelCatalog.descriptor(for: modelID)?.displayName ?? modelID
+        switch whisperLanguageFit {
+        case .matches:
+            return nil
+        case .englishOnlyForOtherLanguage:
+            return loc.s("prefs.voice.whisper.englishOnly.otherLanguage", modelName, dictationLanguageDisplayName)
+        case .englishOnlyForAutoDetect:
+            return loc.s("prefs.voice.whisper.englishOnly.autoDetect", modelName)
+        }
+    }
+
+    /// Selects the model only. Downloading it stays a separate step with its own button.
+    @objc func useMultilingualWhisperModel() {
+        guard !operationCenter.isRunning(.whisperModelDownload) else { return }
+        VoicePreferences.whisperModel = "base"
+        refreshWhisperReadiness()
+    }
+
+    /// The default model is English-only, which is the wrong first download for everyone else.
+    func storeInitialWhisperModelIfNeeded() {
+        let defaultModelURL = WhisperModelCatalog.fileURL(for: WhisperServerSetup.defaultModel)
+        guard let modelID = WhisperSetupPolicy.initialModelID(
+            storedModelID: UserDefaults.standard.string(forKey: VoicePreferences.whisperModelKey),
+            isDefaultModelOnDisk: FileManager.default.fileExists(atPath: defaultModelURL.path),
+            language: VoicePreferences.dictationLanguage
+        ) else { return }
+        VoicePreferences.whisperModel = modelID
     }
 
     @objc private func whisperModelPopupChanged(_ sender: NSPopUpButton) {
@@ -194,6 +251,11 @@ extension VoicePreferencesViewController {
             operationCenter.cancel(id: activeOperation.id)
             return
         }
+        startSelectedWhisperModelDownload()
+    }
+
+    func startSelectedWhisperModelDownload() {
+        guard !operationCenter.isRunning(.whisperModelDownload) else { return }
         let selectedModelID = VoicePreferences.whisperModel
         _ = operationCenter.startWhisperModelDownload(
             model: selectedModelID,

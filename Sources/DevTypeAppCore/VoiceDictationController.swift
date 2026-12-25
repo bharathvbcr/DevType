@@ -293,6 +293,11 @@ public final class VoiceDictationController: @unchecked Sendable {
     private let audioArbitrator: VoiceAudioArbitrator
     private var closeRecoveryPopoverForTesting: (@Sendable () -> Void)?
     private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
+    private var preflight = VoiceDictationPreflightEnvironment()
+    private var beginSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode) -> Void)?
+    private var showErrorForTesting: (@Sendable (String, VoiceHUDActionKind?) -> Void)?
+    private var showReadyNoticeForTesting: (@Sendable (String) -> Void)?
+    private var preflightTerminalForTesting: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
     private var synthesisTask: Task<Void, Never>?
@@ -356,14 +361,46 @@ public final class VoiceDictationController: @unchecked Sendable {
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
         onHideHUD: (@Sendable () -> Void)? = nil,
         onCloseRecoveryPopover: (@Sendable () -> Void)? = nil,
-        onContinuePostConsent: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)? = nil
+        onContinuePostConsent: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)? = nil,
+        preflight: VoiceDictationPreflightEnvironment = .withFakeGeminiKeyForTesting,
+        onBeginSession: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode) -> Void)? = nil,
+        onShowError: (@Sendable (String, VoiceHUDActionKind?) -> Void)? = nil,
+        onShowReadyNotice: (@Sendable (String) -> Void)? = nil,
+        onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil
     ) -> VoiceDictationController {
         let controller = VoiceDictationController()
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
         controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
         controller.continuePostConsentForTesting = onContinuePostConsent
+        controller.preflight = preflight
+        controller.beginSessionForTesting = onBeginSession
+        controller.showErrorForTesting = onShowError
+        controller.showReadyNoticeForTesting = onShowReadyNotice
+        controller.preflightTerminalForTesting = onPreflightTerminal
         return controller
+    }
+
+    /// Runs preflight with an explicit engine, so permission tests do not have to write the user's
+    /// voice preferences or go through the speech handoff.
+    func startPreflightForTesting(
+        mode: DictationMode,
+        engine: TranscriptionEngine,
+        liveRecognitionRequested: Bool = false
+    ) {
+        let begun: VoiceDictationLifecycle.Attempt? = lock.withLock {
+            guard let attempt = lifecycle.beginIfIdle() else { return nil }
+            activeDictationMode = mode
+            return attempt
+        }
+        guard let begun else { return }
+        startDictation(
+            attempt: begun,
+            app: nil,
+            mode: mode,
+            engine: engine,
+            liveRecognitionRequested: liveRecognitionRequested
+        )
     }
 
     var lifecyclePhaseForTesting: VoiceDictationLifecycle.Phase {
@@ -902,8 +939,9 @@ public final class VoiceDictationController: @unchecked Sendable {
             } catch let failure as VoiceFailure {
                 guard !Task.isCancelled else { return }
                 let message = Self.message(for: failure)
+                let action = Self.setupAction(for: failure.code)
                 await MainActor.run {
-                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                    VoiceHUDPanel.shared.updateState(.error(message: message, action: action))
                 }
             } catch {
                 guard reportsFallbackError, !Task.isCancelled else { return }
@@ -915,8 +953,9 @@ public final class VoiceDictationController: @unchecked Sendable {
                     userAction: .configureEndpoint
                 )
                 let message = Self.message(for: failure)
+                let action = Self.setupAction(for: failure.code)
                 await MainActor.run {
-                    VoiceHUDPanel.shared.updateState(.error(message: message))
+                    VoiceHUDPanel.shared.updateState(.error(message: message, action: action))
                 }
             }
         }
@@ -941,6 +980,44 @@ public final class VoiceDictationController: @unchecked Sendable {
     ) {
         guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else { return }
         lock.withLock { sessionSourceApp = app }
+
+        // Fail before recording rather than after, so the user is not left speaking into
+        // a session that cannot possibly produce a transcript. The key comes before the consent
+        // prompt too: agreeing to uploads and then learning they cannot run is backwards.
+        if engine == .gemini {
+            switch preflight.geminiKeyState() {
+            case .available(let key) where !key.isEmpty:
+                break
+            case .unavailable:
+                guard finishAttempt(attempt) != nil else { return }
+                recordPreflightTerminal(.preflightFailure(
+                    code: .credentialUnavailable,
+                    stage: .recognition,
+                    provider: .gemini,
+                    locality: .cloud
+                ))
+                showError(
+                    LocalizationManager.shared.s("voice.error.keychainUnavailable"),
+                    action: .setup(.voicePreferences),
+                    attempt: attempt
+                )
+                return
+            case .available, .missing:
+                guard finishAttempt(attempt) != nil else { return }
+                recordPreflightTerminal(.preflightFailure(
+                    code: .missingAPIKey,
+                    stage: .recognition,
+                    provider: .gemini,
+                    locality: .cloud
+                ))
+                showError(
+                    LocalizationManager.shared.s("voice.error.geminiKeyMissing"),
+                    action: .setup(.voicePreferences),
+                    attempt: attempt
+                )
+                return
+            }
+        }
 
         if engine.uploadsRecordedAudio && !VoicePreferences.hasCloudAudioConsent {
             guard lock.withLock({ lifecycle.enterModalPreflight(attempt: attempt) }) else { return }
@@ -1003,148 +1080,141 @@ public final class VoiceDictationController: @unchecked Sendable {
             return
         }
 
-        // Fail before recording rather than after, so the user is not left speaking into
-        // a session that cannot possibly produce a transcript.
-        if engine == .gemini {
-            switch GeminiAPIKeyStore.readState() {
-            case .available(let key) where !key.isEmpty:
-                break
-            case .unavailable:
-                guard finishAttempt(attempt) != nil else { return }
-                recordPreflightTerminal(.preflightFailure(
-                    code: .credentialUnavailable,
-                    stage: .recognition,
-                    provider: .gemini,
-                    locality: .cloud
-                ))
-                showError(
-                    LocalizationManager.shared.s("voice.error.keychainUnavailable"),
+        // An existence check only. A file that is present but fails verification still reaches the
+        // registry, which may use Apple Speech and says so in the HUD.
+        if engine == .whisperLocal, !preflight.whisperModelIsPresent() {
+            guard finishAttempt(attempt) != nil else { return }
+            recordPreflightTerminal(.preflightFailure(
+                code: .modelNotFound,
+                stage: .recognition,
+                provider: .whisperCpp,
+                locality: .onDevice
+            ))
+            Task { @MainActor in
+                let loc = LocalizationManager.shared
+                self.showError(
+                    self.preflight.whisperModelIsDownloading()
+                        ? loc.s("voice.error.whisperModelDownloading")
+                        : loc.s("voice.error.whisperModelMissing"),
+                    action: .setup(.voicePreferences),
                     attempt: attempt
                 )
-                return
-            case .available, .missing:
-                guard finishAttempt(attempt) != nil else { return }
-                recordPreflightTerminal(.preflightFailure(
-                    code: .missingAPIKey,
-                    stage: .recognition,
-                    provider: .gemini,
-                    locality: .cloud
-                ))
-                showError(
-                    LocalizationManager.shared.s("voice.error.geminiKeyMissing"),
-                    attempt: attempt
-                )
-                return
-            }
-        }
-
-        guard DurableVoiceCapture.checkMicrophonePermission() else {
-            Task {
-                let granted = await DurableVoiceCapture.requestMicrophonePermission()
-                guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
-                    return
-                }
-                if granted {
-                    self.startDictation(
-                        attempt: attempt,
-                        app: app,
-                        mode: mode,
-                        engine: engine,
-                        liveRecognitionRequested: liveRecognitionRequested
-                    )
-                } else {
-                    guard self.finishAttempt(attempt) != nil else {
-                        return
-                    }
-                    self.recordPreflightTerminal(.preflightFailure(
-                        code: .microphonePermissionDenied,
-                        stage: .audioCapture,
-                        provider: .audioCapture,
-                        locality: .onDevice
-                    ))
-                    self.showError(
-                        LocalizationManager.shared.s("voice.error.microphoneDenied"),
-                        attempt: attempt
-                    )
-                }
             }
             return
         }
 
-        // Speech recognition is separate from microphone capture. Apple-backed final providers
-        // require it; Gemini and Local Whisper need it only for the optional live preview. A
-        // denied preview therefore degrades instead of blocking a final provider that can work.
-        let speechStatus = SpeechAuthorization.status()
+        let continueToSpeechPreflight: @Sendable (_ releasedDuringPrompt: Bool) -> Void = { released in
+            self.preflightSpeechRecognition(
+                attempt: attempt,
+                app: app,
+                mode: mode,
+                engine: engine,
+                liveRecognitionRequested: liveRecognitionRequested,
+                releasedDuringPrompt: released
+            )
+        }
+
+        let microphoneStatus = preflight.microphoneStatus()
+        switch microphoneStatus {
+        case .authorized:
+            continueToSpeechPreflight(false)
+        case .denied, .restricted:
+            failMicrophonePreflight(attempt: attempt, status: microphoneStatus)
+        case .notDetermined:
+            // A push-to-talk user has to let go of the key to click Allow. Suspending the attempt
+            // keeps that release from cancelling it, so the answer always gets a response.
+            guard lock.withLock({ lifecycle.enterModalPreflight(attempt: attempt) }) else { return }
+            Task {
+                let granted = await self.preflight.requestMicrophone()
+                guard let released = self.exitPermissionPrompt(attempt: attempt) else { return }
+                if granted {
+                    continueToSpeechPreflight(released)
+                } else {
+                    self.failMicrophonePreflight(
+                        attempt: attempt,
+                        status: self.preflight.microphoneStatus()
+                    )
+                }
+            }
+        }
+    }
+
+    /// Speech recognition is separate from microphone capture. Apple-backed final providers
+    /// require it; Gemini and Local Whisper need it only for the optional live preview. A
+    /// denied preview therefore degrades instead of blocking a final provider that can work.
+    private func preflightSpeechRecognition(
+        attempt: UInt64,
+        app: NSRunningApplication?,
+        mode: DictationMode,
+        engine: TranscriptionEngine,
+        liveRecognitionRequested: Bool,
+        releasedDuringPrompt: Bool
+    ) {
+        let speechStatus = preflight.speechStatus()
         let permissionDecision = VoicePermissionPolicy.decision(
             engine: engine,
             liveRecognitionRequested: liveRecognitionRequested,
             speechStatus: speechStatus
         )
-        let enableLiveRecognition: Bool
         switch permissionDecision {
         case .proceed(let enabled):
-            enableLiveRecognition = enabled
             if liveRecognitionRequested && !enabled {
                 DevTypeLog.permission.notice(
                     "[Permission] voice proceeding without Apple live recognition engine=\(engine.rawValue, privacy: .public) speech=\(speechStatus.diagnosticLabel, privacy: .public)"
                 )
             }
+            completePreflight(
+                attempt: attempt,
+                app: app,
+                mode: mode,
+                engine: engine,
+                enableLiveRecognition: enabled,
+                releasedDuringPrompt: releasedDuringPrompt
+            )
         case .requestAuthorization:
+            guard lock.withLock({ lifecycle.enterModalPreflight(attempt: attempt) }) else { return }
             Task {
-                let requestedStatus = await SpeechAuthorization.request()
-                guard self.lock.withLock({ self.lifecycle.isPreparing(attempt: attempt) }) else {
+                let requestedStatus = await self.preflight.requestSpeech()
+                guard let released = self.exitPermissionPrompt(attempt: attempt) else { return }
+                if requestedStatus != .authorized, engine.usesAppleSpeechForFinalTranscript {
+                    self.failSpeechPreflight(attempt: attempt, status: requestedStatus)
                     return
                 }
-                if requestedStatus == .authorized {
-                    self.beginSession(
-                        attempt: attempt,
-                        app: app,
-                        mode: mode,
-                        engine: engine,
-                        enableLiveRecognition: liveRecognitionRequested
-                    )
-                } else if !engine.usesAppleSpeechForFinalTranscript {
-                    // Some managed systems can remain not-determined after a request. Do not
-                    // reprompt in a loop: only the optional Apple preview is unavailable.
-                    self.beginSession(
-                        attempt: attempt,
-                        app: app,
-                        mode: mode,
-                        engine: engine,
-                        enableLiveRecognition: false
-                    )
-                } else {
-                    guard self.finishAttempt(attempt) != nil else {
-                        return
-                    }
-                    self.recordPreflightTerminal(.preflightFailure(
-                        code: .speechRecognitionPermissionDenied,
-                        stage: .recognition,
-                        provider: .appleSpeech,
-                        locality: .onDevice
-                    ))
-                    self.showError(
-                        LocalizationManager.shared.s("voice.error.speechRecognitionDenied"),
-                        attempt: attempt
-                    )
-                }
+                // Some managed systems can remain not-determined after a request. Do not
+                // reprompt in a loop: only the optional Apple preview is unavailable.
+                self.completePreflight(
+                    attempt: attempt,
+                    app: app,
+                    mode: mode,
+                    engine: engine,
+                    enableLiveRecognition: requestedStatus == .authorized && liveRecognitionRequested,
+                    releasedDuringPrompt: releasedDuringPrompt || released
+                )
             }
-            return
         case .blocked:
+            failSpeechPreflight(attempt: attempt, status: speechStatus)
+        }
+    }
+
+    /// Starts the session, unless the key was let go while macOS was asking. Recording then would
+    /// open the microphone with nobody holding the key, so the user is told to press it again.
+    private func completePreflight(
+        attempt: UInt64,
+        app: NSRunningApplication?,
+        mode: DictationMode,
+        engine: TranscriptionEngine,
+        enableLiveRecognition: Bool,
+        releasedDuringPrompt: Bool
+    ) {
+        if releasedDuringPrompt {
             guard finishAttempt(attempt) != nil else { return }
-            recordPreflightTerminal(.preflightFailure(
-                code: .speechRecognitionPermissionDenied,
-                stage: .recognition,
-                provider: .appleSpeech,
-                locality: .onDevice
-            ))
-            showError(
-                LocalizationManager.shared.s("voice.error.speechRecognitionDenied"),
-                attempt: attempt
-            )
+            showReadyNotice(attempt: attempt)
             return
         }
-
+        if let beginSessionForTesting {
+            beginSessionForTesting(attempt, mode)
+            return
+        }
         beginSession(
             attempt: attempt,
             app: app,
@@ -1152,6 +1222,41 @@ public final class VoiceDictationController: @unchecked Sendable {
             engine: engine,
             enableLiveRecognition: enableLiveRecognition
         )
+    }
+
+    /// Resumes an attempt after a system permission prompt. Returns whether a held key was let go
+    /// meanwhile, or `nil` if the attempt was cancelled. A quick tap in hybrid mode has already
+    /// switched to hands-free, so its release does not count.
+    private func exitPermissionPrompt(attempt: UInt64) -> Bool? {
+        lock.withLock { () -> Bool? in
+            guard let released = lifecycle.exitModalPreflight(attempt: attempt) else { return nil }
+            return released && activeDictationMode == .hold
+        }
+    }
+
+    private func failMicrophonePreflight(
+        attempt: UInt64,
+        status: DurableVoiceCapture.MicrophonePermissionStatus
+    ) {
+        guard finishAttempt(attempt) != nil else { return }
+        recordPreflightTerminal(.preflightFailure(
+            code: .microphonePermissionDenied,
+            stage: .audioCapture,
+            provider: .audioCapture,
+            locality: .onDevice
+        ))
+        showError(.microphone(status), attempt: attempt)
+    }
+
+    private func failSpeechPreflight(attempt: UInt64, status: SpeechAuthorization.Status) {
+        guard finishAttempt(attempt) != nil else { return }
+        recordPreflightTerminal(.preflightFailure(
+            code: .speechRecognitionPermissionDenied,
+            stage: .recognition,
+            provider: .appleSpeech,
+            locality: .onDevice
+        ))
+        showError(.speechRecognition(status), attempt: attempt)
     }
 
     private func beginSession(
@@ -1240,6 +1345,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             // The coordinator already persisted/published the typed consent diagnostic.
             showError(
                 LocalizationManager.shared.s("voice.cloudConsent.message"),
+                action: .setup(.voicePreferences),
                 attempt: attempt
             )
         } catch let failure as VoiceFailure {
@@ -1247,13 +1353,13 @@ public final class VoiceDictationController: @unchecked Sendable {
             guard previous != nil, previous != .finishing(attempt: attempt) else { return }
             // `VoiceSessionCoordinator` already persisted and published this exact diagnostic
             // before throwing. Keep the HUD actionable without duplicating it.
-            showError(Self.message(for: failure), attempt: attempt)
+            showError(for: failure, attempt: attempt)
         } catch {
             let previous = finishAttempt(attempt)
             guard previous != nil, previous != .finishing(attempt: attempt) else { return }
             let failure = VoiceFailure(stage: .audioCapture, code: .noMicrophone)
             recordPreflightTerminal(VoiceTerminalDiagnostic(failure: failure, snapshot: snapshot))
-            showError(Self.message(for: failure), attempt: attempt)
+            showError(for: failure, attempt: attempt)
         }
     }
 
@@ -1325,8 +1431,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     }
 
     private func installCallbacks() async {
-        await VoiceSessionCoordinator.shared.setOnPhaseChangeWithGeneration {
-            [weak self] phase, generation in
+        await VoiceSessionCoordinator.shared.setOnPhaseChangeWithGeneration { [weak self] phase, generation in
             self?.handlePhase(phase, attempt: generation.rawValue)
         }
         await VoiceSessionCoordinator.shared.setOnTerminalDiagnostic { diagnostic in
@@ -1349,6 +1454,9 @@ public final class VoiceDictationController: @unchecked Sendable {
                 )
             )
         }
+        await VoiceSessionCoordinator.shared.setOnSpeechEngineFallback { [weak self] engine, generation in
+            self?.handleSpeechEngineFallback(to: engine, attempt: generation.rawValue)
+        }
         await VoiceSessionCoordinator.shared.setOnAudioLevel { level in
             DispatchQueue.main.async {
                 VoiceHUDPanel.shared.updateAudioLevel(level)
@@ -1367,6 +1475,24 @@ public final class VoiceDictationController: @unchecked Sendable {
                 }
                 _ = segment
             }
+        }
+    }
+
+    /// The selected engine was not ready and another one is transcribing. Later phases reuse
+    /// `currentModelName`, so the real engine stays named until the session ends.
+    private func handleSpeechEngineFallback(to descriptor: SpeechProviderDescriptor, attempt: UInt64) {
+        let isAppleSpeech = descriptor.id == VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy
+            || descriptor.id == VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer
+        let modelName = isAppleSpeech
+            ? LocalizationManager.shared.s(TranscriptionEngine.appleSpeech.localizationKey)
+            : descriptor.displayName
+        lock.withLock {
+            guard lifecycle.phase.attempt == attempt else { return }
+            currentModelName = modelName
+        }
+        DispatchQueue.main.async {
+            guard self.lock.withLock({ self.lifecycle.phase.attempt == attempt }) else { return }
+            VoiceHUDPanel.shared.showFallbackEngine(modelName)
         }
     }
 
@@ -1454,7 +1580,10 @@ public final class VoiceDictationController: @unchecked Sendable {
                 }
 
             case .failed(let failure):
-                VoiceHUDPanel.shared.updateState(.error(message: Self.message(for: failure)))
+                let presentation = self.errorPresentation(for: failure)
+                VoiceHUDPanel.shared.updateState(
+                    .error(message: presentation.message, action: presentation.action)
+                )
 
             case .cancelled:
                 VoiceHUDPanel.shared.hide()
@@ -1830,15 +1959,93 @@ public final class VoiceDictationController: @unchecked Sendable {
     // MARK: - Messaging
 
     private func recordPreflightTerminal(_ diagnostic: VoiceTerminalDiagnostic) {
+        if let preflightTerminalForTesting {
+            preflightTerminalForTesting(diagnostic)
+            return
+        }
         _ = VoiceDiagnosticsRecorder.shared.recordTerminal(diagnostic)
         ActivityHistoryStore.publish(.voiceTerminal(diagnostic))
     }
 
-    private func showError(_ message: String, attempt: UInt64) {
+    private func showError(_ message: String, action: VoiceHUDActionKind? = nil, attempt: UInt64) {
         DispatchQueue.main.async {
             guard self.lock.withLock({ self.lifecycle.isLatestAttempt(attempt) }) else { return }
-            VoiceHUDPanel.shared.updateState(.error(message: message))
+            if let showErrorForTesting = self.showErrorForTesting {
+                showErrorForTesting(message, action)
+                return
+            }
+            VoiceHUDPanel.shared.updateState(.error(message: message, action: action))
         }
+    }
+
+    private func showError(_ presentation: VoicePermissionFailurePresentation, attempt: UInt64) {
+        showError(
+            LocalizationManager.shared.s(presentation.messageKey),
+            action: presentation.destination.map { VoiceHUDActionKind.setup($0) },
+            attempt: attempt
+        )
+    }
+
+    private func showError(for failure: VoiceFailure, attempt: UInt64) {
+        let presentation = errorPresentation(for: failure)
+        showError(presentation.message, action: presentation.action, attempt: attempt)
+    }
+
+    private func showReadyNotice(attempt: UInt64) {
+        DispatchQueue.main.async {
+            guard self.lock.withLock({ self.lifecycle.isLatestAttempt(attempt) }) else { return }
+            let loc = LocalizationManager.shared
+            let message: String
+            if let shortcut = HotkeyPreferences.voiceShortcut {
+                message = loc.s("voice.permission.microphoneReady", shortcut.displayString)
+            } else {
+                message = loc.s("voice.permission.microphoneReady.noShortcut")
+            }
+            if let showReadyNoticeForTesting = self.showReadyNoticeForTesting {
+                showReadyNoticeForTesting(message)
+                return
+            }
+            ToastPanel.show(message, symbol: "mic.fill")
+        }
+    }
+
+    /// Message and button for a structured failure. The permission codes re-read the live status,
+    /// because a restricted Mac needs different advice from a denied one and the code covers both.
+    private func errorPresentation(
+        for failure: VoiceFailure
+    ) -> (message: String, action: VoiceHUDActionKind?) {
+        let permission: VoicePermissionFailurePresentation
+        switch failure.code {
+        case .microphonePermissionDenied:
+            permission = .microphone(preflight.microphoneStatus())
+        case .speechRecognitionPermissionDenied:
+            permission = .speechRecognition(preflight.speechStatus())
+        default:
+            return (Self.message(for: failure), Self.setupAction(for: failure.code))
+        }
+        return (
+            LocalizationManager.shared.s(permission.messageKey),
+            permission.destination.map { VoiceHUDActionKind.setup($0) }
+        )
+    }
+
+    /// Where a failure can be fixed, or `nil` when no setting would help.
+    static func setupDestination(for code: FailureCode) -> VoiceSetupDestination? {
+        switch code {
+        case .microphonePermissionDenied: return .systemSettings(.microphone)
+        case .speechRecognitionPermissionDenied: return .systemSettings(.speechRecognition)
+        case .accessibilityPermissionDenied: return .systemSettings(.accessibility)
+        case .missingAPIKey, .credentialUnavailable, .authFailed, .cloudAudioConsentRequired,
+             .modelNotFound, .modelLoadFailed, .modelDigestMismatch,
+             .noReadyProvider, .endpointUnreachable:
+            return .voicePreferences
+        default:
+            return nil
+        }
+    }
+
+    static func setupAction(for code: FailureCode) -> VoiceHUDActionKind? {
+        setupDestination(for: code).map { VoiceHUDActionKind.setup($0) }
     }
 
     /// Codes whose own sentence already names the remedy that `userAction` would repeat.

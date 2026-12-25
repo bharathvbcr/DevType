@@ -131,7 +131,7 @@ seed_fixture "${FIXTURE}"
 python3 - "${FIXTURE}/docs/USER_GUIDE.md" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-p.write_text(p.read_text(encoding="utf-8").replace("8 dedicated tabs", "7 dedicated tabs"), encoding="utf-8")
+p.write_text(p.read_text(encoding="utf-8").replace("10 dedicated tabs", "9 dedicated tabs"), encoding="utf-8")
 PY
 expect_fail "stale tab count in docs/USER_GUIDE.md rejected" "${FIXTURE}"
 

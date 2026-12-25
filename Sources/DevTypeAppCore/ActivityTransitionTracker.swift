@@ -8,6 +8,13 @@ struct ActivityTransitionTracker {
         let tapRunning: Bool
     }
 
+    /// Text expansion stopping or coming back after setup was finished.
+    enum ExpansionLoss: Equatable {
+        /// The permissions macOS no longer grants.
+        case lost([PermissionKind])
+        case restored
+    }
+
     private enum InjectFailureState: Equatable {
         case refused
         case failed
@@ -16,6 +23,8 @@ struct ActivityTransitionTracker {
     private var lastPermissionState: PermissionState?
     private var lastInjectFailureState: InjectFailureState?
     private var lastSecureInputActive: Bool?
+    private var lastExpansionBlocked: Bool?
+    private var hasReportedExpansionLoss = false
 
     mutating func signals(for status: PermissionCoordinator.Status) -> [ActivitySignal] {
         var signals: [ActivitySignal] = []
@@ -54,6 +63,34 @@ struct ActivityTransitionTracker {
             lastInjectFailureState = failureState
         }
         return signals
+    }
+
+    /// Reports a permission that was taken away while DevType was running, and its return.
+    ///
+    /// Launch has its own recovery routing, so the first observation says nothing. Neither does an
+    /// unfinished setup, where a missing permission is expected, nor Post Events alone, which
+    /// limits insertion without stopping expansion.
+    mutating func expansionLoss(
+        for status: PermissionCoordinator.Status,
+        isSetupComplete: Bool
+    ) -> ExpansionLoss? {
+        let snapshot = status.snapshot
+        let wasBlocked = lastExpansionBlocked
+        let isBlocked = snapshot.blocksDefaultEventTap
+        lastExpansionBlocked = isBlocked
+        guard let wasBlocked, wasBlocked != isBlocked else { return nil }
+
+        if isBlocked {
+            guard isSetupComplete else { return nil }
+            hasReportedExpansionLoss = true
+            var missing: [PermissionKind] = []
+            if !snapshot.canUseAX { missing.append(.accessibility) }
+            if !snapshot.canListenTap { missing.append(.inputMonitoring) }
+            return .lost(missing)
+        }
+        guard hasReportedExpansionLoss else { return nil }
+        hasReportedExpansionLoss = false
+        return .restored
     }
 
     mutating func signalForSecureInput(active: Bool) -> ActivitySignal? {

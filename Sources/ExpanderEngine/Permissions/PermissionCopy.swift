@@ -39,6 +39,20 @@ public enum PermissionCopy {
             }
         }
 
+        /// The permission's own name. Unlike `settingsToggleDisplayName`, Post Events keeps a name
+        /// of its own although it has no list in System Settings.
+        public func capabilityName(for kind: PermissionKind) -> String {
+            kind == .postEvent ? loc.s("recovery.cap.postEvents") : settingsToggleDisplayName(for: kind)
+        }
+
+        /// Names in the order `PermissionKind` declares, for one sentence.
+        public func capabilityNames(for kinds: Set<PermissionKind>) -> String {
+            PermissionKind.allCases
+                .filter { kinds.contains($0) }
+                .map { capabilityName(for: $0) }
+                .joined(separator: ", ")
+        }
+
         public func openSettingsButtonTitle(for kind: PermissionKind) -> String {
             switch kind {
             case .accessibility, .inputMonitoring:
@@ -233,7 +247,7 @@ public enum PermissionCopy {
             guard applicationsExists, buildBundleExists else { return nil }
             let runningApplicationsCopy =
                 ProcessIdentity.normalizedBundlePath(runningPath)
-                == ProcessIdentity.normalizedBundlePath(ProcessIdentity.preferredInstalledAppPath)
+                    == ProcessIdentity.normalizedBundlePath(ProcessIdentity.preferredInstalledAppPath)
             let key = runningApplicationsCopy
                 ? "permission.identity.dualInstall.applicationsRunning"
                 : "permission.identity.dualInstall.developmentRunning"
@@ -494,10 +508,10 @@ public enum PermissionCopy {
     }
 
     /// Settings toggles look ON but LIVE CG/AX preflight is still denied — classic stale
-    /// CDHash-pinned grant after an ad-hoc resign. Point at the reset helper.
+    /// CDHash-pinned grant after an ad-hoc resign. Point at the in-app reset.
     public static var staleTCCRecordGuidance: String {
         """
-        LIVE preflight still denies this capability while a Settings toggle may look ON. That usually means the stored TCC row authorizes an older code identity. Quit DevType, run Scripts/reset-tcc.sh, reopen \(ProcessIdentity.preferredInstalledAppPath), then click Request again (and remove any stale DevType row with the minus button if it remains).
+        LIVE preflight still denies this capability while a Settings toggle may look ON. That usually means the stored TCC row authorizes an older code identity. Click Reset Permissions… to clear the old row, then click Request again. You can also remove the DevType row with the minus button, reopen \(ProcessIdentity.preferredInstalledAppPath), and click Request.
         """
     }
 

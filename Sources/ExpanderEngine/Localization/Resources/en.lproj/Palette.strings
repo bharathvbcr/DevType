@@ -372,3 +372,7 @@
 "conflictPicker.hint.close" = "Cancel";
 "conflictPicker.row.accessibilityLabel" = "Option %d: %@";
 "conflictPicker.row.accessibilityLabelNoNumber" = "%@";
+"palette.nav.secrets" = "Manage Secrets";
+"palette.nav.secrets.detail" = "Open saved passwords, tokens, and keys";
+"palette.command.createSecret" = "Add Secret";
+"palette.command.createSecret.detail" = "Save a password, token, or key in the vault";

@@ -8,6 +8,7 @@ import Foundation
 /// tuned. Naming them is the precondition for `InjectTimingStore`, which replaces the two that
 /// actually matter — restore delay and paste hold timeout — with a measured per-app value.
 public enum InjectTiming {
+
     // MARK: - Clipboard restore
 
     /// Payload-size heuristic: bytes per second of assumed pasteboard read throughput.
@@ -186,6 +187,7 @@ public enum InjectTiming {
         }
         return min(maxPacedCompletionTimeout, injectCompletionTimeout + expectedPacedDuration)
     }
+
     /// §1.7: delay before retrying a pasteboard restore whose write did not land.
     public static let pasteboardRestoreRetryDelay: TimeInterval = 0.05
     public static let maxPasteboardRestoreAttempts = 3
@@ -210,7 +212,21 @@ public enum InjectTiming {
 
     /// The window actually in force: the user's override when set, else 2.0 s.
     public static var effectiveUndoWindow: TimeInterval {
-        clampedUndoWindow(UserDefaults.standard.double(forKey: undoWindowDefaultsKey))
+        undoWindow(defaults: .standard)
+    }
+
+    public static func undoWindow(defaults: UserDefaults) -> TimeInterval {
+        clampedUndoWindow(defaults.double(forKey: undoWindowDefaultsKey))
+    }
+
+    /// Stores the user's undo window, clamped; `nil` returns to the shipped default. In force
+    /// from the next backspace.
+    public static func setUndoWindow(_ seconds: TimeInterval?, defaults: UserDefaults = .standard) {
+        guard let seconds else {
+            defaults.removeObject(forKey: undoWindowDefaultsKey)
+            return
+        }
+        defaults.set(clampedUndoWindow(seconds), forKey: undoWindowDefaultsKey)
     }
 
     // MARK: - Post-paste settle profiles

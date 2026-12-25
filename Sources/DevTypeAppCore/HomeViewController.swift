@@ -36,6 +36,9 @@ final class HomeViewController: NSViewController {
     private let openPermissionRecovery: () -> Void
     private let openSearchPalette: () -> Void
     private let openAIPreferences: () -> Void
+    private let openVoicePreferences: () -> Void
+    private let voicePermissionStatusProvider: () -> VoicePermissionStatus
+    private let voiceEngineProvider: () -> TranscriptionEngine
     private let notificationCenter: NotificationCenter
     private weak var hotkeyManager: HotkeyManager?
 
@@ -45,12 +48,22 @@ final class HomeViewController: NSViewController {
     private var setupBannerRecoveryBtn: CapsuleButton?
     private var accessibilityOnlyBanner: NSView?
     private var accessibilityOnlyFixPermissionsBtn: CapsuleButton?
+    private var insertionLimitedBanner: NSView?
+    private var insertionLimitedFixPermissionsBtn: CapsuleButton?
     private var gettingStartedCard: NSView?
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     private let checklistCompletionLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textSecondary, wrapping: true)
     private var checklistCompletionRow: NSStackView?
     private var toggleChecklistStepsBtn: CapsuleButton?
     private let checklistRowsStack = NSStackView()
+    private var voiceSetupRow: NSView?
+    private var voiceSetupButton: CapsuleButton?
+    private let voiceSetupDetailLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     private var isChecklistExpandedAfterCompletion = false
     private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
     private let statusActionBtn = CapsuleButton(title: "", style: .secondary)
@@ -159,7 +172,16 @@ final class HomeViewController: NSViewController {
         openAIPreferences: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .ai)
         },
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        openVoicePreferences: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .voice)
+        },
+        voicePermissionStatusProvider: @escaping () -> VoicePermissionStatus = {
+            VoicePermissionStatus.live()
+        },
+        voiceEngineProvider: @escaping () -> TranscriptionEngine = {
+            VoicePreferences.transcriptionEngine
+        }
     ) {
         self.store = store
         self.checklistStore = checklistStore
@@ -195,6 +217,9 @@ final class HomeViewController: NSViewController {
         self.openPermissionRecovery = openPermissionRecovery
         self.openSearchPalette = openSearchPalette
         self.openAIPreferences = openAIPreferences
+        self.openVoicePreferences = openVoicePreferences
+        self.voicePermissionStatusProvider = voicePermissionStatusProvider
+        self.voiceEngineProvider = voiceEngineProvider
         self.notificationCenter = notificationCenter
         super.init(nibName: nil, bundle: nil)
     }
@@ -246,6 +271,11 @@ final class HomeViewController: NSViewController {
         accessibilityOnlyBanner = axOnlyBanner
         mainStack.addArrangedSubview(axOnlyBanner)
 
+        // Insertion-Limited Banner Card (expansion works, but Post Events is missing)
+        let limitedBanner = makeInsertionLimitedBanner()
+        insertionLimitedBanner = limitedBanner
+        mainStack.addArrangedSubview(limitedBanner)
+
         // 0. Getting Started Checklist Card (dismissible)
         let checklistCard = makeGettingStartedCard()
         gettingStartedCard = checklistCard
@@ -287,6 +317,7 @@ final class HomeViewController: NSViewController {
 
             setupBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             axOnlyBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            limitedBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -459,8 +490,36 @@ final class HomeViewController: NSViewController {
     }
 
     private func makeAccessibilityOnlyBanner() -> NSView {
+        let (banner, button) = makePermissionNoticeBanner(
+            identifier: "home.accessibilityOnlyBanner",
+            symbol: "keyboard.badge.ellipsis",
+            title: loc.s("home.axOnlyBanner.title"),
+            message: loc.s("home.axOnlyBanner.message")
+        )
+        accessibilityOnlyFixPermissionsBtn = button
+        return banner
+    }
+
+    private func makeInsertionLimitedBanner() -> NSView {
+        let (banner, button) = makePermissionNoticeBanner(
+            identifier: "home.insertionLimitedBanner",
+            symbol: "cursorarrow.rays",
+            title: loc.s("home.insertionLimited.title"),
+            message: loc.s("home.insertionLimited.message")
+        )
+        insertionLimitedFixPermissionsBtn = button
+        return banner
+    }
+
+    /// An orange card naming what a missing permission turns off, with one way to fix it.
+    private func makePermissionNoticeBanner(
+        identifier: String,
+        symbol: String,
+        title titleText: String,
+        message messageText: String
+    ) -> (banner: NSView, button: CapsuleButton) {
         let card = GlassCardView(tint: DevTypeTheme.statusOrange.withAlphaComponent(0.12))
-        card.identifier = NSUserInterfaceItemIdentifier("home.accessibilityOnlyBanner")
+        card.identifier = NSUserInterfaceItemIdentifier(identifier)
         card.translatesAutoresizingMaskIntoConstraints = false
         card.isHidden = true
         let content = card.contentView
@@ -477,7 +536,7 @@ final class HomeViewController: NSViewController {
 
         let icon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
-                "keyboard.badge.ellipsis",
+                symbol,
                 size: 18,
                 weight: .semibold,
                 color: DevTypeTheme.statusOrange
@@ -488,14 +547,14 @@ final class HomeViewController: NSViewController {
         iconBadge.addSubview(icon)
 
         let title = DevTypeTheme.makeLabel(
-            loc.s("home.axOnlyBanner.title"),
+            titleText,
             style: .body, weight: .semibold,
             color: DevTypeTheme.textPrimary
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let message = DevTypeTheme.makeLabel(
-            loc.s("home.axOnlyBanner.message"),
+            messageText,
             style: .footnote,
             color: DevTypeTheme.textSecondary,
             wrapping: true
@@ -508,8 +567,7 @@ final class HomeViewController: NSViewController {
             target: self,
             action: #selector(setupBannerRecoveryTapped)
         )
-        fixBtn.identifier = NSUserInterfaceItemIdentifier("home.accessibilityOnlyBanner.fixPermissions")
-        accessibilityOnlyFixPermissionsBtn = fixBtn
+        fixBtn.identifier = NSUserInterfaceItemIdentifier("\(identifier).fixPermissions")
 
         let textColumn = NSStackView(views: [title, message, fixBtn])
         textColumn.orientation = .vertical
@@ -539,8 +597,8 @@ final class HomeViewController: NSViewController {
         ])
 
         card.setAccessibilityRole(.group)
-        card.setAccessibilityLabel(loc.s("home.axOnlyBanner.title"))
-        return card
+        card.setAccessibilityLabel(titleText)
+        return (card, fixBtn)
     }
 
     private func makeGettingStartedCard() -> NSView {
@@ -612,7 +670,10 @@ final class HomeViewController: NSViewController {
         checklistRowsStack.spacing = 0
         checklistRowsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let checklistBodyStack = NSStackView(views: [completionRow, checklistRowsStack])
+        let voiceRow = makeVoiceSetupRow()
+        voiceSetupRow = voiceRow
+
+        let checklistBodyStack = NSStackView(views: [completionRow, checklistRowsStack, voiceRow])
         checklistBodyStack.orientation = .vertical
         checklistBodyStack.alignment = .leading
         checklistBodyStack.spacing = 8
@@ -633,10 +694,89 @@ final class HomeViewController: NSViewController {
             checklistBodyStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
 
             completionRow.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor),
-            checklistRowsStack.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor)
+            checklistRowsStack.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor),
+            voiceRow.widthAnchor.constraint(equalTo: checklistBodyStack.widthAnchor)
         ])
 
         return card
+    }
+
+    /// Optional, so it sits under the steps instead of among them and never counts as progress.
+    private func makeVoiceSetupRow() -> NSView {
+        let title = DevTypeTheme.makeLabel(
+            loc.s("home.voiceSetup.title"),
+            style: .footnote,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary,
+            wrapping: true
+        )
+        title.translatesAutoresizingMaskIntoConstraints = false
+        voiceSetupDetailLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let button = CapsuleButton(
+            title: loc.s("home.checklist.action.setUp"),
+            style: .secondary,
+            target: self,
+            action: #selector(openVoicePreferencesTapped)
+        )
+        button.identifier = NSUserInterfaceItemIdentifier("home.voiceSetup.open")
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        voiceSetupButton = button
+
+        let row = NSView()
+        row.identifier = NSUserInterfaceItemIdentifier("home.voiceSetup")
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.isHidden = true
+        row.addSubview(title)
+        row.addSubview(voiceSetupDetailLabel)
+        row.addSubview(button)
+        NSLayoutConstraint.activate([
+            title.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
+            title.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            title.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -12),
+            voiceSetupDetailLabel.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
+            voiceSetupDetailLabel.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            voiceSetupDetailLabel.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            voiceSetupDetailLabel.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4),
+            button.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            button.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            row.heightAnchor.constraint(greaterThanOrEqualTo: button.heightAnchor)
+        ])
+        return row
+    }
+
+    /// What voice dictation still needs, as a string key, or `nil` when nothing is missing.
+    /// Speech Recognition counts only for an engine that cannot transcribe without it.
+    static func voiceSetupNeedKey(status: VoicePermissionStatus, engine: TranscriptionEngine) -> String? {
+        switch status.microphone {
+        case .notDetermined: return "home.voiceSetup.needsMicrophone"
+        case .denied: return "home.voiceSetup.microphoneOff"
+        case .restricted: return "home.voiceSetup.managed"
+        case .authorized: break
+        }
+        guard engine.usesAppleSpeechForFinalTranscript else { return nil }
+        switch status.speechRecognition {
+        case .notDetermined: return "home.voiceSetup.needsSpeech"
+        case .denied: return "home.voiceSetup.speechOff"
+        case .restricted: return "home.voiceSetup.managed"
+        case .authorized: return nil
+        }
+    }
+
+    private func refreshVoiceSetupRow() {
+        let needKey = Self.voiceSetupNeedKey(
+            status: voicePermissionStatusProvider(),
+            engine: voiceEngineProvider()
+        )
+        voiceSetupRow?.isHidden = needKey == nil || checklistRowsStack.isHidden
+        guard let needKey else { return }
+        let detail = loc.s("home.voiceSetup.detail", loc.s(needKey))
+        voiceSetupDetailLabel.stringValue = detail
+        voiceSetupButton?.setAccessibilityLabel(
+            "\(loc.s("home.checklist.action.setUp")), \(loc.s("home.voiceSetup.title"))"
+        )
+        voiceSetupButton?.setAccessibilityHelp(detail)
     }
 
     private func makeStatusCard() -> NSView {
@@ -1091,6 +1231,10 @@ final class HomeViewController: NSViewController {
         openAIPreferences()
     }
 
+    @objc private func openVoicePreferencesTapped() {
+        openVoicePreferences()
+    }
+
     @objc private func tryAISandboxTapped() {
         let readiness = readinessCoordinator.refresh()
         switch readiness.ai.launchAction {
@@ -1365,6 +1509,10 @@ final class HomeViewController: NSViewController {
             && snapshot.canUseAX
             && !snapshot.canListenTap
         accessibilityOnlyBanner?.isHidden = !showAccessibilityOnlyBanner
+        // Only while expansion itself works: with a core permission missing, the status card says so.
+        insertionLimitedBanner?.isHidden = posture == .deferred
+            || !snapshot.isDegradedInject
+            || snapshot.blocksDefaultEventTap
 
         let readiness = readinessCoordinator.refresh()
         refreshChecklist(liveListeningActive: liveExpansionReady, snapshot: readiness)
@@ -1392,7 +1540,19 @@ final class HomeViewController: NSViewController {
             statusPill.update(text: loc.s("home.status.secureInput"), tint: DevTypeTheme.statusOrange)
             statusActionBtn.title = loc.s("home.action.pause")
         case .active:
-            statusPill.update(text: loc.s("home.status.active"), tint: DevTypeTheme.statusGreen)
+            if snapshot.isDegradedInject {
+                // The menu's own wording. Pause stays, because expansion still runs.
+                let text = EngineDisplayPresentation.statusName(
+                    for: display,
+                    urgentInject: false,
+                    isInsertionDegraded: true,
+                    onboardingPosture: posture,
+                    loc: loc
+                )
+                statusPill.update(text: text, tint: DevTypeTheme.statusOrange)
+            } else {
+                statusPill.update(text: loc.s("home.status.active"), tint: DevTypeTheme.statusGreen)
+            }
             statusActionBtn.title = loc.s("home.action.pause")
         }
 
@@ -1426,6 +1586,12 @@ final class HomeViewController: NSViewController {
     var setupBannerRecoveryButtonForTesting: NSButton? { setupBannerRecoveryBtn }
     var accessibilityOnlyBannerForTesting: NSView? { accessibilityOnlyBanner }
     var accessibilityOnlyFixPermissionsButtonForTesting: NSButton? { accessibilityOnlyFixPermissionsBtn }
+    var insertionLimitedBannerForTesting: NSView? { insertionLimitedBanner }
+    var insertionLimitedFixPermissionsButtonForTesting: NSButton? { insertionLimitedFixPermissionsBtn }
+    var statusPillForTesting: PillBadgeView { statusPill }
+    var voiceSetupRowForTesting: NSView? { voiceSetupRow }
+    var voiceSetupButtonForTesting: CapsuleButton? { voiceSetupButton }
+    var voiceSetupDetailLabelForTesting: NSTextField { voiceSetupDetailLabel }
     var scratchHintLabelForTesting: NSTextField { scratchHintLabel }
     var scratchRecoveryButtonForTesting: NSButton { scratchRecoveryBtn }
 
@@ -1468,6 +1634,7 @@ final class HomeViewController: NSViewController {
             tint: checklist.completedCount >= checklist.totalCount ? DevTypeTheme.statusGreen : DevTypeTheme.accent
         )
 
+        refreshVoiceSetupRow()
         checklistRowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if checklist.presentation == .completedSummary && !isChecklistExpandedAfterCompletion {
             onViewHierarchyDidChange?()

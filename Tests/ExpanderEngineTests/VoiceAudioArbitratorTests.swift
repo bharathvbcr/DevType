@@ -164,12 +164,14 @@ final class VoiceAudioArbitratorTests: XCTestCase {
 
     private actor OrderedCaptureSpy: VoiceCaptureEngine {
         private let timeline: EventTimeline
+        private let startFailure: VoiceFailure?
         private(set) var startCount = 0
         private(set) var stopCount = 0
         private(set) var cancelCount = 0
 
-        init(timeline: EventTimeline) {
+        init(timeline: EventTimeline, startFailure: VoiceFailure? = nil) {
             self.timeline = timeline
+            self.startFailure = startFailure
         }
 
         func setOnPCMBuffer(_ handler: (@Sendable (AVAudioPCMBuffer) -> Void)?) { _ = handler }
@@ -180,6 +182,7 @@ final class VoiceAudioArbitratorTests: XCTestCase {
             _ = sessionDirectory
             startCount += 1
             timeline.record("capture.start")
+            if let startFailure { throw startFailure }
         }
 
         func stopCapture() async throws -> AudioArtifact {
@@ -742,6 +745,127 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         _ = await coordinator.cancelSession()
         let activeAfterCancel = await arbitrator.isCaptureLeaseActive
         XCTAssertFalse(activeAfterCancel)
+    }
+
+    // MARK: - Failure Cue & Cue Sounds
+
+    private func makeCueCoordinator(
+        player: SpySoundCuePlayer,
+        capture: OrderedCaptureSpy
+    ) throws -> (VoiceSessionCoordinator, VoiceAudioArbitrator) {
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: MockOutputDeviceInspector(
+                route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+            ),
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: player,
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+        let coordinator = VoiceSessionCoordinator(
+            capture: capture,
+            audioArbitrator: arbitrator,
+            store: VoiceSessionStore(baseDirectory: try makeTempDirectory(prefix: "voice-arb-failure"))
+        )
+        return (coordinator, arbitrator)
+    }
+
+    func testCaptureFailurePlaysTheFailureCueAfterTheMicrophoneIsReleased() async throws {
+        VoicePreferences.isSoundFeedbackEnabled = true
+        let timeline = EventTimeline()
+        let cueGate = expectation(description: "failure cue")
+        let player = SpySoundCuePlayer(timeline: timeline) { cue in
+            if cue == .failure { cueGate.fulfill() }
+        }
+        let capture = OrderedCaptureSpy(
+            timeline: timeline,
+            startFailure: VoiceFailure(stage: .audioCapture, code: .noMicrophone)
+        )
+        let (coordinator, arbitrator) = try makeCueCoordinator(player: player, capture: capture)
+
+        do {
+            try await coordinator.startSession(
+                snapshot: VoiceFixtures.snapshot(generation: 1),
+                mode: .handsFree,
+                enableLiveRecognition: false
+            )
+            XCTFail("The capture failure must surface")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.code, .noMicrophone)
+        }
+
+        await fulfillment(of: [cueGate], timeout: 10)
+        XCTAssertEqual(player.cues, [.start, .failure])
+        let leaseActive = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(leaseActive)
+    }
+
+    func testCancellingPlaysNoFailureCue() async throws {
+        VoicePreferences.isSoundFeedbackEnabled = true
+        let timeline = EventTimeline()
+        let player = SpySoundCuePlayer(timeline: timeline)
+        let (coordinator, _) = try makeCueCoordinator(
+            player: player,
+            capture: OrderedCaptureSpy(timeline: timeline)
+        )
+        try await coordinator.startSession(
+            snapshot: VoiceFixtures.snapshot(generation: 1),
+            mode: .handsFree,
+            enableLiveRecognition: false
+        )
+        _ = await coordinator.discardSession()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(player.cues, [.start])
+    }
+
+    func testFailureCueCoversLostDictationsOnly() {
+        for stage in [FailureStage.audioCapture, .audioFinalization, .recognition, .rawValidation] {
+            XCTAssertTrue(VoiceSessionCoordinator.playsFailureCue(for: stage), "\(stage)")
+        }
+        for stage in [FailureStage.correction, .correctionValidation, .persistence, .delivery, .synthesis] {
+            XCTAssertFalse(VoiceSessionCoordinator.playsFailureCue(for: stage), "\(stage)")
+        }
+    }
+
+    func testEachCueHasItsOwnSoundAndFallsBackToTheAlertSound() async {
+        XCTAssertEqual(
+            Set(VoiceSoundCue.allCases.map(SystemSoundCuePlayer.soundName(for:))).count,
+            VoiceSoundCue.allCases.count
+        )
+
+        func playedSounds(usesAlertSound: Bool, namedSoundPlays: Bool) async -> [String] {
+            let timeline = EventTimeline()
+            let player = SystemSoundCuePlayer(
+                usesSystemAlertSound: { usesAlertSound },
+                playNamedSound: { name in
+                    timeline.record(name)
+                    return namedSoundPlays
+                },
+                playAlertSound: { timeline.record("alert") }
+            )
+            await player.play(.start)
+            return timeline.events
+        }
+        let distinct = await playedSounds(usesAlertSound: false, namedSoundPlays: true)
+        XCTAssertEqual(distinct, ["Tink"])
+        let fallback = await playedSounds(usesAlertSound: false, namedSoundPlays: false)
+        XCTAssertEqual(fallback, ["Tink", "alert"])
+        let alertOnly = await playedSounds(usesAlertSound: true, namedSoundPlays: true)
+        XCTAssertEqual(alertOnly, ["alert"])
+    }
+
+    func testSystemAlertSoundPreferenceDefaultsOff() throws {
+        let suite = "VoiceSoundCuePreferences.\(UUID().uuidString)"
+        VoiceSoundCuePreferences.defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            VoiceSoundCuePreferences.defaults.removePersistentDomain(forName: suite)
+            VoiceSoundCuePreferences.defaults = .standard
+        }
+        XCTAssertFalse(VoiceSoundCuePreferences.usesSystemAlertSound)
+        VoiceSoundCuePreferences.usesSystemAlertSound = true
+        XCTAssertTrue(VoiceSoundCuePreferences.usesSystemAlertSound)
     }
 
     // MARK: - Speech Output Lease Arbitration & Route Forwarding

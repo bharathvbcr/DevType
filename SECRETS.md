@@ -63,7 +63,7 @@ is allowed to show a dialog, and the measured keychain behaviour the design is b
 - The paths to a secret: **status-bar menu → Copy Secret ▸**, **Search Secrets…**, or the
   command palette. Copy actions put the value on the clipboard (marked
   `org.nspasteboard.ConcealedType` to request exclusion from compatible clipboard managers), show a non-activating
-  toast, and schedules an auto-clear (default **90 s**) that only fires if the clipboard still
+  toast, and schedules an auto-clear (**90 s** unless changed, see below) that only fires if the clipboard still
   holds our write. The final keystroke — `⌘V` in the target app — is the user's own, which is
   what makes this work inside password fields where synthetic input paths are curtailed.
 
@@ -104,6 +104,14 @@ internal storage operations also read values to verify writes and perform compen
   requested prompt may finish, but cannot reopen that retired window. Non-finite clocks/windows
   never authorize reuse. Duplicate authenticator callbacks finish the request only once, and
   releasing a gate owner cannot silently strand a requested completion.
+- **Ask every time** (Preferences → Snippets → Secrets, off by default) sets that window to zero:
+  each copy asks again. A value revealed in an editor is still concealed after 30 s.
+- **Clear copied secrets after** in the same card offers 15, 30, 60, 90 and 180 seconds.
+- Both settings follow the switch below: making them stricter is immediate, making them looser
+  needs a fresh check while authentication is required. Neither is synced to other Macs.
+- When the Mac has no login password, or a fingerprint sensor with no fingerprint, the card and the
+  Secrets window say what is missing and offer **Open System Settings…**. DevType checks again when
+  it becomes active.
 - The gate is a switch, on by default where the machine can evaluate one: **Preferences →
   Snippets → Secrets**, mirrored as a checkable item at the bottom of the **Copy Secret**
   menu.
@@ -150,7 +158,7 @@ account com.devtype.masterkey                          ← ONE 256-bit master ke
   off and **never deletes the iCloud-synchronizable key**, which other Macs may still be using.
   **Restore Vault…** never resets on its own. If the vault key is lost or mismatched, it stops
   and offers the reset as a separate, confirmed step.
-- **Dual-tier Keychain & opt-in iCloud Keychain Vault Sync:**
+- **Dual-tier Keychain & opt-in vault key sharing via iCloud Keychain** ("Vault Sync" below):
   - By default (and always on local self-signed builds), the master key lives in the file-based
     login keychain (`KeychainSecretBackingStore`, `ThisDeviceOnly`). Local builds use
     `Resources/DevType.entitlements` (no `keychain-access-groups`, no App Sandbox) so AMFI never
@@ -160,14 +168,29 @@ account com.devtype.masterkey                          ← ONE 256-bit master ke
     group is a template: `Scripts/package-app.sh` decodes `DEVTYPE_PROVISIONING_PROFILE`,
     substitutes the profile's team ID (and copies the application / team identifier entitlements
     the profile grants), embeds the profile, and signs the rendered copy. On those builds users can
-    opt into **iCloud Keychain Vault Sync** from the Secrets Manager or
-    **Preferences → Advanced → Vault Sync**. Opting in copies `com.devtype.masterkey` to the
+    turn on **Share Vault Key via iCloud Keychain** in the Secrets window or
+    **Preferences → Advanced → Vault Key Sharing**. Opting in copies `com.devtype.masterkey` to the
     Data Protection Keychain (`kSecUseDataProtectionKeychain` + `kSecAttrSynchronizable`), verifies
     a read-back, and rolls back to the local tier if the write or read-back fails. A synced key
     that does not match this Mac's archive is refused, not adopted. Turning sync off copies the key
     back to the local keychain first.
   - Only the master key syncs. `secrets.enc` itself is a local file; another Mac needs its own
-    archive (for example through **Export Vault…** / **Restore Vault…**).
+    archive (for example through **Export Vault…** / **Restore Vault…**). To keep secrets in step
+    between Macs, use the encrypted library sync below; **Sync Secrets Between Macs…** in the
+    Secrets window opens it.
+- **Encrypted library sync (`secrets.syncvault`):** Preferences → Snippets → Secrets. It needs a
+  `.devtype` library package and a passphrase, which DevType never saves.
+  - A Mac that has the library but has not unlocked the vault lists the secrets without their
+    values. Those rows read "No value on this Mac", and the window and the copy alert offer
+    **Unlock & Sync Secrets…**.
+  - **Turning sync off deletes the vault for every Mac on that library.** While the vault is locked,
+    or this Mac lacks a value, or its own vault cannot be read, DevType says what could be lost and
+    offers to unlock and sync first.
+  - **Change Passphrase…** appears while the vault is unlocked and asks for Touch ID or the login
+    password. The vault is merged, encrypted again and checked before it replaces the old file in
+    one step, so a failure leaves the old passphrase working. Other Macs then need the new one.
+  - A forgotten passphrase cannot be recovered. On a Mac that still has the secrets, turn sync off
+    and on again to set a new one.
 - The **master key** is the only keychain object. It is fetched at most once per process and
   **warmed into memory at launch**, while the keychain is still unlocked from login — so
   copies keep working even if the login keychain auto-locks later (see below).
@@ -225,7 +248,11 @@ explicit repair can probe it again; per-item fallback secrets still require thei
 - A repair is **counted only after a silent read-back**. An item macOS still withholds afterwards
   is reported as still needing authorization.
 - A missing, mismatched or malformed master key is reported as its own condition. No keychain
-  dialog can fix it, so DevType offers Restore and Reset in Manage Secrets instead of a repair.
+  dialog can fix it, so DevType offers Restore and Reset instead of a repair.
+- **Vault Recovery offers what fits the problem:** Unlock Keychain… while the login keychain is
+  locked, Repair when Keychain authorization is what is missing, and Restore or Reset when the key
+  or the archive is unusable. Reset is not offered while authorization could still bring the
+  secrets back.
 - **Tests never use these keychain items.** Under XCTest the default stores are in memory or use a
   separate service name (`SupportDirectory.isTestHost`).
 - Deleting a secret removes it from both homes. Keychain items whose creating build is gone
@@ -241,7 +268,7 @@ which explains itself before anything happens:
 
 | Doorway | When | What you see |
 |---|---|---|
-| **Touch ID** | Every gated secret copy (30 s reuse) | The system biometry sheet naming the snippet |
+| **Touch ID** | Every gated secret copy (30 s reuse, or none with **Ask every time**) | The system biometry sheet naming the snippet |
 | **One-time repair** | Only if a secret cannot be read silently — a pre-v2 install, or a v2 item whose ACL a rebuild re-partitioned | A DevType alert stating how many password dialogs follow (≤ 1 per affected secret), then the batch, then never again |
 | **Keychain unlock** | Only if the login keychain is locked at first use | A DevType alert, then the system's own unlock prompt |
 
@@ -286,7 +313,7 @@ reported explicitly.
   key) or the master key (ACL'd to DevType's signing identity); a casual user at an unlocked Mac
   (Touch ID gate, which is also required to *turn the gate off*).
 - **Clipboard managers — requested, not enforced.** A copied value carries
-  `org.nspasteboard.ConcealedType` and a 90-second auto-clear, but both are asks. A clipboard
+  `org.nspasteboard.ConcealedType` and an auto-clear (90 seconds by default), but both are asks. A clipboard
   manager that does not honour the marker keeps its copy, and nothing DevType can do from its own
   process prevents that. Treat the marker as a courtesy that well-behaved managers observe, not as
   a boundary.
@@ -313,6 +340,10 @@ reported explicitly.
   exclude all secret metadata and values; when secret sync is active, full-library `.devtype` and
   `.devtype.zip` exports include the encrypted `secrets.syncvault` by default, with a notice, and
   the save-panel checkbox can be unticked to omit it.
+- **Backup status:** the Secrets window and Preferences say when the vault was last exported from
+  this Mac, how many secrets changed since, or that it was never backed up. A copy in the library's
+  encrypted sync vault is described as that and not as a backup, because a deletion syncs too.
+  DevType stores only the date of the last successful export, on this Mac, and Reset Vault clears it.
 
 ---
 

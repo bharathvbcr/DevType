@@ -3899,6 +3899,8 @@ final class EmptyStateView: NSView {
         addSubview(subtitleLabel)
         addSubview(ctaButton)
 
+        subtitleLabel.dtBindMaxWidth(base: 280)
+
         // The vertical chain (badge.top … ctaButton.bottom) gives this view its height.
         // Width comes from the `>=`/`<=` edge pairs below: centering alone leaves the
         // width unconstrained, so the view collapsed to 0pt. Subviews still *drew*
@@ -3918,7 +3920,6 @@ final class EmptyStateView: NSView {
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             subtitleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            subtitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
             subtitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
 

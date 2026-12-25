@@ -52,6 +52,41 @@ final class PermissionRecoveryGuidancePolicyTests: XCTestCase {
         )
     }
 
+    // MARK: - Reset button
+
+    func testResetCoversOnlyDeniedPermissionsAndNeverVoice() {
+        let snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        for state in PermissionRecoveryGuidancePolicy.State.allCases {
+            let kinds = PermissionRecoveryGuidancePolicy.resetKinds(for: state, snapshot: snapshot)
+            switch state {
+            case .fullyCapable, .degradedInject:
+                XCTAssertTrue(kinds.isEmpty, "\(state)")
+            case .tapCreateFailed:
+                XCTAssertEqual(kinds, [.inputMonitoring, .accessibility], "\(state)")
+            case .skippedInputMonitoring, .missingCapabilities, .postRequestRelaunchRecommended,
+                 .identityOrResetMismatch:
+                XCTAssertEqual(kinds, [.inputMonitoring, .postEvent], "\(state)")
+            }
+        }
+    }
+
+    func testResetWaitsInTheDisclosureWhileARequestIsTheRightFirstStep() {
+        let missing = resolve(
+            snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        )
+        XCTAssertEqual(missing.state, .missingCapabilities)
+        XCTAssertTrue(missing.resetRequiresDisclosure)
+        XCTAssertEqual(missing.resetKinds, [.accessibility, .inputMonitoring, .postEvent])
+
+        let changed = resolve(
+            snapshot: PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: true),
+            identityChanged: true
+        )
+        XCTAssertEqual(changed.state, .identityOrResetMismatch)
+        XCTAssertFalse(changed.resetRequiresDisclosure)
+        XCTAssertEqual(changed.resetKinds, [.accessibility, .inputMonitoring])
+    }
+
     // MARK: - Table-driven state machine coverage
 
     func testTableDrivenStateTransitionsCoverAllSevenMutuallyExclusiveStates() {

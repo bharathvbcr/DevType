@@ -94,6 +94,8 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
         let targets: [PaletteNavigateAction] = [
             .preferences,
             .manageSnippets,
+            .manageSecrets,
+            .createSecret,
             .permissionRecovery,
             .voicePreferences,
             .createSnippet,

@@ -164,19 +164,8 @@ extension AppDelegate {
                         symbol: "exclamationmark.lock.fill"
                     )
                 case .failure:
-                    VaultHealthMonitor.shared.refresh()
-                    DevTypeAlert.present(
-                        title: self.loc.s("secret.missing.title"),
-                        message: self.loc.s("secret.missing.message", snippet.displayTitle),
-                        style: .warning,
-                        buttons: [self.loc.s("vault.recovery.open"), self.loc.s("secrets.manage"), self.loc.s("common.ok")]
-                    ) { [weak self] index in
-                        guard let self else { return }
-                        if index == 0 {
-                            self.openVaultRecovery(nil)
-                        } else if index == 1 {
-                            self.openSecretManager(nil)
-                        }
+                    self.presentMissingSecret(snippet) { [weak self] in
+                        self?.expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
                     }
                 }
             }

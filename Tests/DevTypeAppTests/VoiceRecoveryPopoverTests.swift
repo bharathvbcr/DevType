@@ -136,6 +136,70 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
         XCTAssertTrue(recoverBtn.isHidden)
     }
 
+    func testVoiceHUDSetupActionNamesItsDestinationAndOpensItInsteadOfAPopover() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+        var opened: [VoiceSetupDestination] = []
+        hud.openSetupDestination = { opened.append($0) }
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.microphoneDenied"),
+            action: .setup(.systemSettings(.microphone))
+        ))
+        let button = hud.recoverButtonForTesting
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(button.title, loc.s("voice.hud.openSettings"))
+        XCTAssertEqual(
+            button.accessibilityLabel(),
+            loc.s("voice.hud.openSettings.ax", loc.s("permission.cap.microphone"))
+        )
+
+        button.performClick(nil)
+        XCTAssertEqual(opened, [.systemSettings(.microphone)])
+        XCTAssertTrue(button.isHidden, "Opening the fix must dismiss the HUD.")
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.geminiKeyMissing"),
+            action: .setup(.voicePreferences)
+        ))
+        XCTAssertEqual(button.title, loc.s("voice.hud.voicePreferences"))
+        XCTAssertEqual(button.accessibilityLabel(), loc.s("voice.hud.voicePreferences"))
+
+        button.performClick(nil)
+        XCTAssertEqual(opened, [.systemSettings(.microphone), .voicePreferences])
+    }
+
+    func testVoiceHUDNamesTheEngineThatTookOverUntilTheNextRecording() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+
+        hud.updateState(.transcribing(modelName: "Local Whisper"))
+        XCTAssertEqual(hud.stateLabelForTesting.stringValue, loc.s("voice.hud.status.polishing"))
+
+        hud.showFallbackEngine("Apple Speech")
+        let named = loc.s("voice.hud.status.polishingWith", "Apple Speech")
+        XCTAssertEqual(hud.stateLabelForTesting.stringValue, named)
+
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        XCTAssertEqual(hud.stateLabelForTesting.stringValue, named)
+
+        hud.updateState(.listening(modelName: "Apple Speech"))
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        XCTAssertEqual(hud.stateLabelForTesting.stringValue, loc.s("voice.hud.status.polishing"))
+
+        hud.updateState(.error(message: "Failed"))
+        hud.showFallbackEngine("Apple Speech")
+        XCTAssertEqual(
+            hud.stateLabelForTesting.stringValue,
+            loc.s("voice.hud.status.failed"),
+            "A late fallback notice must not replace the result."
+        )
+    }
+
     func testInsertPreflightEnforcesAccessibilityAndSecureInputGates() {
         let loc = LocalizationManager.shared
         XCTAssertEqual(

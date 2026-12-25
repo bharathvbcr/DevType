@@ -109,10 +109,12 @@ final class ProactiveCompletionChipPanel: NSPanel, ThemeReactive {
 
         currentSuggestion = suggestion
         suggestionLabel.stringValue = trimmed
+        let maximumWidth = ThemeEngine.shared.snapshot.scaled(Self.maximumWidth)
+        suggestionLabel.preferredMaxLayoutWidth = maximumWidth - 28
         surfaceContainer.layoutSubtreeIfNeeded()
 
         let fitting = surfaceContainer.fittingSize
-        let panelWidth = min(Self.maximumWidth, max(Self.minimumWidth, ceil(fitting.width)))
+        let panelWidth = min(maximumWidth, max(Self.minimumWidth, ceil(fitting.width)))
         let panelHeight = max(44, ceil(fitting.height))
         let panelSize = CGSize(width: panelWidth, height: panelHeight)
 

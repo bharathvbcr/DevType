@@ -1,15 +1,7 @@
 import AppKit
 import ExpanderEngine
 
-/// Controls which expansion lifecycle events are spoken to VoiceOver users.
-enum VoiceOverFeedbackVerbosity: String, CaseIterable, Equatable, Sendable {
-    /// Announce routine expansions, refusals, undo outcomes, Secure Input, and muted-app changes.
-    case all
-    /// Suppress routine confirmations and background status changes; announce refusals and undos.
-    case errorsAndUndoOnly
-    /// Disable expansion lifecycle VoiceOver announcements.
-    case off
-
+extension VoiceOverFeedbackVerbosity {
     var localizationKey: String {
         switch self {
         case .all:
@@ -24,7 +16,7 @@ enum VoiceOverFeedbackVerbosity: String, CaseIterable, Equatable, Sendable {
 
 /// Persists the user's VoiceOver expansion feedback verbosity preference in `UserDefaults`.
 enum VoiceOverFeedbackPreferences {
-    static let verbosityDefaultsKey = "DevTypeVoiceOverFeedbackVerbosity"
+    static let verbosityDefaultsKey = VoiceOverFeedbackVerbosity.defaultsKey
 
     static var verbosity: VoiceOverFeedbackVerbosity {
         get { verbosity(defaults: .standard) }

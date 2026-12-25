@@ -880,7 +880,10 @@ final class PermissionDiagnosticsController: NSViewController {
             : loc.s("diagnostics.logs.building")
         logsStatusLabel?.textColor = DevTypeTheme.textSecondary
 
-        DiagnosticReport.buildAsync(cdHash: pendingEvidence?.cdHash) { [weak self] report in
+        DiagnosticReport.buildAsync(
+            cdHash: pendingEvidence?.cdHash,
+            openAtLogin: LoginItemController.shared.state.diagnosticState
+        ) { [weak self] report in
             guard let self else { return }
             self.isBuildingReport = false
             self.refreshLogsButton?.isEnabled = true

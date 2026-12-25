@@ -75,6 +75,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let showExperimentalLappi: Bool
     private let modelStorage: LocalModelStorageManager
     private let styleMemoryStore: WritingStyleMemoryStore
+    private let cloudKeyAccess: CloudAPIKeyAccess
     private let routeLocalityProvider: (AIProviderMode) -> AIDataLocality
     private var modelObserverToken: UUID?
     private var styleMemoryObserverToken: UUID?
@@ -106,6 +107,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private var cloudKeyStatusPill: PillBadgeView?
     private var cloudKeySaveButton: CapsuleButton?
     private var cloudKeyDeleteButton: CapsuleButton?
+    private var cloudKeyGetButton: CapsuleButton?
+    private var cloudKeyUseVoiceButton: CapsuleButton?
+    private var cloudKeyActionsRow: AdaptiveFlowRow?
+    /// Last credential state read from the Keychain, so typing does not read it per keystroke.
+    private var cloudCredential = GeminiCredentialDisplayState.missing
     private let cloudTextConsentSwitch = NSSwitch()
     private var cloudKeyValidationLifecycle = GeminiKeyValidationLifecycle()
     private var cloudKeyValidationTask: Task<Void, Never>?
@@ -113,6 +119,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     var localLLMEndpointRowForTesting: AdaptiveFlowRow? { localLLMEndpointRow }
     var localLLMModelPickerRowForTesting: AdaptiveFlowRow? { localLLMModelPickerRow }
     var providerPillForTesting: PillBadgeView? { providerPill }
+    var cloudKeyPrimaryButtonForTesting: NSButton? { cloudKeySaveButton }
+    var cloudKeyDeleteButtonForTesting: NSButton? { cloudKeyDeleteButton }
+    var cloudKeyGetButtonForTesting: NSButton? { cloudKeyGetButton }
+    var cloudKeyUseVoiceButtonForTesting: NSButton? { cloudKeyUseVoiceButton }
+    var cloudKeyStatusTextForTesting: String { cloudKeyStatusPill?.text ?? "" }
     var privacyNoteLabelForTesting: NSTextField? { privacyNoteLabel }
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
@@ -137,6 +148,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private var lastActiveModelID: String?
     private var aiPaletteRecorder: ShortcutRecorderView?
     private var aiOutputModePopups: [AITransformKind: NSPopUpButton] = [:]
+    let previewStylePopup = DevTypeTheme.makePopUpButton()
     private let outputModesSummaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .footnote, weight: .medium,
@@ -150,6 +162,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     var isOutputModesExpanded: Bool {
         outputModesDisclosureButton?.isExpanded ?? false
     }
+
     let writingMemorySwitch = NSSwitch()
     private let writingMemorySummaryLabel = DevTypeTheme.makeLabel(
         "",
@@ -165,12 +178,15 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     var isWritingMemoryExpanded: Bool {
         writingMemoryDisclosureButton?.isExpanded ?? false
     }
+
     var writingMemorySummaryText: String {
         writingMemorySummaryLabel.stringValue
     }
+
     var writingMemoryDisplayedEntries: [WritingStyleInspectorEntry] {
         writingMemoryEntries
     }
+
     let allowlistEditor: AppListEditorView
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
@@ -179,7 +195,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         (60, "prefs.ai.idleUnload.1m"),
         (300, "prefs.ai.idleUnload.5m"),
         (900, "prefs.ai.idleUnload.15m"),
-        (1800, "prefs.ai.idleUnload.30m"),
+        (1_800, "prefs.ai.idleUnload.30m"),
         (0, "prefs.ai.idleUnload.never")
     ]
 
@@ -189,6 +205,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         modelStorage: LocalModelStorageManager = .shared,
         embeddedModelAnnouncementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         styleMemoryStore: WritingStyleMemoryStore = .shared,
+        cloudKeyAccess: CloudAPIKeyAccess = .live,
         routeLocalityProvider: @escaping (AIProviderMode) -> AIDataLocality = { mode in
             AITransformRouter.shared.resolvedDataLocality(forMode: mode)
         }
@@ -198,6 +215,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         self.modelStorage = modelStorage
         self.embeddedModelAnnouncementCoordinator = embeddedModelAnnouncementCoordinator
         self.styleMemoryStore = styleMemoryStore
+        self.cloudKeyAccess = cloudKeyAccess
         self.routeLocalityProvider = routeLocalityProvider
         allowlistEditor = Self.makeAllowlistEditor()
         super.init()
@@ -423,7 +441,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         var behaviorRows: [NSView] = [
             markdownRow, markdownHint,
             routingRow, routingHint,
-            tagRow, tagHint,
+            tagRow, tagHint
         ]
         if showExperimentalLappi {
             let lappiAskRow = makeToggleRow(
@@ -452,7 +470,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             lappiRecordHint.translatesAutoresizingMaskIntoConstraints = false
             behaviorRows.append(contentsOf: [
                 lappiAskRow, lappiAskHint,
-                lappiRecordRow, lappiRecordHint,
+                lappiRecordRow, lappiRecordHint
             ])
         }
         stackInCard(behaviorCard, views: behaviorRows)
@@ -509,7 +527,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             groupedStack.topAnchor.constraint(equalTo: outputModesListContainer.topAnchor, constant: 4),
             groupedStack.leadingAnchor.constraint(equalTo: outputModesListContainer.leadingAnchor),
             groupedStack.trailingAnchor.constraint(equalTo: outputModesListContainer.trailingAnchor),
-            groupedStack.bottomAnchor.constraint(equalTo: outputModesListContainer.bottomAnchor),
+            groupedStack.bottomAnchor.constraint(equalTo: outputModesListContainer.bottomAnchor)
         ])
 
         aiOutputModePopups.removeAll()
@@ -549,7 +567,32 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             }
         }
 
-        stackInCard(modesCard, views: [modesHint, summaryRow, outputModesListContainer])
+        previewStylePopup.translatesAutoresizingMaskIntoConstraints = false
+        previewStylePopup.removeAllItems()
+        for style in AIPreviewStyle.allCases {
+            previewStylePopup.addItem(withTitle: loc.s(style.localizationKey))
+            previewStylePopup.lastItem?.representedObject = style.rawValue
+        }
+        previewStylePopup.target = self
+        previewStylePopup.action = #selector(previewStyleChanged(_:))
+        previewStylePopup.setAccessibilityLabel(loc.s("prefs.ai.previewStyle"))
+        previewStylePopup.setAccessibilityHelp(loc.s("prefs.ai.previewStyle.hint"))
+        let previewStyleRow = makeLabeledControlRow(
+            title: loc.s("prefs.ai.previewStyle"),
+            control: previewStylePopup
+        )
+        let previewStyleHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.ai.previewStyle.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        previewStyleHint.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(
+            modesCard,
+            views: [modesHint, previewStyleRow, previewStyleHint, summaryRow, outputModesListContainer]
+        )
         refreshOutputModesSummary()
 
         // Typed-path allowlist
@@ -604,6 +647,13 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         // local loopback servers reflect live reachability without blocking the main thread.
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
+
+        let previewStyle = AIPreferences.previewStyle.rawValue
+        if let index = previewStylePopup.itemArray.firstIndex(where: {
+            ($0.representedObject as? String) == previewStyle
+        }) {
+            previewStylePopup.selectItem(at: index)
+        }
 
         for (kind, popup) in aiOutputModePopups {
             let mode = AIPreferences.outputMode(for: kind)
@@ -953,6 +1003,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             AIPreferences.resetOutputMode(for: kind)
         }
         reload()
+    }
+
+    @objc private func previewStyleChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let style = AIPreviewStyle(rawValue: raw) else { return }
+        AIPreferences.previewStyle = style
     }
 
     @objc private func aiOutputModeChanged(_ sender: NSPopUpButton) {
@@ -1746,11 +1802,8 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         cloudModelField.setAccessibilityTitleUIElement(modelLabel)
 
         let selectedProvider = AIPreferences.cloudProvider
-        let initialState = ProviderAPIKeyStore.readState(
-            serviceName: selectedProvider.keychainServiceName,
-            accountName: selectedProvider.keychainAccountName
-        )
-        let initialCredential = GeminiCredentialDisplayState.resolve(initialState)
+        let initialCredential = GeminiCredentialDisplayState.resolve(cloudKeyAccess.readState(selectedProvider))
+        cloudCredential = initialCredential
 
         let keyLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.cloud.apiKey"),
@@ -1759,7 +1812,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
         cloudAPIKeyField.translatesAutoresizingMaskIntoConstraints = false
         cloudAPIKeyField.dtBindFont(style: .footnote)
-        cloudAPIKeyField.placeholderString = loc.s(initialCredential.placeholderKey)
+        cloudAPIKeyField.placeholderString = cloudKeyPlaceholder(for: initialCredential, provider: selectedProvider)
         cloudAPIKeyField.delegate = self
         cloudAPIKeyField.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
         cloudAPIKeyField.setAccessibilityLabel(loc.s("prefs.ai.cloud.apiKey"))
@@ -1791,11 +1844,31 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         )
         cloudKeyDeleteButton = deleteBtn
 
+        let getKeyButton = CapsuleButton(
+            title: loc.s("prefs.ai.cloud.key.getKey"),
+            symbol: "arrow.up.right.square",
+            style: .secondary,
+            target: self,
+            action: #selector(cloudKeyGetClicked)
+        )
+        cloudKeyGetButton = getKeyButton
+
+        let useVoiceButton = CapsuleButton(
+            title: loc.s("prefs.ai.cloud.key.useVoiceKey"),
+            symbol: "doc.on.doc",
+            style: .secondary,
+            target: self,
+            action: #selector(cloudKeyUseVoiceClicked)
+        )
+        useVoiceButton.isHidden = true
+        cloudKeyUseVoiceButton = useVoiceButton
+
         let keyActionsRow = AdaptiveFlowRow(
-            views: [cloudAPIKeyField, keyPill, saveBtn, deleteBtn],
+            views: [cloudAPIKeyField, keyPill, saveBtn, deleteBtn, getKeyButton, useVoiceButton],
             horizontalSpacing: 8,
             rowSpacing: 8
         )
+        cloudKeyActionsRow = keyActionsRow
 
         let cloudHint = DevTypeTheme.makeLabel(
             loc.s("prefs.ai.cloud.hint"),
@@ -1851,18 +1924,45 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         for provider: CloudAIProvider = AIPreferences.cloudProvider
     ) {
         guard !cloudKeyValidationLifecycle.isActive else { return }
-        let state = ProviderAPIKeyStore.readState(
-            serviceName: provider.keychainServiceName,
-            accountName: provider.keychainAccountName
-        )
-        let credential = GeminiCredentialDisplayState.resolve(state)
+        let credential = GeminiCredentialDisplayState.resolve(cloudKeyAccess.readState(provider))
+        cloudCredential = credential
         cloudKeyStatusPill?.update(
             text: loc.s(credential.statusKey),
             tint: credential.tint
         )
         if cloudAPIKeyField.stringValue.isEmpty {
-            cloudAPIKeyField.placeholderString = loc.s(credential.placeholderKey)
+            cloudAPIKeyField.placeholderString = cloudKeyPlaceholder(for: credential, provider: provider)
         }
+        let providerName = loc.s(provider.localizationKey)
+        cloudKeyGetButton?.accessibilityLabelProvider = { [loc] _ in
+            loc.s("prefs.ai.cloud.key.getKey.ax", providerName)
+        }
+        cloudKeyUseVoiceButton?.isHidden = !(provider == .gemini
+            && credential == .missing
+            && GeminiCredentialDisplayState.resolve(cloudKeyAccess.readVoiceGeminiState()) == .configured)
+        refreshCloudKeyControls()
+    }
+
+    private func cloudKeyPlaceholder(
+        for credential: GeminiCredentialDisplayState,
+        provider: CloudAIProvider
+    ) -> String {
+        guard credential == .missing else { return loc.s(credential.placeholderKey) }
+        return loc.s("prefs.ai.cloud.key.placeholder", loc.s(provider.localizationKey))
+    }
+
+    private var cloudKeyDraft: String {
+        cloudAPIKeyField.transientValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func refreshCloudKeyControls() {
+        let controls = CloudAPIKeyControls.resolve(hasDraft: !cloudKeyDraft.isEmpty, credential: cloudCredential)
+        if !cloudKeyValidationLifecycle.isActive {
+            cloudKeySaveButton?.title = loc.s(controls.primaryTitleKey)
+            cloudKeySaveButton?.isEnabled = controls.primaryAction != .unavailable
+        }
+        cloudKeyDeleteButton?.isEnabled = controls.canDelete
+        cloudKeyActionsRow?.invalidateLayout()
     }
 
     @objc private func cloudProviderChanged(_ sender: NSPopUpButton) {
@@ -1871,7 +1971,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         invalidateCloudKeyValidation(resetPresentation: true)
         AIPreferences.cloudProvider = provider
         AIPreferences.cloudModel = nil
-        cloudAPIKeyField.stringValue = ""
+        clearCloudKeyField()
         refreshCloudConfigurationUI()
         applyAvailabilityPresentation(AITextTransformSupport.availability)
         refreshLiveAvailability()
@@ -1889,11 +1989,30 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         refreshLiveAvailability()
     }
 
+    /// Saves a typed key, or checks the stored one when nothing is typed.
     @objc private func cloudKeySaveClicked() {
-        let key = cloudAPIKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
         let provider = AIPreferences.cloudProvider
+        let draft = cloudKeyDraft
+        switch CloudAPIKeyControls.resolve(hasDraft: !draft.isEmpty, credential: cloudCredential).primaryAction {
+        case .saveDraft:
+            beginCloudKeyCheck(draft, provider: provider, purpose: .saveDraft)
+        case .testStored:
+            // Read at click time and held only for the request; the field never shows it.
+            guard case .available(let stored) = cloudKeyAccess.readState(provider), !stored.isEmpty else {
+                refreshCloudCredentialPresentation(for: provider)
+                return
+            }
+            beginCloudKeyCheck(stored, provider: provider, purpose: .testStored)
+        case .unavailable:
+            break
+        }
+    }
 
+    private func beginCloudKeyCheck(
+        _ key: String,
+        provider: CloudAIProvider,
+        purpose: CloudAPIKeyVerdict.Purpose
+    ) {
         cloudKeyValidationTask?.cancel()
         let request = cloudKeyValidationLifecycle.begin()
         cloudKeySaveButton?.isEnabled = false
@@ -1902,74 +2021,125 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             text: loc.s("prefs.voice.gemini.validatingKey"),
             tint: DevTypeTheme.accent
         )
+        cloudKeyActionsRow?.invalidateLayout()
 
+        let validate = cloudKeyAccess.validate
         cloudKeyValidationTask = Task { [weak self] in
-            let result = await CloudHTTPTransformBackend.shared.validateAPIKeyDetailed(key, for: provider)
+            let result = await validate(key, provider)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self,
-                      self.cloudKeyValidationLifecycle.claim(
-                          request,
-                          draftMatches: self.cloudAPIKeyField.transientValue
-                              .trimmingCharacters(in: .whitespacesAndNewlines) == key
-                              && AIPreferences.cloudProvider == provider
-                      ) else { return }
+                guard let self else { return }
+                // A test has no draft to compare with: it stands only while the field stays empty.
+                let expectedDraft = purpose == .saveDraft ? key : ""
+                guard self.cloudKeyValidationLifecycle.claim(
+                    request,
+                    draftMatches: self.cloudKeyDraft == expectedDraft
+                        && AIPreferences.cloudProvider == provider
+                ) else { return }
                 self.cloudKeyValidationTask = nil
-
-                if result.isValid {
-                    do {
-                        try ProviderAPIKeyStore.save(
-                            key,
-                            serviceName: provider.keychainServiceName,
-                            accountName: provider.keychainAccountName
-                        )
-                        self.cloudAPIKeyField.stringValue = ""
-                        self.cloudAPIKeyField.placeholderString = self.loc.s("prefs.voice.gemini.placeholder.saved")
-                        let validation = GeminiValidationDisplayState.resolve(result)
-                        self.cloudKeyStatusPill?.update(
-                            text: self.loc.s(validation.localizationKey),
-                            tint: DevTypeTheme.statusGreen
-                        )
-                        self.applyAvailabilityPresentation(AITextTransformSupport.availability)
-                        self.refreshLiveAvailability()
-                    } catch {
-                        self.presentCloudKeychainFailure(action: .save, error: error)
-                        self.finishCloudKeyValidationControls()
-                        return
-                    }
-                } else {
-                    let validation = GeminiValidationDisplayState.resolve(result)
-                    self.cloudKeyStatusPill?.update(
-                        text: self.loc.s(validation.localizationKey),
-                        tint: DevTypeTheme.statusOrange
-                    )
-                }
-                self.finishCloudKeyValidationControls()
+                self.finishCloudKeyCheck(result, key: key, provider: provider, purpose: purpose)
             }
         }
     }
 
+    private func finishCloudKeyCheck(
+        _ result: APIKeyValidationResult,
+        key: String,
+        provider: CloudAIProvider,
+        purpose: CloudAPIKeyVerdict.Purpose
+    ) {
+        if purpose == .saveDraft, result.saveDisposition != .reject {
+            guard storeCloudKey(key, provider: provider) else { return }
+        }
+        refreshCloudKeyControls()
+        // Last, so the credential refresh above cannot replace the verdict with "configured".
+        showCloudKeyStatus(
+            CloudAPIKeyVerdict.resolve(result, purpose: purpose).localizationKey,
+            provider: provider,
+            tint: CloudAPIKeyVerdict.resolve(result, purpose: purpose).tint
+        )
+    }
+
+    /// Writes the key and refreshes everything that depends on one being present. Leaves the
+    /// upload consent alone: having a key is not agreeing to send text.
+    private func storeCloudKey(_ key: String, provider: CloudAIProvider) -> Bool {
+        do {
+            try cloudKeyAccess.save(key, provider)
+        } catch {
+            refreshCloudKeyControls()
+            presentCloudKeychainFailure(action: .save, provider: provider, error: error)
+            return false
+        }
+        clearCloudKeyField()
+        refreshCloudCredentialPresentation(for: provider)
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
+        return true
+    }
+
+    /// Clears the field editor too: a click on a button does not end editing, and the editor would
+    /// otherwise still hold the key.
+    private func clearCloudKeyField() {
+        cloudAPIKeyField.currentEditor()?.string = ""
+        cloudAPIKeyField.stringValue = ""
+    }
+
+    private func showCloudKeyStatus(_ key: String, provider: CloudAIProvider, tint: NSColor) {
+        let text = loc.s(key, loc.s(provider.localizationKey))
+        cloudKeyStatusPill?.update(text: text, tint: tint)
+        cloudKeyActionsRow?.invalidateLayout()
+        DevTypeAccessibility.announce(text)
+    }
+
+    @objc private func cloudKeyGetClicked() {
+        guard let url = AIPreferences.cloudProvider.apiKeyPageURL else { return }
+        cloudKeyAccess.openURL(url)
+    }
+
+    @objc private func cloudKeyUseVoiceClicked() {
+        let provider = AIPreferences.cloudProvider
+        guard provider == .gemini,
+              case .available(let key) = cloudKeyAccess.readVoiceGeminiState(), !key.isEmpty else {
+            refreshCloudCredentialPresentation(for: provider)
+            return
+        }
+        invalidateCloudKeyValidation(resetPresentation: true)
+        guard storeCloudKey(key, provider: provider) else { return }
+        showCloudKeyStatus(
+            "prefs.ai.cloud.key.copiedFromVoice",
+            provider: provider,
+            tint: DevTypeTheme.statusGreen
+        )
+    }
+
     @objc private func cloudKeyDeleteClicked() {
+        // Before asking, so a check still in flight cannot save the key being deleted.
         invalidateCloudKeyValidation(resetPresentation: true)
         let provider = AIPreferences.cloudProvider
-        do {
-            try ProviderAPIKeyStore.delete(
-                serviceName: provider.keychainServiceName,
-                accountName: provider.keychainAccountName
-            )
-            cloudAPIKeyField.stringValue = ""
-            cloudAPIKeyField.placeholderString = loc.s("prefs.voice.gemini.placeholder.paste")
-            refreshCloudCredentialPresentation(for: provider)
-            applyAvailabilityPresentation(AITextTransformSupport.availability)
-            refreshLiveAvailability()
-        } catch {
-            presentCloudKeychainFailure(action: .delete, error: error)
+        let name = loc.s(provider.localizationKey)
+        DevTypeAlert.confirm(
+            title: loc.s("prefs.ai.cloud.key.delete.title", name),
+            message: loc.s("prefs.ai.cloud.key.delete.message", name),
+            confirmTitle: loc.s("prefs.ai.cloud.key.delete.confirm"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            self?.deleteCloudKey(provider: provider)
         }
     }
 
-    private func finishCloudKeyValidationControls() {
-        cloudKeySaveButton?.title = loc.s("prefs.voice.gemini.saveValidate")
-        cloudKeySaveButton?.isEnabled = true
+    private func deleteCloudKey(provider: CloudAIProvider) {
+        invalidateCloudKeyValidation(resetPresentation: true)
+        do {
+            try cloudKeyAccess.delete(provider)
+        } catch {
+            presentCloudKeychainFailure(action: .delete, provider: provider, error: error)
+            return
+        }
+        clearCloudKeyField()
+        refreshCloudCredentialPresentation(for: AIPreferences.cloudProvider)
+        applyAvailabilityPresentation(AITextTransformSupport.availability)
+        refreshLiveAvailability()
     }
 
     private func invalidateCloudKeyValidation(resetPresentation: Bool) {
@@ -1978,38 +2148,43 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         cloudKeyValidationTask = nil
         cloudKeyValidationLifecycle.invalidate()
         guard resetPresentation, wasValidating else { return }
-        finishCloudKeyValidationControls()
         refreshCloudCredentialPresentation()
     }
 
     private enum CloudKeychainAction { case save, delete }
 
-    private func presentCloudKeychainFailure(action: CloudKeychainAction, error: Error) {
+    private func presentCloudKeychainFailure(
+        action: CloudKeychainAction,
+        provider: CloudAIProvider,
+        error: Error
+    ) {
         let nsError = error as NSError
+        let name = loc.s(provider.localizationKey)
         let titleKey: String
         let messageKey: String
         let pillKey: String
         switch action {
         case .save:
-            titleKey = "prefs.voice.keychain.saveFailed.title"
-            messageKey = "prefs.voice.keychain.saveFailed.message"
+            titleKey = "prefs.ai.cloud.key.saveFailed.title"
+            messageKey = "prefs.ai.cloud.key.saveFailed.message"
             pillKey = "prefs.voice.keychain.saveFailed.pill"
         case .delete:
-            titleKey = "prefs.voice.keychain.deleteFailed.title"
-            messageKey = "prefs.voice.keychain.deleteFailed.message"
+            titleKey = "prefs.ai.cloud.key.deleteFailed.title"
+            messageKey = "prefs.ai.cloud.key.deleteFailed.message"
             pillKey = "prefs.voice.keychain.deleteFailed.pill"
         }
         DevTypeLog.store.error(
             "[AI] Cloud Keychain operation failed domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
         )
         cloudKeyStatusPill?.update(text: loc.s(pillKey), tint: DevTypeTheme.statusOrange)
-        DevTypeAlert.warn(title: loc.s(titleKey), message: loc.s(messageKey), window: view.window)
+        DevTypeAlert.warn(title: loc.s(titleKey, name), message: loc.s(messageKey, name), window: view.window)
     }
 
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
         if field === cloudAPIKeyField {
             invalidateCloudKeyValidation(resetPresentation: true)
+            refreshCloudKeyControls()
         }
     }
 

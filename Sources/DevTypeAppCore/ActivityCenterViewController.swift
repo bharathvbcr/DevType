@@ -627,7 +627,9 @@ final class ActivityCenterViewController: AccessiblePanelController,
                 ToastPanel.show(loc.s("diagnostics.logs.building"), symbol: "hourglass")
                 return
             }
-            DiagnosticReport.buildAsync { [weak self] report in
+            DiagnosticReport.buildAsync(
+                openAtLogin: LoginItemController.shared.state.diagnosticState
+            ) { [weak self] report in
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.diagnosticCopyGate.finish()

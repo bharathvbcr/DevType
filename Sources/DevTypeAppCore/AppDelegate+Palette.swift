@@ -206,6 +206,10 @@ extension AppDelegate {
             openPreferences(nil)
         case .manageSnippets:
             openSnippetManager(nil)
+        case .manageSecrets:
+            openSecretManager(nil)
+        case .createSecret:
+            openSecretManager(beginAdding: true)
         case .permissionRecovery:
             openPermissionRecovery(nil)
         case .voicePreferences:

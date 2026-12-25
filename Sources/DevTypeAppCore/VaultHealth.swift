@@ -102,6 +102,62 @@ extension SecretVaultHealth {
     }
 }
 
+extension BackupStatus {
+    /// One line for the Secrets window and Preferences; `nil` when there is nothing to back up.
+    /// The wording carries the meaning, so the orange tint is never the only signal.
+    func statusText(loc: LocalizationManager = .shared) -> String? {
+        switch self {
+        case .notNeeded:
+            return nil
+        case .syncedCopy:
+            return loc.s("secrets.backup.status.syncedCopy")
+        case .never:
+            return loc.s("secrets.backup.status.never")
+        case .stale(let count):
+            return loc.p("secrets.backup.status.stale", count: count, "\(count)")
+        case .current(let date):
+            return loc.s(
+                "secrets.backup.status.current",
+                DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .none)
+            )
+        }
+    }
+}
+
+// MARK: - Recovery actions
+
+/// Which way out Vault Recovery offers for each problem, most useful first.
+enum VaultRecoveryActions {
+    enum Action: Equatable {
+        case unlockKeychain
+        case repair
+        case restore
+        case reset
+        /// Look at the quarantined copies listed in the sheet.
+        case review
+    }
+
+    /// A locked keychain comes first: it hides the vault key, so nothing else about the vault can
+    /// be judged until it is unlocked. Reset is offered only for a key or archive that is gone.
+    /// While Keychain authorization can still bring the secrets back, resetting would destroy them.
+    static func actions(
+        for condition: VaultCondition?,
+        keychainLocked: Bool
+    ) -> (primary: Action?, secondary: [Action]) {
+        if keychainLocked { return (.unlockKeychain, []) }
+        switch condition {
+        case nil:
+            return (nil, [])
+        case .vaultKeyACLMismatch, .pendingLegacyAccounts:
+            return (.repair, [])
+        case .unreadableLiveArchive, .keyUnusable:
+            return (.restore, [.reset])
+        case .quarantinedArchives:
+            return (.review, [])
+        }
+    }
+}
+
 // MARK: - Vault health monitor
 
 /// Continuously tracks secret vault health off the main thread and publishes changes to UI
@@ -275,14 +331,32 @@ final class VaultHealthBannerView: ThemedSurfaceView {
         wrapping: true
     )
     private let actionButton: CapsuleButton
+    /// "Not Now" for reminders. Health warnings have no such button.
+    private let dismissButton: CapsuleButton
     private var onAction: (() -> Void)?
+    private var onDismiss: (() -> Void)?
     private var collapsedHeightConstraint: NSLayoutConstraint?
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var currentTint: NSColor?
 
-    var focusableActionButton: NSButton? { isHidden ? nil : actionButton }
+    /// What the banner says and offers.
+    struct Content {
+        let message: String
+        let actionTitle: String
+        let actionSymbol: String
+        let symbol: String
+        let tint: NSColor
+        var dismissTitle: String?
+    }
+
+    var focusableButtons: [NSView] {
+        guard !isHidden else { return [] }
+        return dismissButton.isHidden ? [actionButton] : [actionButton, dismissButton]
+    }
+
     var messageTextForTesting: String { messageLabel.stringValue }
     var actionButtonForTesting: NSButton { actionButton }
+    var dismissButtonForTesting: NSButton { dismissButton }
 
     override init(frame frameRect: NSRect) {
         let loc = LocalizationManager.shared
@@ -290,6 +364,12 @@ final class VaultHealthBannerView: ThemedSurfaceView {
             title: loc.s("vault.banner.recover"),
             symbol: "wrench.and.screwdriver",
             style: .primary,
+            target: nil,
+            action: nil
+        )
+        dismissButton = CapsuleButton(
+            title: "",
+            style: .secondary,
             target: nil,
             action: nil
         )
@@ -315,9 +395,21 @@ final class VaultHealthBannerView: ThemedSurfaceView {
         actionButton.setContentHuggingPriority(.required, for: .horizontal)
         actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        dismissButton.target = self
+        dismissButton.action = #selector(dismissTapped)
+        dismissButton.setContentHuggingPriority(.required, for: .horizontal)
+        dismissButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        dismissButton.isHidden = true
+
+        let actions = NSStackView(views: [dismissButton, actionButton])
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 8
+        actions.translatesAutoresizingMaskIntoConstraints = false
+
         addSubview(iconView)
         addSubview(messageLabel)
-        addSubview(actionButton)
+        addSubview(actions)
 
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -327,10 +419,10 @@ final class VaultHealthBannerView: ThemedSurfaceView {
 
             messageLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
             messageLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -10),
+            messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -10),
 
-            actionButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            actionButton.centerYAnchor.constraint(equalTo: centerYAnchor)
+            actions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            actions.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
 
         let collapsedHeight = heightAnchor.constraint(equalToConstant: 0)
@@ -344,8 +436,8 @@ final class VaultHealthBannerView: ThemedSurfaceView {
             iconView.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
             messageLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 10),
             messageLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
-            actionButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
-            actionButton.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8)
+            actions.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8)
         ]
 
         dtApplyAccessibility(role: NSAccessibility.Role.group)
@@ -361,36 +453,60 @@ final class VaultHealthBannerView: ThemedSurfaceView {
         onAction: @escaping () -> Void
     ) {
         guard let condition else {
-            currentTint = nil
-            isHidden = true
-            NSLayoutConstraint.deactivate(expandedConstraints)
-            collapsedHeightConstraint?.isActive = true
-            actionButton.nextKeyView = nil
-            dtSetAccessibilityElement(false)
+            hide()
             return
         }
+        show(
+            Content(
+                message: condition.bannerText(loc: loc),
+                actionTitle: loc.s("vault.banner.recover"),
+                actionSymbol: "wrench.and.screwdriver",
+                symbol: "exclamationmark.shield.fill",
+                tint: condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
+            ),
+            onAction: onAction
+        )
+    }
+
+    func hide() {
+        currentTint = nil
+        isHidden = true
+        NSLayoutConstraint.deactivate(expandedConstraints)
+        collapsedHeightConstraint?.isActive = true
+        actionButton.nextKeyView = nil
+        dismissButton.nextKeyView = nil
+        dtSetAccessibilityElement(false)
+    }
+
+    func show(_ content: Content, onAction: @escaping () -> Void, onDismiss: (() -> Void)? = nil) {
         self.onAction = onAction
+        self.onDismiss = onDismiss
         isHidden = false
         collapsedHeightConstraint?.isActive = false
         NSLayoutConstraint.activate(expandedConstraints)
         dtSetAccessibilityElement(true)
 
-        let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
-        currentTint = tint
+        currentTint = content.tint
         applyThemeColors()
 
         iconView.image = DevTypeTheme.tintedSymbol(
-            "exclamationmark.shield.fill",
+            content.symbol,
             size: 13,
             weight: .bold,
-            color: tint
+            color: content.tint
         )
-        let text = condition.bannerText(loc: loc)
-        messageLabel.stringValue = text
+        messageLabel.stringValue = content.message
         messageLabel.textColor = DevTypeTheme.textPrimary
-        actionButton.title = loc.s("vault.banner.recover")
-        setAccessibilityLabel(text)
+        actionButton.title = content.actionTitle
+        actionButton.setSymbol(content.actionSymbol)
+        dismissButton.title = content.dismissTitle ?? ""
+        dismissButton.isHidden = content.dismissTitle == nil
+        setAccessibilityLabel(content.message)
         setAccessibilityRole(NSAccessibility.Role.group)
+    }
+
+    @objc private func dismissTapped() {
+        onDismiss?()
     }
 
     @objc private func actionTapped() {

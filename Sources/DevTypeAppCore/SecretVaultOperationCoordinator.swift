@@ -22,6 +22,7 @@ final class SecretVaultOperationCoordinator {
         case unlockSyncVault
         case syncVaultNow
         case disableSyncVault
+        case changeSyncPassphrase
     }
 
     struct AccessibilityStatus: Equatable {
@@ -102,6 +103,12 @@ final class SecretVaultOperationCoordinator {
                     announcementKey: "secrets.vault.busy.authorizingSyncDisable",
                     priority: .medium
                 )
+            case .authorizing(.changeSyncPassphrase):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingSyncPassphrase",
+                    announcementKey: "secrets.vault.busy.authorizingSyncPassphrase",
+                    priority: .medium
+                )
             case .running(.toggleBiometry):
                 return AccessibilityStatus(
                     spinnerLabelKey: "secrets.vault.busy.updatingBiometry",
@@ -148,6 +155,12 @@ final class SecretVaultOperationCoordinator {
                 return AccessibilityStatus(
                     spinnerLabelKey: "secrets.vault.busy.disablingSync",
                     announcementKey: "secrets.vault.busy.disablingSync",
+                    priority: .medium
+                )
+            case .running(.changeSyncPassphrase):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.changingSyncPassphrase",
+                    announcementKey: "secrets.vault.busy.changingSyncPassphrase",
                     priority: .medium
                 )
             }
@@ -216,6 +229,17 @@ final class SecretVaultOperationCoordinator {
         _ onFinished: @escaping () -> Void
     ) -> Void
 
+    typealias SyncChangePassphraseFlowHandler = (
+        _ packageURL: URL,
+        _ window: NSWindow?,
+        _ store: SnippetStore,
+        _ secretStore: SecretStore,
+        _ gate: BiometricGate,
+        _ loc: LocalizationManager,
+        _ onStateChange: @escaping (State) -> Void,
+        _ onFinished: @escaping () -> Void
+    ) -> Void
+
     private let store: SnippetStore
     private let secretStore: SecretStore
     let biometricGate: BiometricGate
@@ -230,12 +254,15 @@ final class SecretVaultOperationCoordinator {
     private let resetHandler: ResetFlowHandler
     private let syncEnableOrUnlockHandler: SyncEnableOrUnlockFlowHandler
     private let syncNowHandler: SyncNowFlowHandler
-    private let syncDisableHandler: SyncDisableFlowHandler
+    /// `nil` runs the real flow, which can hand over to an unlock on this coordinator.
+    private let syncDisableHandler: SyncDisableFlowHandler?
+    private let syncChangePassphraseHandler: SyncChangePassphraseFlowHandler
 
     var onBiometryUpdated: ((SecretPreferences.BiometryChangeResult) -> Void)?
     var onReload: (() -> Void)?
     var onRefreshVaultHealthBanner: (() -> Void)?
     var onRefreshSyncStatus: (() -> Void)?
+    var onRefreshBackupStatus: (() -> Void)?
 
     private var stateObservers: [UUID: (State) -> Void] = [:]
     private(set) var state: State = .idle {
@@ -277,17 +304,7 @@ final class SecretVaultOperationCoordinator {
             )
         },
         biometryFailureHandler: ((String) -> Void)? = nil,
-        exportHandler: @escaping ExportFlowHandler = { window, store, secretStore, gate, loc, onStateChange, onFinished in
-            SecretVaultFlow.beginExport(
-                from: window,
-                store: store,
-                secretStore: secretStore,
-                gate: gate,
-                loc: loc,
-                onStateChange: onStateChange,
-                onFinished: onFinished
-            )
-        },
+        exportHandler: ExportFlowHandler? = nil,
         restoreHandler: @escaping RestoreFlowHandler = { window, store, secretStore, loc, onRestored, onFinished in
             SecretVaultFlow.beginRestore(
                 from: window,
@@ -329,12 +346,16 @@ final class SecretVaultOperationCoordinator {
                 onCompleted: onFinished
             )
         },
-        syncDisableHandler: @escaping SyncDisableFlowHandler = { packageURL, window, secretStore, loc, onFinished in
-            SecretSyncVaultFlow.beginDisable(
+        syncDisableHandler: SyncDisableFlowHandler? = nil,
+        syncChangePassphraseHandler: @escaping SyncChangePassphraseFlowHandler = { packageURL, window, store, secretStore, gate, loc, onStateChange, onFinished in
+            SecretSyncVaultFlow.beginChangePassphrase(
                 in: packageURL,
                 from: window,
+                store: store,
                 secretStore: secretStore,
+                gate: gate,
                 loc: loc,
+                onStateChange: onStateChange,
                 onCompleted: onFinished
             )
         }
@@ -348,12 +369,24 @@ final class SecretVaultOperationCoordinator {
         self.accessibilityCoordinator = accessibilityCoordinator
         self.biometryRequester = biometryRequester
         self.biometryFailureHandler = biometryFailureHandler
-        self.exportHandler = exportHandler
+        self.exportHandler = exportHandler ?? { window, store, secretStore, gate, loc, onStateChange, onFinished in
+            SecretVaultFlow.beginExport(
+                from: window,
+                store: store,
+                secretStore: secretStore,
+                gate: gate,
+                loc: loc,
+                backupPreferences: SecretBackupPreferences(defaults: defaults),
+                onStateChange: onStateChange,
+                onFinished: onFinished
+            )
+        }
         self.restoreHandler = restoreHandler
         self.resetHandler = resetHandler
         self.syncEnableOrUnlockHandler = syncEnableOrUnlockHandler
         self.syncNowHandler = syncNowHandler
         self.syncDisableHandler = syncDisableHandler
+        self.syncChangePassphraseHandler = syncChangePassphraseHandler
     }
 
     static func presentBiometricFailure(
@@ -435,6 +468,7 @@ final class SecretVaultOperationCoordinator {
             },
             { [weak self] in
                 self?.state = .idle
+                self?.onRefreshBackupStatus?()
             }
         )
         return true
@@ -468,7 +502,9 @@ final class SecretVaultOperationCoordinator {
             secretStore,
             loc,
             { [weak self] in
-                self?.synchronizeAfterVaultMutation()
+                guard let self else { return }
+                SecretBackupPreferences(defaults: self.defaults).clear()
+                self.synchronizeAfterVaultMutation()
             },
             { [weak self] in
                 self?.state = .idle
@@ -538,11 +574,53 @@ final class SecretVaultOperationCoordinator {
     ) -> Bool {
         guard state == .idle else { return false }
         state = .running(.disableSyncVault)
-        syncDisableHandler(
+        let finish: () -> Void = { [weak self] in
+            self?.state = .idle
+            self?.onRefreshSyncStatus?()
+            completion?()
+        }
+        if let syncDisableHandler {
+            syncDisableHandler(packageURL, window, secretStore, loc, finish)
+            return true
+        }
+        SecretSyncVaultFlow.beginDisable(
+            in: packageURL,
+            from: window,
+            store: store,
+            secretStore: secretStore,
+            loc: loc,
+            onSyncFirst: { [weak self] in
+                guard let self else { return }
+                self.state = .idle
+                let started = SecretSyncVault.isUnlocked(for: packageURL)
+                    ? self.beginSyncNow(in: packageURL, from: window, completion: completion)
+                    : self.beginSyncEnableOrUnlock(in: packageURL, from: window, completion: completion)
+                if !started { finish() }
+            },
+            onCompleted: finish
+        )
+        return true
+    }
+
+    /// Changes the passphrase of the unlocked sync vault. Keeps the old one if anything fails.
+    @discardableResult
+    func beginSyncPassphraseChange(
+        in packageURL: URL,
+        from window: NSWindow?,
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard state == .idle else { return false }
+        state = .authorizing(.changeSyncPassphrase)
+        syncChangePassphraseHandler(
             packageURL,
             window,
+            store,
             secretStore,
+            biometricGate,
             loc,
+            { [weak self] nextState in
+                self?.state = nextState
+            },
             { [weak self] in
                 self?.state = .idle
                 self?.onRefreshSyncStatus?()
@@ -566,5 +644,6 @@ final class SecretVaultOperationCoordinator {
         onReload?()
         onRefreshVaultHealthBanner?()
         onRefreshSyncStatus?()
+        onRefreshBackupStatus?()
     }
 }

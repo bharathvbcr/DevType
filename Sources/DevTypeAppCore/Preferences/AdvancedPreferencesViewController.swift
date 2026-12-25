@@ -438,6 +438,8 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             secretStore: secretStore,
             loc: loc
         ) { [weak self] in
+            // What is saved from now on has not been backed up.
+            SecretBackupPreferences().clear()
             VaultHealthMonitor.shared.refresh()
             self?.refreshVaultSyncState()
         }

@@ -183,6 +183,65 @@ final class VoicePermissionsSectionTests: XCTestCase {
         )
     }
 
+    /// Voice preferences knows the engine, so its Speech Recognition row says what the permission
+    /// is for, and stops asking where nothing would use it.
+    func testEngineContextDecidesWhetherSpeechRecognitionIsWorthAskingFor() throws {
+        let engineContext = Context()
+        let section = VoicePermissionsSectionView(
+            statusProvider: statusProvider,
+            requestHandler: { _ in },
+            showsHeader: false,
+            context: { engineContext.value }
+        )
+        let request = try XCTUnwrap(section.requestButtonForTesting(.speechRecognition))
+        let settings = try XCTUnwrap(section.settingsButtonForTesting(.speechRecognition))
+        for engine in TranscriptionEngine.allCases {
+            for isLive in [false, true] {
+                engineContext.value = .init(engine: engine, liveRecognitionRequested: isLive)
+                let isUsed = engine.usesAppleSpeechForFinalTranscript || isLive
+                status.speechRecognition = .notDetermined
+                section.refresh()
+                XCTAssertEqual(!request.isHidden, isUsed, "\(engine) live=\(isLive)")
+                status.speechRecognition = .denied
+                section.refresh()
+                XCTAssertEqual(!settings.isHidden, isUsed, "\(engine) live=\(isLive)")
+                XCTAssertFalse(
+                    try XCTUnwrap(section.requestButtonForTesting(.microphone)).isHidden,
+                    "Every engine needs the microphone"
+                )
+            }
+        }
+    }
+
+    private final class Context {
+        var value = VoicePermissionsSectionView.EngineContext(engine: .appleSpeech, liveRecognitionRequested: false)
+    }
+
+    func testButtonsNameTheirPermissionForVoiceOver() throws {
+        let section = makeSection()
+        let microphone = try XCTUnwrap(section.requestButtonForTesting(.microphone)?.accessibilityLabel())
+        let speech = try XCTUnwrap(section.requestButtonForTesting(.speechRecognition)?.accessibilityLabel())
+        XCTAssertTrue(microphone.contains(LocalizationManager.shared.s("permission.cap.microphone")))
+        XCTAssertTrue(speech.contains(LocalizationManager.shared.s("permission.cap.speechRecognition")))
+    }
+
+    func testRestrictedPermissionSaysWhyThereIsNoButton() {
+        let reason = LocalizationManager.shared.s("permission.voice.restricted")
+        let section = makeSection()
+        func showsReason() -> Bool {
+            var pending: [NSView] = [section]
+            while let view = pending.popLast() {
+                if (view as? NSTextField)?.stringValue.contains(reason) == true { return true }
+                pending += view.subviews
+            }
+            return false
+        }
+        XCTAssertFalse(showsReason())
+        status.microphone = .restricted
+        section.refresh()
+        XCTAssertTrue(showsReason())
+    }
+
     /// Granting everything removes the buttons; the row must give their space back.
     func testRowWithoutButtonsIsShorter() {
         let section = makeSection()

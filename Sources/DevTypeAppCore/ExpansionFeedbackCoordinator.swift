@@ -30,6 +30,8 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     private let announcer: ExpansionAccessibilityAnnouncer
     private let toastPresenter: ToastPresenter
     private let speechPoster: SpeechPoster
+    private let messageSpeech: () -> MessageSpeechPreference
+    private let speaksShortcutHints: () -> Bool
     private let clock: () -> Date
     private let hudToastCollisionWindow: TimeInterval
 
@@ -51,21 +53,31 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         speechPoster: @escaping SpeechPoster = { message, priority in
             DevTypeAccessibility.announce(message, priority: priority)
         },
+        messageSpeech: @escaping () -> MessageSpeechPreference = {
+            AccessibilityDisplayPreferences.messageSpeech
+        },
+        speaksShortcutHints: @escaping () -> Bool = {
+            AccessibilityDisplayPreferences.speaksShortcutHints
+        },
         clock: @escaping () -> Date = Date.init,
         hudToastCollisionWindow: TimeInterval = 0.35
     ) {
         self.announcer = announcer
         self.toastPresenter = toastPresenter
         self.speechPoster = speechPoster
+        self.messageSpeech = messageSpeech
+        self.speaksShortcutHints = speaksShortcutHints
         self.clock = clock
         self.hudToastCollisionWindow = hudToastCollisionWindow
-
     }
 
     // MARK: - Toast Presentation & Error Toasts
 
     /// Speaks a toast at visual presentation time while honoring `ToastAnnouncementObserver`
     /// suppression and notification contracts and `DevTypeAccessibility` suppression rules.
+    ///
+    /// Warnings, errors and preempting toasts are always spoken: for a VoiceOver user they are the
+    /// only notice there is. Routine toasts follow `messageSpeech`.
     func announceToast(
         message: String,
         detail: String?,
@@ -75,6 +87,9 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     ) {
         let spoken = ToastPanel.spokenText(message, detail: detail)
         guard !spoken.isEmpty else { return }
+        // Neither recorded nor noted to observers: they would hold back their own speech in favour
+        // of speech that never happened.
+        guard tone.isImportant || preempt || messageSpeech() == .all else { return }
         if !observers.contains(where: { $0.shouldSuppressToastAnnouncement(spoken) }) {
             let priority = ToastPanel.announcementPriority(tone: tone, preempt: preempt)
             recordToastAnnouncement(spoken)
@@ -126,7 +141,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     }
 
     /// Announces that a foreground HUD operation has started, appending localized focus or
-    /// cancel guidance for cancellable tasks.
+    /// cancel guidance for cancellable tasks while `speaksShortcutHints` is on.
     func announceHUDTaskStarted(
         _ message: String,
         isCancellable: Bool = true,
@@ -136,8 +151,8 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         loc: LocalizationManager = .shared
     ) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard isCancellable else {
+        guard !trimmed.isEmpty, messageSpeech() == .all else { return }
+        guard isCancellable, speaksShortcutHints() else {
             speechPoster(trimmed, .medium)
             return
         }
@@ -162,7 +177,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     /// within the collision window, avoiding cross-surface VoiceOver collisions.
     func announceHUDTaskCompleted(_ message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, messageSpeech() == .all else { return }
         guard !hasRecentToastAnnouncement() else { return }
         speechPoster(trimmed, .medium)
     }
@@ -204,19 +219,24 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     /// Handles an Escape key press from `EventTapEngine.shared.onEscapeKey`.
     ///
     /// The event tap sees Escape aimed at every app, and returning `true` swallows it
-    /// system-wide. Only DevType's own modal voice activities may take it: active voice
-    /// dictation first, then active speech playback. A cancellable HUD task never claims
+    /// system-wide. Only what DevType has put in front of the user may take it: active voice
+    /// dictation first, then active speech playback, then an open `InlineRewriteBarPanel`, which
+    /// never becomes key and so cannot see the key itself. A cancellable HUD task never claims
     /// Escape here, or a background AI transform would steal Escape from whatever app the
     /// user is typing in; HUD tasks are cancelled by the HUD's local Escape monitor (while
     /// DevType is active), the `cancelActiveTask` hotkey, and the opt-in HUD keyboard focus.
     func handleEscapeKey(
         dictationCanceller: () -> Bool = { VoiceDictationController.shared.cancelActiveDictationIfNeeded() },
-        speechCanceller: () -> Bool = { VoiceSpeechController.shared.cancelActiveSpeechIfNeeded() }
+        speechCanceller: () -> Bool = { VoiceSpeechController.shared.cancelActiveSpeechIfNeeded() },
+        barCanceller: () -> Bool = { InlineRewriteBarPanel.cancelForEscapeIfOpen() }
     ) -> Bool {
         if dictationCanceller() {
             return true
         }
-        return speechCanceller()
+        if speechCanceller() {
+            return true
+        }
+        return barCanceller()
     }
 
     // MARK: - Delivery Outcome Dispatch

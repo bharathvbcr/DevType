@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ExpanderEngine
 
@@ -79,9 +80,16 @@ struct AppleSpeechAssetInstallLifecycle {
 }
 
 struct AppleSpeechAssetControlsPresentation: Equatable {
+    enum Action: Equatable {
+        case install
+        /// Probes again. Never downloads.
+        case checkAgain
+    }
+
     let titleKey: String
     let isHidden: Bool
     let isEnabled: Bool
+    var action: Action = .install
 
     static func resolve(
         platformSupportsAnalyzer: Bool,
@@ -128,8 +136,21 @@ struct AppleSpeechAssetControlsPresentation: Equatable {
                 isHidden: false,
                 isEnabled: false
             )
-        case .requiresPermission, .temporarilyUnavailable, .incompatible, .corrupt,
-             .unsupported, .requiresConfiguration:
+        case .requiresPermission:
+            // The permission row owns that action, so this control only says why it cannot help yet.
+            return AppleSpeechAssetControlsPresentation(
+                titleKey: "prefs.voice.appleAssets.needsPermission",
+                isHidden: false,
+                isEnabled: false
+            )
+        case .temporarilyUnavailable:
+            return AppleSpeechAssetControlsPresentation(
+                titleKey: "prefs.voice.setup.action.tryAgain",
+                isHidden: false,
+                isEnabled: true,
+                action: .checkAgain
+            )
+        case .incompatible, .corrupt, .unsupported, .requiresConfiguration:
             return AppleSpeechAssetControlsPresentation(
                 titleKey: "prefs.voice.appleAssets.unavailable",
                 isHidden: false,
@@ -234,5 +255,19 @@ struct GeminiKeyValidationLifecycle {
 
     mutating func invalidate() {
         activeRequest = nil
+    }
+}
+
+/// Permission to save one draft whose check was inconclusive. It holds a digest, not the key, and
+/// answers only for that draft, so a stale result can never authorize a different one.
+struct GeminiUnverifiedKeyOffer: Equatable {
+    private let digest: SHA256.Digest
+
+    init(draft: String) {
+        digest = SHA256.hash(data: Data(draft.utf8))
+    }
+
+    func covers(_ draft: String) -> Bool {
+        !draft.isEmpty && digest == SHA256.hash(data: Data(draft.utf8))
     }
 }

@@ -194,6 +194,14 @@ public enum SecretSyncVault {
         return unlockedPassphrasesByPackagePath[key] != nil
     }
 
+    /// True when `packageURL` holds a sync vault this session has not unlocked. A secret listed
+    /// without a value may then be waiting in that vault. A library outside a `.devtype` package
+    /// (`nil`) has no vault and is never locked.
+    public static func isLocked(in packageURL: URL?) -> Bool {
+        guard let packageURL else { return false }
+        return hasSyncVault(in: packageURL) && !isUnlocked(for: packageURL)
+    }
+
     public static func lock(packageURL: URL? = nil) {
         sessionLock.lock()
         defer { sessionLock.unlock() }
@@ -1008,15 +1016,22 @@ public enum SecretSyncVault {
                   let passphrase = cachedPassphrase(for: packageURL) else {
                 return nil
             }
-            return try reconcileFromPackage(
-                at: packageURL,
-                passphrase: passphrase,
-                snippetStore: snippetStore,
-                secretStore: secretStore,
-                iterations: iterations,
-                now: now,
-                additionalTombstones: additionalTombstones
-            )
+            do {
+                return try reconcileFromPackage(
+                    at: packageURL,
+                    passphrase: passphrase,
+                    snippetStore: snippetStore,
+                    secretStore: secretStore,
+                    iterations: iterations,
+                    now: now,
+                    additionalTombstones: additionalTombstones
+                )
+            } catch SyncError.authenticationFailed {
+                // The cached passphrase no longer opens the vault, usually because another Mac
+                // changed it. Lock, so the app offers to unlock with the new one.
+                lock(packageURL: packageURL)
+                throw SyncError.authenticationFailed
+            }
         }
     }
 
@@ -1039,6 +1054,58 @@ public enum SecretSyncVault {
             now: now,
             additionalTombstones: additionalTombstones
         ) != nil
+    }
+
+    /// Re-encrypts `secrets.syncvault` under `newPassphrase` while the package is unlocked.
+    ///
+    /// Reconciles under the old passphrase first, so nothing another Mac pushed is left out, then
+    /// re-seals exactly the records on disk. The new blob is decrypted and compared before it
+    /// replaces the old one in a single atomic write. The cached passphrase changes only after
+    /// that write, so any failure leaves the old vault readable with the old passphrase.
+    /// Throws `.authenticationFailed` when the package is locked in this session.
+    @discardableResult
+    public static func changePassphrase(
+        in packageURL: URL,
+        newPassphrase: String,
+        snippetStore: SnippetStore,
+        secretStore: SecretStore? = nil,
+        iterations: Int = defaultIterations,
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
+    ) throws -> ReconciliationResult {
+        guard !newPassphrase.isEmpty else { throw SyncError.emptyPassphrase }
+        return try serializedReconciliation {
+            guard let currentPassphrase = cachedPassphrase(for: packageURL),
+                  let result = try reconcileIfUnlocked(
+                      in: packageURL,
+                      snippetStore: snippetStore,
+                      secretStore: secretStore,
+                      iterations: iterations,
+                      now: now,
+                      additionalTombstones: additionalTombstones
+                  ) else {
+                throw SyncError.authenticationFailed
+            }
+            let currentData = try readEncryptedVault(in: packageURL)
+            let currentRecords = try decrypt(currentData, passphrase: currentPassphrase).records
+            let resealed = try encrypt(
+                records: currentRecords,
+                passphrase: newPassphrase,
+                iterations: iterations,
+                now: now
+            )
+            guard try decrypt(resealed, passphrase: newPassphrase).records.count == currentRecords.count else {
+                throw SyncError.encryptionFailed
+            }
+            // Key derivation takes long enough for a synced folder to deliver another Mac's
+            // vault. Replacing that one with these older records would drop its changes.
+            guard try readEncryptedVault(in: packageURL) == currentData else {
+                throw SyncError.ioFailed
+            }
+            try writeEncryptedVault(resealed, in: packageURL)
+            rememberPassphrase(newPassphrase, for: packageURL)
+            return result
+        }
     }
 
     // MARK: - Private Apply & Publish

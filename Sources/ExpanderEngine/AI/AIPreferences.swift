@@ -35,6 +35,21 @@ public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
     }
 }
 
+/// Which surface shows an AI preview.
+public enum AIPreviewStyle: String, Sendable, Equatable, CaseIterable {
+    /// A small bar at the insertion point for short selections, the full panel for the rest.
+    case automatic
+    /// Always the full panel, which takes keyboard focus.
+    case alwaysFullPanel
+
+    public var localizationKey: String {
+        switch self {
+        case .automatic: return "prefs.ai.previewStyle.automatic"
+        case .alwaysFullPanel: return "prefs.ai.previewStyle.alwaysFullPanel"
+        }
+    }
+}
+
 /// Supported direct-to-provider cloud AI APIs for opt-in BYOK text transforms.
 public enum CloudAIProvider: String, Sendable, Equatable, CaseIterable {
     case openai
@@ -63,6 +78,17 @@ public enum CloudAIProvider: String, Sendable, Equatable, CaseIterable {
 
     public var allowedHosts: Set<String> {
         [allowedHost]
+    }
+
+    /// Where the user creates an API key for this provider. Opened in the browser only when they
+    /// ask; requests never go here.
+    public var apiKeyPageURL: URL? {
+        switch self {
+        case .openai: return URL(string: "https://platform.openai.com/api-keys")
+        case .anthropic: return URL(string: "https://console.anthropic.com/settings/keys")
+        case .gemini: return URL(string: "https://aistudio.google.com/app/apikey")
+        case .openrouter: return URL(string: "https://openrouter.ai/keys")
+        }
     }
 
     /// Recommended default model identifier for each provider.
@@ -167,6 +193,24 @@ public enum AIPreferences {
 
     public static func resetOutputMode(for kind: AITransformKind) {
         UserDefaults.standard.removeObject(forKey: outputModeKey(for: kind))
+    }
+
+    // MARK: - Preview style
+
+    public static let previewStyleKey = "devtype.ai.previewStyle"
+
+    /// Where a preview opens. Applies only to actions whose output mode is `.preview`.
+    public static var previewStyle: AIPreviewStyle {
+        get { previewStyle(defaults: .standard) }
+        set { setPreviewStyle(newValue, defaults: .standard) }
+    }
+
+    public static func previewStyle(defaults: UserDefaults) -> AIPreviewStyle {
+        defaults.string(forKey: previewStyleKey).flatMap(AIPreviewStyle.init(rawValue:)) ?? .automatic
+    }
+
+    public static func setPreviewStyle(_ style: AIPreviewStyle, defaults: UserDefaults) {
+        defaults.set(style.rawValue, forKey: previewStyleKey)
     }
 
     // MARK: - Markdown removal

@@ -11,7 +11,8 @@ import ExpanderEngine
 /// label that the user's next action dismisses.
 ///
 /// Dismissed by whichever comes first: the timer, a click anywhere, a keystroke in DevType, or
-/// the next toast replacing it. App activation changes do not dismiss it so focus handoffs back
+/// the next toast replacing it. Scrolling also clears routine toasts, but never a warning or an
+/// error; see `pointerEventDismisses`. App activation changes do not dismiss it so focus handoffs back
 /// to the source app leave transient feedback readable.
 enum ToastPanel {
 
@@ -20,6 +21,14 @@ enum ToastPanel {
         case success
         case warning
         case error
+
+        /// Something went wrong or needs attention, so the user must get the chance to read it.
+        var isImportant: Bool {
+            switch self {
+            case .warning, .error: return true
+            case .info, .success: return false
+            }
+        }
 
         var accentColor: NSColor {
             switch self {
@@ -125,6 +134,36 @@ enum ToastPanel {
         let announce: Bool
     }
 
+    // MARK: - Last message
+
+    /// The latest warning or error, so a user who missed it can bring it back from the menu.
+    /// Held in memory only: a toast can name the user's snippets, so it is never written to disk.
+    private static var lastImportantToast: Pending?
+
+    static var hasLastImportantMessage: Bool { lastImportantToast != nil }
+
+    /// Shows the latest warning or error again and speaks it again. Main thread only.
+    /// - Returns: `false` when there is nothing to show.
+    @discardableResult
+    static func showLastImportantMessage() -> Bool {
+        assertMainThread()
+        guard let last = lastImportantToast else { return false }
+        show(
+            last.message,
+            detail: last.detail,
+            symbol: last.symbol,
+            tone: last.tone,
+            duration: last.duration,
+            preempt: true,
+            announce: true
+        )
+        return true
+    }
+
+    static func resetLastImportantMessageForTesting() {
+        lastImportantToast = nil
+    }
+
     // MARK: - Announcement hook
 
     /// Weak registry of coordinators that speak their own VoiceOver announcements and must stay
@@ -198,6 +237,32 @@ enum ToastPanel {
         return min(maximumDuration, max(minimumDuration, scaled))
     }
 
+    /// How long a toast scheduled for `base` seconds really stays up. Kept apart from
+    /// `duration(for:detail:)` so callers that pass their own duration are covered too.
+    static func displayTime(
+        for base: TimeInterval,
+        preference: MessageDurationPreference = AccessibilityDisplayPreferences.messageDuration
+    ) -> TimeInterval {
+        base * preference.multiplier
+    }
+
+    /// Whether a pointer event anywhere on screen should clear the toast.
+    ///
+    /// Scrolling is not a decision to dismiss a message: reading on in the document used to
+    /// remove an error within a frame of it appearing. A click still clears a warning or an error,
+    /// but only once it has been up long enough to read.
+    static func pointerEventDismisses(
+        isScroll: Bool,
+        tone: Tone,
+        visibleFor elapsed: TimeInterval,
+        preference: MessageDurationPreference = AccessibilityDisplayPreferences.messageDuration
+    ) -> Bool {
+        if isScroll {
+            return !tone.isImportant && preference == .standard
+        }
+        return !tone.isImportant || elapsed >= minimumDuration
+    }
+
     /// Show `message` (with an optional quieter second line) near the menu bar.
     ///
     /// Pass `preempt: true` for a terminal failure. A live success toast otherwise keeps the
@@ -240,6 +305,12 @@ enum ToastPanel {
             preempt: preempt,
             announce: announce
         )
+
+        // Remembered here rather than in `present`, so a warning that a later toast pushes out of
+        // the queue before it was ever drawn can still be read.
+        if tone.isImportant {
+            lastImportantToast = pending
+        }
 
         if preempt {
             queue.removeAll()
@@ -329,7 +400,7 @@ enum ToastPanel {
 
         self.panel = panel
         shownAt = Date()
-        installDismissWatchers()
+        installDismissWatchers(tone: tone)
 
         // Announce at visual presentation time through `ExpansionFeedbackCoordinator` so queued
         // toasts stay silent until shown and preempted or dismissed queue items never speak.
@@ -349,7 +420,7 @@ enum ToastPanel {
             if !queue.isEmpty { present(queue.removeFirst()) }
         }
         dismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + pending.duration, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + displayTime(for: pending.duration), execute: work)
     }
 
     /// Shows the next queued toast, if the current one has had its minimum time.
@@ -545,7 +616,7 @@ enum ToastPanel {
 
     // MARK: - Dismissal
 
-    private static func installDismissWatchers() {
+    private static func installDismissWatchers(tone: Tone) {
         // The user doing anything at all is a better dismiss signal than the clock. Global
         // monitors observe without consuming, so the click that dismisses the toast still lands
         // in whatever app it was aimed at.
@@ -555,23 +626,34 @@ enum ToastPanel {
         // the local monitor alone — listing it globally was dead configuration that made
         // the advertised "keystroke anywhere" dismissal quietly untrue for other apps.
         let pointerEvents: NSEvent.EventTypeMask = [
-            .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel
         ]
         let localEvents: NSEvent.EventTypeMask = pointerEvents.union(.keyDown)
         // Hopped to the next runloop turn rather than run inline: `dismiss()` removes these
         // very monitors, and tearing down an event monitor from inside its own callback is asking
         // the handler block to be released while it is still executing.
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: pointerEvents, handler: { _ in
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: pointerEvents, handler: { event in
+            guard shouldDismiss(for: event, tone: tone) else { return }
             DispatchQueue.main.async { dismiss() }
         }) {
             monitors.append(global)
         }
         if let local = NSEvent.addLocalMonitorForEvents(matching: localEvents, handler: { event in
+            guard shouldDismiss(for: event, tone: tone) else { return event }
             DispatchQueue.main.async { dismiss() }
             return event
         }) {
             monitors.append(local)
         }
+    }
+
+    private static func shouldDismiss(for event: NSEvent, tone: Tone) -> Bool {
+        if event.type == .keyDown { return true }
+        return pointerEventDismisses(
+            isScroll: event.type == .scrollWheel,
+            tone: tone,
+            visibleFor: shownAt.map { Date().timeIntervalSince($0) } ?? 0
+        )
     }
 
     private static func removeDismissWatchers() {

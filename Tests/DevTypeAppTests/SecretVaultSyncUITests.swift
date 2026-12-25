@@ -532,7 +532,7 @@ final class SecretVaultSyncUITests: XCTestCase {
                 DispatchQueue.main.sync {
                     text = sheet.validationTextForTesting
                 }
-                if text == loc.s("secrets.vault.error.authFailed") {
+                if text == SecretSyncVaultFlow.unlockFailureMessage(loc: loc) {
                     inlineErrorShown.fulfill()
                     return
                 }
@@ -544,7 +544,11 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertTrue(VaultPassphraseSheet.isOpen)
         XCTAssertTrue(VaultPassphraseSheet.isPresenting(sheet))
         XCTAssertEqual(sheet.passphraseFieldForTesting.stringValue, "")
-        XCTAssertEqual(sheet.validationTextForTesting, loc.s("secrets.vault.error.authFailed"))
+        XCTAssertTrue(sheet.validationTextForTesting.contains(loc.s("secrets.vault.error.authFailed")))
+        XCTAssertTrue(
+            sheet.validationTextForTesting.contains(loc.s("secrets.syncVault.forgotPassphrase")),
+            "A wrong passphrase must name the way out when it is forgotten"
+        )
         XCTAssertEqual(stubAuth.evaluateCount, 1, "Inline retry must not repeat Touch ID")
 
         // Retry with the correct passphrase inside the same sheet.

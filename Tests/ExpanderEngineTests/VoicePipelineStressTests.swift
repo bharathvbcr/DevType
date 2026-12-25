@@ -157,6 +157,33 @@ final class VoicePipelineStressTests: XCTestCase {
         XCTAssertNil(resolution.failure)
     }
 
+    func testMissingOrDamagedPreferredModelIsNamedWhenNothingElseIsReady() async {
+        let cases: [(ProviderReadiness, FailureCode, UserAction)] = [
+            (.requiresConfiguration(.missingModelDownload), .modelNotFound, .downloadModel),
+            (.corrupt(reason: .modelDigestMismatch), .modelDigestMismatch, .downloadModel),
+            (.requiresConfiguration(.missingEndpoint), .noReadyProvider, .retryWithOtherProvider),
+        ]
+        for (readiness, code, action) in cases {
+            let registry = SpeechProviderRegistry(providers: [
+                StubSpeechRecognizer(
+                    id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                    readiness: readiness
+                ),
+                StubSpeechRecognizer(
+                    id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+                    readiness: .requiresPermission(.speechRecognition)
+                ),
+            ])
+            let resolution = await registry.resolveActiveRecognizer(
+                preferredID: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                privacyRoute: .onDeviceOnly
+            )
+            XCTAssertNil(resolution.recognizer)
+            XCTAssertEqual(resolution.failure?.code, code)
+            XCTAssertEqual(resolution.failure?.userAction, action)
+        }
+    }
+
     func testUnreadyCloudPreferredProviderDoesNotFallBackToReadyApple() async {
         let gemini = StubSpeechRecognizer(
             id: VoiceSessionSnapshotFactory.ProviderID.gemini,

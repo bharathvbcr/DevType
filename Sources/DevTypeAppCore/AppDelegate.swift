@@ -4,6 +4,7 @@ import ExpanderEngine
 import ServiceManagement
 
 // MARK: - Main Application Delegate
+
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
     var statusItemContext = StatusItemContext()
@@ -64,8 +65,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var troubleshootingMenuItem: NSMenuItem?
     /// Shown only while `AIUndoStore.hasUndo` is true.
     var undoAIMenuItem: NSMenuItem?
+    /// Shown only while `ToastPanel.hasLastImportantMessage` is true.
+    var showLastMessageMenuItem: NSMenuItem?
     var permissionRecoveryMenuItem: NSMenuItem?
     var completeSetupMenuItem: NSMenuItem?
+    /// Shown only while a permission problem stops expansion and Complete Setup is not offered.
+    var fixPermissionsMenuItem: NSMenuItem?
     var setupWizardMenuItem: NSMenuItem?
     var diagnosticsMenuItem: NSMenuItem?
     var openAtLoginMenuItem: NSMenuItem?
@@ -122,11 +127,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var voiceHUDKeyboardFocuser: () -> Bool = {
         MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
+
     /// Whether the Activity HUD is visible with at least one cancellable operation (injectable for tests);
     /// gates the Focus Activity HUD menu item.
     var activityHUDCanFocus: () -> Bool = {
         MainActor.assumeIsolated { ActivityStatusHUDPanel.shared.hasFocusableCancellableOperation }
     }
+
     /// Optional override that gives the Activity HUD explicit keyboard focus (injectable for tests).
     /// When `nil`, `focusActivityHUD(_:)` delegates to `feedbackCoordinator.focusActivityHUDForKeyboardInteraction()`.
     var activityHUDKeyboardFocuser: (() -> Bool)?
@@ -134,6 +141,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+
     /// External-app AI undo delivery seam (injectable for tests).
     /// Production reactivates `sourceApp` via `SourceAppDelivery.perform` and injects `originalText`
     /// with `erasePlan` replacing the prior AI output.
@@ -165,6 +173,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
     }
+
     /// Injectable seam for the native ⌘Z external-app AI undo, used for an entry that carries no
     /// transformed text for `aiUndoDeliverer` to erase (`performUndoLastAI`).
     var externalAIUndoEnvironment: ExternalAIUndoEnvironment = .live
@@ -176,23 +185,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetCaptureSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
     }
+
     /// Plain-text clipboard provider used by the New Snippet from Clipboard hotkey (injectable for tests).
     var snippetCaptureClipboardProvider: () -> String? = {
         PasteboardBroker.shared.readUserClipboardString(rejectTransient: true)
     }
+
     /// nspasteboard.org privacy markers on the clipboard, read from declared types only so a
     /// marked payload's bytes are never materialized (injectable for tests).
     var snippetCaptureClipboardMarkersProvider: () -> ClipboardPrivacyMarkers = {
         PasteboardBroker.shared.userClipboardPrivacyMarkers()
     }
+
     /// Live snippet group loader used by Edit Last Expanded Snippet (injectable for tests).
     var snippetCaptureGroupsProvider: () -> [SnippetGroup] = {
         SnippetStore.shared.loadGroups()
     }
+
     /// Non-blocking toast presenter used by snippet capture and edit-last-expanded hotkeys (injectable for tests).
     var snippetCaptureToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol, preempt: true)
     }
+
     /// Optional draft presenter override used by tests to intercept `presentNewSnippet(draft:)`.
     var snippetCaptureDraftPresenter: ((SnippetModel) -> Void)?
     /// Optional snippet editor override used by tests to intercept `editSnippetFromPalette(_:)`.
@@ -205,16 +219,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var frontmostAppBundleIDProvider: () -> String? = {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
     }
+
     /// Own bundle ID provider used to prevent self-muting (injectable for tests).
     var ownBundleIDProvider: () -> String? = { Bundle.main.bundleIdentifier }
     /// Non-blocking toast presenter used by mute/unmute toggles (injectable for tests).
     var muteToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+
     /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.
     var frontmostPIDProvider: () -> pid_t? = {
         NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
+
     /// Delivery coordinator used by Inline Search expansions (injectable for tests).
     var searchExpansionDeliveryPerformer: (
         _ sourceApp: NSRunningApplication?,
@@ -231,6 +248,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             operation: operation
         )
     }
+
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
@@ -256,12 +274,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var isOnboardingVisible: Bool {
         onboardingWindowController?.window?.isVisible == true
     }
+
     /// Recovery already renders the failed tap, identity, and remediation actions inline. A
     /// second app-modal Tap Failed alert over that window blocks the very controls needed to fix
     /// the problem and can be re-created by each capability refresh.
     var isPermissionRecoveryVisible: Bool {
         permissionWindowController?.window?.isVisible == true
     }
+
     /// Token for the Setup window's close observer, so re-creating the window cannot register a
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?
@@ -292,6 +312,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One launch-time escalation per run, not one per observer callback.
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
+    /// Tells the user expansion stopped or came back (injectable for tests).
+    var expansionLossPresenter: (ActivityTransitionTracker.ExpansionLoss) -> Void = { loss in
+        AppDelegate.presentExpansionLoss(loss)
+    }
+
     let expansionAnnouncer = ExpansionAccessibilityAnnouncer()
     var feedbackCoordinator: ExpansionFeedbackCoordinator = .shared
 
@@ -498,6 +523,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if PreferencesWindowController.shared.window?.isVisible == true {
             PreferencesWindowController.shared.refreshPermissionState()
         }
+        refreshSecretProtectionSetup()
         refreshStatusItemUI()
     }
 
@@ -627,6 +653,7 @@ extension AppDelegate {
     var troubleshootingMenuItemForTesting: NSMenuItem? { troubleshootingMenuItem }
     var permissionRecoveryMenuItemForTesting: NSMenuItem? { permissionRecoveryMenuItem }
     var completeSetupMenuItemForTesting: NSMenuItem? { completeSetupMenuItem }
+    var fixPermissionsMenuItemForTesting: NSMenuItem? { fixPermissionsMenuItem }
     var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
@@ -639,10 +666,12 @@ extension AppDelegate {
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
+    var showLastMessageMenuItemForTesting: NSMenuItem? { showLastMessageMenuItem }
     var recentDictationsSubmenuForTesting: NSMenu? { recentDictationsSubmenu }
     var recentDictationsMenuControllerForTesting: RecentDictationsMenuController? {
         recentDictationsMenuController
     }
+
     func rebuildMenuForTesting() { rebuildMenu() }
     func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }

@@ -47,6 +47,7 @@ extension VoicePreferencesViewController {
         appleSpeechAnalyzerReadiness = nil
         resolvedAppleSpeechProviderID = nil
         applyAppleSpeechAssetPresentation()
+        refreshVoiceSetup()
 
         let locale = VoicePreferences.dictationLanguage.resolvedLocale()
         let analyzer = AppleSpeechAnalyzerAdapter(locale: locale)
@@ -73,7 +74,7 @@ extension VoicePreferencesViewController {
             FoundationLanguageModelCorrector(),
             OllamaCorrector(endpointURL: endpoint, modelName: model),
             OpenAICompatibleCorrector(endpointURL: endpoint, modelName: model),
-            DeterministicCorrector(),
+            DeterministicCorrector()
         ])
         appleSpeechReadinessTask = Task { [weak self] in
             async let analyzerProbe = analyzer.probe()
@@ -115,6 +116,7 @@ extension VoicePreferencesViewController {
                         detail: presentation.detail
                     )
                 }
+                self.refreshVoiceSetup()
             }
         }
     }
@@ -136,19 +138,27 @@ extension VoicePreferencesViewController {
     }
 
     func applyAppleSpeechAssetPresentation() {
-        let presentation = AppleSpeechAssetControlsPresentation.resolve(
-            platformSupportsAnalyzer: platformSupportsAppleSpeechAnalyzer,
-            analyzerReadiness: appleSpeechAnalyzerReadiness,
-            isInstalling: operationCenter.isRunning(.appleSpeechInstall)
-        )
+        let presentation = appleSpeechAssetPresentation
         appleSpeechAssetRow?.isHidden = presentation.isHidden
         appleSpeechAssetButton.title = loc.s(presentation.titleKey)
         appleSpeechAssetButton.isEnabled = presentation.isEnabled
         appleSpeechAssetButton.setAccessibilityLabel(loc.s(presentation.titleKey))
     }
 
-    @objc private func installAppleSpeechAssets() {
+    private var appleSpeechAssetPresentation: AppleSpeechAssetControlsPresentation {
+        AppleSpeechAssetControlsPresentation.resolve(
+            platformSupportsAnalyzer: platformSupportsAppleSpeechAnalyzer,
+            analyzerReadiness: appleSpeechAnalyzerReadiness,
+            isInstalling: operationCenter.isRunning(.appleSpeechInstall)
+        )
+    }
+
+    @objc func installAppleSpeechAssets() {
         guard platformSupportsAppleSpeechAnalyzer else { return }
+        guard appleSpeechAssetPresentation.action == .install else {
+            refreshAppleSpeechReadiness()
+            return
+        }
         _ = operationCenter.startAppleSpeechAssetInstall(
             locale: VoicePreferences.dictationLanguage.resolvedLocale(),
             loc: loc

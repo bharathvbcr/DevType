@@ -65,7 +65,6 @@
 "menu.textExpanderWarning" = "TextExpander가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "menu.espansoWarning" = "Espanso가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "status.active" = "활성";
-"status.authorized" = "허용됨";
 "status.checking" = "확인 중…";
 "status.notRequested" = "요청하지 않음";
 "status.denied" = "거부됨";
@@ -185,7 +184,7 @@
 "home.quickActions.title" = "빠른 작업";
 "home.quickActions.openSnippets" = "스니펫 열기";
 "home.quickActions.newSnippet" = "새 스니펫";
-"home.quickActions.openVault" = "Touch ID 금고 열기";
+"home.quickActions.openVault" = "비밀 열기";
 "home.quickActions.templates" = "템플릿 둘러보기";
 "home.quickActions.import" = "라이브러리 가져오기";
 "home.conflicts.tooltip" = "클릭하여 트리거 충돌 필터가 적용된 스니펫 관리자 열기";
@@ -238,7 +237,7 @@
 "home.checklist.step.createSnippet" = "첫 번째 사용자 스니펫 만들기";
 "home.checklist.step.searchPalette" = "검색 팔레트 열기";
 "home.checklist.step.aiTransform" = "온디바이스 AI 변환 체험하기";
-"home.checklist.step.secretVault" = "Touch ID 암호화 금고 설정하기";
+"home.checklist.step.secretVault" = "비밀 보관함 설정하기";
 "home.checklist.ai.status.ready" = "이 Mac에서 Apple Intelligence 사용 가능";
 "home.checklist.ai.status.requiresMacOS26" = "Apple Intelligence는 macOS 26 이상 필요 · 로컬 작업은 지금 바로 사용 가능";
 "home.checklist.ai.status.localOnly" = "%@ · 로컬 작업은 지금 바로 사용 가능";
@@ -476,3 +475,17 @@
 "diagnostics.crashes.inspect" = "검토 및 보고…";
 "menu.focusVoiceHUD" = "음성 HUD에 포커스";
 "menu.focusActivityHUD" = "활동 HUD에 포커스";
+"menu.fixPermissions" = "권한 문제 해결…";
+"toast.expansionLost.title" = "텍스트 확장이 중지되었습니다. %@ 권한을 다시 켜세요.";
+"toast.expansionLost.detail" = "DevType 메뉴에서 ‘권한 문제 해결’을 선택하세요.";
+"toast.expansionRestored" = "텍스트 확장이 다시 작동합니다";
+"home.insertionLimited.title" = "일부 삽입 기능이 제한되어 있습니다";
+"home.insertionLimited.message" = "스니펫은 확장되지만, 이벤트 전송을 허용하기 전까지 터미널 붙여넣기와 스니펫 안의 커서 배치는 꺼져 있습니다.";
+"home.voiceSetup.title" = "음성 받아쓰기 설정";
+"home.voiceSetup.detail" = "선택 사항 · %@";
+"home.voiceSetup.needsMicrophone" = "마이크 권한 필요";
+"home.voiceSetup.needsSpeech" = "음성 인식 권한 필요";
+"home.voiceSetup.microphoneOff" = "시스템 설정에서 마이크가 꺼져 있음";
+"home.voiceSetup.speechOff" = "시스템 설정에서 음성 인식이 꺼져 있음";
+"home.voiceSetup.managed" = "조직 또는 스크린 타임에서 관리";
+"menu.showLastMessage" = "마지막 메시지 보기";

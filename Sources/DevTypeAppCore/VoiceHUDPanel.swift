@@ -7,6 +7,8 @@ import ExpanderEngine
 public enum VoiceHUDActionKind: Equatable, Sendable {
     case recoverTranscript(sessionID: VoiceSessionID, characterCount: Int, recordedAt: Date)
     case aiErrorDetails(title: String, message: String, canRetry: Bool)
+    /// The failure is a set-up problem; the button opens the place that fixes it.
+    case setup(VoiceSetupDestination)
 }
 
 /// State of the floating Voice HUD.
@@ -79,6 +81,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     /// Non-nil only while the HUD represents a terminal state eligible for auto-dismiss.
     private var terminalDismissDelay: TimeInterval?
     private var currentModelName: String = "Apple Speech"
+    /// Engine that took over this recording because the selected one was not ready.
+    private var fallbackEngineName: String?
     public private(set) var currentDictationMode: DictationMode = .handsFree
     private var pendingTargetSize: CGSize?
     private var pendingMeasureText: String?
@@ -106,6 +110,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     var onTogglePause: (() -> Void)?
     /// Injectable cancel hook for dictation; defaults to `VoiceDictationController.shared.cancelDictation(discardedByUser: true)`.
     var onCancelDictation: (() -> Void)?
+    /// Injectable opener for `.setup` actions; defaults to System Settings or the Voice pane.
+    var openSetupDestination: @MainActor (VoiceSetupDestination) -> Void = VoiceSetupDestination.open
     private var pinBtn: ThemedButton!
     private var compactBtn: ThemedButton!
     private var copyBtn: ThemedButton!
@@ -753,6 +759,13 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
 
     @objc private func openRecoveryPopover() {
         guard let activeAction else { return }
+        if case .setup(let destination) = activeAction {
+            // Hide first: dismissal hands focus back to the previous app, which would otherwise
+            // land on top of the window that is about to open.
+            hide()
+            openSetupDestination(destination)
+            return
+        }
         if let existing = recoveryPopoverController, existing.isShown {
             existing.close()
             return
@@ -774,6 +787,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
 
         case .aiErrorDetails(let title, let message, let canRetry):
             content = .aiFailure(title: title, message: message, canRetry: canRetry)
+
+        case .setup:
+            return
         }
 
         focusController.capturePriorFrontmostApplicationIfNeeded()
@@ -914,6 +930,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = ""
             currentModelName = modelName
+            fallbackEngineName = nil
             currentDictationMode = mode
             applyModePresentation(isCaptureActive: true, showEscHint: true)
             updateStatus(loc.s("voice.hud.status.listening"), color: DevTypeTheme.accent)
@@ -970,7 +987,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             currentModelName = modelName
             applyModePresentation(isCaptureActive: false, showEscHint: true)
-            updateStatus(loc.s("voice.hud.status.polishing"), color: DevTypeTheme.accent)
+            updateStatus(
+                modelName == fallbackEngineName
+                    ? loc.s("voice.hud.status.polishingWith", modelName)
+                    : loc.s("voice.hud.status.polishing"),
+                color: DevTypeTheme.accent
+            )
             fluidWaveView.isHidden = false
             updatePauseButton(isSpeaking: false, isPaused: false, loc: loc)
             updateCancelButton(isSpeaking: false, loc: loc)
@@ -1035,6 +1057,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = text
             terminalDismissDelay = VoiceHUDPresentationTiming.successHoldDuration
+                * AccessibilityDisplayPreferences.messageDuration.multiplier
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             stopTimer()
             updateStatus(loc.s("voice.hud.status.inserted"), color: DevTypeTheme.statusGreen)
@@ -1086,7 +1109,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             configureHeaderAction(action, localization: loc)
             terminalDismissDelay = VoiceHUDPresentationTiming.errorHoldDuration(
                 isRecoverable: action != nil
-            )
+            ) * AccessibilityDisplayPreferences.messageDuration.multiplier
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             isSpeakingMode = false
             let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1129,6 +1152,16 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         }
     }
 
+    /// Names the engine that took over when the selected one could not run, so an Apple transcript
+    /// is never mistaken for a Whisper one.
+    public func showFallbackEngine(_ modelName: String) {
+        guard !isTerminalState, !isSpeakingMode else { return }
+        fallbackEngineName = modelName
+        // The state is still "transcribing", but VoiceOver has only heard it without the engine.
+        lastAnnouncedState = nil
+        updateState(.transcribing(modelName: modelName))
+    }
+
     private func configureHeaderAction(_ action: VoiceHUDActionKind?, localization loc: LocalizationManager) {
         activeAction = action
         guard let action else {
@@ -1136,15 +1169,24 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             return
         }
         let title: String
+        var accessibilityTitle: String?
         switch action {
         case .recoverTranscript:
             title = loc.s("voice.hud.recover")
         case .aiErrorDetails:
             title = loc.s("voice.hud.details")
+        case .setup(.systemSettings(let kind)):
+            title = loc.s("voice.hud.openSettings")
+            accessibilityTitle = loc.s(
+                "voice.hud.openSettings.ax",
+                PermissionCopy.localized(using: loc).settingsToggleDisplayName(for: kind)
+            )
+        case .setup(.voicePreferences):
+            title = loc.s("voice.hud.voicePreferences")
         }
         recoverBtn.title = title
-        recoverBtn.toolTip = title
-        recoverBtn.setAccessibilityLabel(title)
+        recoverBtn.toolTip = accessibilityTitle ?? title
+        recoverBtn.setAccessibilityLabel(accessibilityTitle ?? title)
         recoverBtn.isHidden = false
     }
 

@@ -35,6 +35,35 @@ enum PermissionRecoveryGuidancePolicy {
         let relaunchEmphasis: RelaunchEmphasis
         let relaunchTitle: String
         let troubleshootingBlocks: [String]
+        /// Permissions the reset button clears. Empty hides the button.
+        let resetKinds: Set<PermissionKind>
+        /// The button waits inside the troubleshooting disclosure where a plain Request is still
+        /// the right first step, so a new user is not steered to a reset.
+        let resetRequiresDisclosure: Bool
+    }
+
+    /// Only denied permissions are reset, so working grants survive. The exception is a tap that
+    /// failed although both of its grants read as allowed: those two records are the suspects.
+    /// Microphone and Speech Recognition are never included, because macOS may terminate a running
+    /// app when it revokes them.
+    static func resetKinds(for state: State, snapshot: PermissionSnapshot) -> Set<PermissionKind> {
+        switch state {
+        case .fullyCapable, .degradedInject:
+            return []
+        case .tapCreateFailed:
+            return [.inputMonitoring, .accessibility]
+        case .skippedInputMonitoring, .missingCapabilities, .postRequestRelaunchRecommended,
+             .identityOrResetMismatch:
+            return deniedCoreKinds(in: snapshot)
+        }
+    }
+
+    static func deniedCoreKinds(in snapshot: PermissionSnapshot) -> Set<PermissionKind> {
+        var kinds: Set<PermissionKind> = []
+        if !snapshot.canUseAX { kinds.insert(.accessibility) }
+        if !snapshot.canListenTap { kinds.insert(.inputMonitoring) }
+        if !snapshot.canPostEvents { kinds.insert(.postEvent) }
+        return kinds
     }
 
     /// Resolves the mutually exclusive recovery state from capability, relaunch, and identity flags.
@@ -255,7 +284,9 @@ enum PermissionRecoveryGuidancePolicy {
             guidanceTone: guidanceTone,
             relaunchEmphasis: relaunchEmphasis,
             relaunchTitle: relaunchTitle,
-            troubleshootingBlocks: troubleshootingBlocks
+            troubleshootingBlocks: troubleshootingBlocks,
+            resetKinds: resetKinds(for: state, snapshot: snapshot),
+            resetRequiresDisclosure: state == .missingCapabilities || state == .skippedInputMonitoring
         )
     }
 

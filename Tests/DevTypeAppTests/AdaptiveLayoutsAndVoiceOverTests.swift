@@ -664,7 +664,9 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         AIPreferences.providerMode = .localLLM
         defer { AIPreferences.providerMode = previousProviderMode }
 
-        let tabs: [PreferencesTab] = [.general, .snippets, .advanced, .hotkeys, .ai, .voice]
+        let tabs: [PreferencesTab] = [
+            .general, .permissions, .snippets, .advanced, .hotkeys, .ai, .voice, .accessibility
+        ]
 
         for tab in tabs {
             controller.select(tab)

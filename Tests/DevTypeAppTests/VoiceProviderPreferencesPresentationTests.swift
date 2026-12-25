@@ -204,6 +204,44 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
         XCTAssertFalse(olderSystem.isEnabled)
     }
 
+    /// "Unavailable" used to stand for all of these, although only the last one is a dead end.
+    func testAppleSpeechNamesTheReasonItIsNotReady() {
+        let cases: [(readiness: ProviderReadiness, state: AppleSpeechReadinessDisplayState)] = [
+            (.requiresConfiguration(.missingModelDownload), .needsDownload),
+            (.downloading(progress: nil), .downloading),
+            (.temporarilyUnavailable(retryAfterSeconds: 2, reason: .endpointUnreachable), .temporarilyUnavailable),
+            (.unsupported(reason: .modelNotFound), .onDeviceUnavailable)
+        ]
+        for (readiness, state) in cases {
+            XCTAssertEqual(
+                AppleSpeechReadinessDisplayState.resolve(authorization: .authorized, providerReadiness: readiness),
+                state
+            )
+            let localAI = LocalAIReadinessDisplayState.resolve(
+                authorization: .authorized,
+                speechReadiness: readiness,
+                selectedCorrectionProviderID: nil
+            )
+            XCTAssertEqual(localAI.statusKey, state.statusKey, "Local AI hears through the same recognizer")
+            XCTAssertEqual(localAI.tintRole, state.tintRole)
+        }
+    }
+
+    func testAppleSpeechAssetControlExplainsPermissionAndRetries() {
+        func resolve(_ readiness: ProviderReadiness) -> AppleSpeechAssetControlsPresentation {
+            .resolve(platformSupportsAnalyzer: true, analyzerReadiness: readiness, isInstalling: false)
+        }
+        let permission = resolve(.requiresPermission(.speechRecognition))
+        XCTAssertEqual(permission.titleKey, "prefs.voice.appleAssets.needsPermission")
+        XCTAssertFalse(permission.isEnabled, "The permission row owns the request")
+
+        let temporary = resolve(.temporarilyUnavailable(retryAfterSeconds: nil, reason: .endpointUnreachable))
+        XCTAssertTrue(temporary.isEnabled)
+        XCTAssertEqual(temporary.action, .checkAgain, "Trying again must not start a download")
+        XCTAssertEqual(resolve(.requiresConfiguration(.missingModelDownload)).action, .install)
+        XCTAssertFalse(resolve(.incompatible(reason: .modelNotFound)).isEnabled)
+    }
+
     func testAppleSpeechResolutionNamesTheProviderThatCanActuallyRun() {
         let analyzerReady = ProviderReadiness.ready(ProviderEvidence(
             providerID: VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer,
@@ -341,6 +379,11 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             XCTAssertTrue(state.localizationKey.hasPrefix("prefs.voice.gemini.validation."))
             XCTAssertFalse(state.localizationKey.contains("private"))
         }
+        XCTAssertEqual(
+            GeminiValidationDisplayState.allCases.filter(\.allowsSavingUnverified),
+            [.rateLimited, .quotaExhausted, .networkError],
+            "Only an inconclusive check may be overridden"
+        )
     }
 
     func testVoiceProviderPreferenceKeysResolveInEveryLanguage() {
@@ -371,6 +414,8 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             "prefs.voice.localLLM.endpointInvalid.message",
             "prefs.voice.localLLM.endpointInvalid.pill",
             "prefs.voice.speechModels.status.onDeviceUnavailable",
+            "prefs.voice.speechModels.status.temporarilyUnavailable",
+            "prefs.voice.speechModels.status.needsModel",
             "prefs.voice.speechModels.status.basicCleanup",
             "prefs.voice.speechModels.status.readyAnalyzer",
             "prefs.voice.speechModels.status.readyLegacy",
@@ -379,12 +424,13 @@ final class VoiceProviderPreferencesPresentationTests: XCTestCase {
             "prefs.voice.appleAssets.installing",
             "prefs.voice.appleAssets.installed",
             "prefs.voice.appleAssets.unavailable",
+            "prefs.voice.appleAssets.needsPermission",
             "prefs.voice.appleAssets.failed.title",
             "prefs.voice.appleAssets.failed.message",
             "prefs.voice.engine.gemini",
             "prefs.voice.engine.localAI",
             "prefs.voice.engine.appleSpeech",
-            "prefs.voice.engine.whisper",
+            "prefs.voice.engine.whisper"
         ]
 
         for language in AppLanguage.concreteCases {

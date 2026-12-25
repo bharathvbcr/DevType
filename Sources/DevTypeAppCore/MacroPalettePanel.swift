@@ -183,16 +183,17 @@ private final class MacroPaletteCellView: NSView {
         addSubview(tokenLabel)
         addSubview(exampleLabel)
 
+        // Fixed-width right column keeps names aligned across every row, exactly like the
+        // trigger/group columns in InlineSearchPanel. It grows with text size, as the panel does.
+        tokenLabel.dtBindWidth(base: 210)
+        exampleLabel.dtBindWidth(base: 210)
+
         NSLayoutConstraint.activate([
-            // Fixed-width right column keeps names aligned across every row,
-            // exactly like the trigger/group columns in InlineSearchPanel.
             tokenLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             tokenLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            tokenLabel.widthAnchor.constraint(equalToConstant: 210),
 
             exampleLabel.trailingAnchor.constraint(equalTo: tokenLabel.trailingAnchor),
             exampleLabel.topAnchor.constraint(equalTo: tokenLabel.bottomAnchor, constant: 2),
-            exampleLabel.widthAnchor.constraint(equalToConstant: 210),
 
             nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),

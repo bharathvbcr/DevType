@@ -73,6 +73,7 @@ final class PermissionRecoveryController: NSViewController {
     private let siblingPathsProvider: () -> [String]
     private let requestHandler: ((PermissionKind) -> Void)?
     private let relaunchHandler: (() -> Bool)?
+    private let resetFlow: PermissionResetFlow
     private let requestSettleInterval: TimeInterval
     private let onStatusChanged: () -> Void
     private let refreshCoordinatorStatus: (_ presentTapFailureAlert: Bool) -> PermissionCoordinator.Status
@@ -88,6 +89,10 @@ final class PermissionRecoveryController: NSViewController {
     private var extendedGuidanceToggle: ThemedDisclosureButton?
     private var relaunchButton: CapsuleButton?
     private var actionBar: AdaptiveButtonBar?
+    private let resetButton = CapsuleButton(title: "", symbol: "arrow.counterclockwise", style: .secondary)
+    private var resetBar: AdaptiveButtonBar?
+    private var resetKinds: Set<PermissionKind> = []
+    private var resetRequiresDisclosure = false
 
     private let accessibilityStatusLabel = NSTextField(labelWithString: "")
     private let inputMonitoringStatusLabel = NSTextField(labelWithString: "")
@@ -135,6 +140,7 @@ final class PermissionRecoveryController: NSViewController {
     private var permissionCopy: PermissionCopy.Localized {
         PermissionCopy.localized(using: loc)
     }
+
     private let presentationCoordinator: PermissionRequestPresentationCoordinator
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     let focusManager = WindowFocusManager()
@@ -163,7 +169,9 @@ final class PermissionRecoveryController: NSViewController {
             EngineState.live()
         },
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
-        relaunchHandler: (() -> Bool)? = nil
+        relaunchHandler: (() -> Bool)? = nil,
+        resetHandler: PermissionResetFlow.Handler? = PermissionResetFlow.liveHandler(),
+        stopEventTap: @escaping () -> Void = { EventTapEngine.shared.stop() }
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.voiceStatusProvider = voiceStatusProvider
@@ -175,6 +183,11 @@ final class PermissionRecoveryController: NSViewController {
         self.siblingPathsProvider = siblingPathsProvider
         self.requestHandler = requestHandler
         self.relaunchHandler = relaunchHandler
+        self.resetFlow = PermissionResetFlow(
+            handler: resetHandler,
+            stopEventTap: stopEventTap,
+            relaunch: { relaunchHandler?() ?? AppRelauncher.relaunch() }
+        )
         // The default helper reads the same snapshot seam as this window, not live TCC.
         let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.presentationCoordinator = PermissionRequestPresentationCoordinator(
@@ -196,6 +209,8 @@ final class PermissionRecoveryController: NSViewController {
         presentationCoordinator.onPermissionGranted = { [weak self] _, _ in
             self?.handleDragCompanionPermissionGranted()
         }
+        resetFlow.onRunningChanged = { [weak self] in self?.updateResetButton() }
+        resetFlow.onFailure = { [weak self] message in self?.showResetFailure(message) }
         liveRefresh = PermissionLiveRefreshController(
             interval: Self.liveRefreshInterval,
             isVisible: { [weak self] in
@@ -339,6 +354,7 @@ final class PermissionRecoveryController: NSViewController {
         statusPane = pane
 
         // MARK: Status card
+
         livePreflightLabel.dtBindFont(style: .caption2, weight: .semibold, family: .monospaced)
         livePreflightLabel.textColor = DevTypeTheme.accentBright
         summaryLabel.dtBindFont(style: .footnote, weight: .bold)
@@ -374,6 +390,7 @@ final class PermissionRecoveryController: NSViewController {
         ])
 
         // MARK: Capability cards
+
         var accessRequest: CapsuleButton?
         let accessCard = createPermissionRow(
             symbol: "accessibility",
@@ -417,6 +434,7 @@ final class PermissionRecoveryController: NSViewController {
         postEventRequestButton = postRequest
 
         // MARK: Voice permissions
+
         voiceSection.onOpenSettings = { [weak self] kind in self?.openVoiceSettings(for: kind) }
         voiceSection.onRequestFinished = { [weak self] message in
             self?.announcementCoordinator.announceImmediate(message, priority: .high)
@@ -431,6 +449,7 @@ final class PermissionRecoveryController: NSViewController {
         ])
 
         // MARK: Action row
+
         let relaunchBtn = CapsuleButton(
             title: loc.s("recovery.relaunch"),
             symbol: "arrow.clockwise",
@@ -461,6 +480,7 @@ final class PermissionRecoveryController: NSViewController {
         actionBar = actionRow
 
         // MARK: Long-tail troubleshooting, collapsed by default
+
         let toggle = ThemedDisclosureButton(
             collapsedTitle: { [weak self] in
                 (self?.loc ?? LocalizationManager.shared).s("recovery.more")
@@ -480,6 +500,13 @@ final class PermissionRecoveryController: NSViewController {
         extendedGuidanceLabel.dtBindFont(style: .caption2)
         extendedGuidanceLabel.textColor = DevTypeTheme.textSecondary
         extendedGuidanceLabel.isHidden = true
+        toggle.onExpandedChanged = { [weak self] _ in self?.updateResetButton() }
+
+        resetButton.target = self
+        resetButton.action = #selector(resetPermissionsTapped)
+        let resetRow = AdaptiveButtonBar(buttons: [resetButton])
+        resetBar = resetRow
+        updateResetButton()
 
         pane.addArrangedSubview(statusCard)
         pane.addArrangedSubview(settingsFallbackLabel)
@@ -490,6 +517,7 @@ final class PermissionRecoveryController: NSViewController {
         pane.addArrangedSubview(actionRow)
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
+        pane.addArrangedSubview(resetRow)
 
         for card in [statusCard, accessCard, inputCard, postCard, voiceCard] {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
@@ -497,6 +525,7 @@ final class PermissionRecoveryController: NSViewController {
         settingsFallbackLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         extendedGuidanceLabel.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
+        resetRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
     }
 
     private func makeCard() -> GlassCardView { DevTypeTheme.makeGlassCard() }
@@ -838,6 +867,13 @@ final class PermissionRecoveryController: NSViewController {
             accessibilityReset: accessibilityReset,
             grantedHash: grantedHash
         )
+        // The policy calls any idle tap a failed one. A paused engine has no tap by design, and
+        // clearing two working grants would not help it.
+        resetKinds = guidancePresentation.state == .tapCreateFailed && display != .tapFailed
+            ? []
+            : guidancePresentation.resetKinds
+        resetRequiresDisclosure = guidancePresentation.resetRequiresDisclosure
+        updateResetButton()
 
         let evidence = PermissionDiagnosticsController.Evidence(
             bundleID: bundleID,
@@ -1317,6 +1353,32 @@ final class PermissionRecoveryController: NSViewController {
         }
     }
 
+    // MARK: - Reset permissions
+
+    private func updateResetButton() {
+        resetButton.title = loc.s("permission.reset.button")
+        resetButton.toolTip = loc.s("permission.reset.help")
+        resetButton.setAccessibilityHelp(loc.s("permission.reset.help"))
+        resetButton.isEnabled = !resetFlow.isRunning
+        let isBehindClosedDisclosure = resetRequiresDisclosure && extendedGuidanceToggle?.isExpanded != true
+        let isHidden = !resetFlow.isAvailable || resetKinds.isEmpty || isBehindClosedDisclosure
+        resetButton.isHidden = isHidden
+        resetBar?.isHidden = isHidden
+        resetBar?.invalidateLayout()
+    }
+
+    @objc private func resetPermissionsTapped() {
+        resetFlow.start(kinds: resetKinds, window: view.window)
+    }
+
+    private func showResetFailure(_ message: String) {
+        // Restarts the tap if its grants are still there, then leaves the reason on screen.
+        refreshPermissions(presentTapFailureAlert: false)
+        guidanceLabel.stringValue = message
+        guidanceLabel.textColor = DevTypeTheme.redBright
+        announcementCoordinator.announceImmediate(message, priority: .high)
+    }
+
     /// In-app Test Expansion — real inject into a controlled NSTextView lab (not Notes).
     @objc private func runTestExpansion() {
         TestExpansionLab.run(from: view.window)
@@ -1335,6 +1397,7 @@ final class PermissionRecoveryController: NSViewController {
     var postEventRequestButtonForTesting: CapsuleButton? { postEventRequestButton }
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
     var actionRowForTesting: AdaptiveButtonBar? { actionBar }
+    var resetButtonForTesting: CapsuleButton { resetButton }
     var voiceSectionForTesting: VoicePermissionsSectionView { voiceSection }
     var summaryLabelForTesting: AutoWrappingLabel { summaryLabel }
     var livePreflightLabelForTesting: AutoWrappingLabel { livePreflightLabel }
@@ -1355,6 +1418,7 @@ final class PermissionRecoveryController: NSViewController {
     var isObservingSystemSettingsActivationForTesting: Bool {
         presentationCoordinator.isObservingSystemSettingsActivation
     }
+
     var renderCountForTesting: Int { renderCount }
     var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
     var lastDiagnosticsEvidenceForTesting: PermissionDiagnosticsController.Evidence? { lastDiagnosticsEvidence }

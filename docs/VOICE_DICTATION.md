@@ -2,7 +2,7 @@
 
 [Documentation](README.md) · [Permissions](PERMISSIONS_GUIDE.md) · [Privacy](../SECURITY.md)
 
-Press `⌘⌥V` to use push-to-talk or toggle dictation. Configure the shortcut in **Preferences → Hotkeys** and choose the engine and delivery behavior in **Preferences → Voice**. Check readiness before starting: a selected engine is not necessarily ready to record or transcribe.
+Press `⌘⌥V` to use push-to-talk or toggle dictation. Choose the shortcut, the engine, and the delivery behavior in **Preferences → Voice**. The **Dictation Setup** card at the top says whether you can dictate now and, if not, lists each missing step with a button for it.
 
 ## Choose an engine
 
@@ -13,7 +13,7 @@ flowchart TD
     
     EngineRouter -- Apple Speech --> AppleASR["Apple SpeechAnalyzer / SFSpeechRecognizer<br/>(On-device)"]
     EngineRouter -- Local AI --> LocalAI["Apple Speech + Local Model Correction<br/>(Apple FM / Ollama)"]
-    EngineRouter -- Local Whisper --> Whisper["whisper.cpp Loopback Server<br/>http://127.0.0.1:8080"]
+    EngineRouter -- Local Whisper --> Whisper["whisper.cpp built into DevType<br/>(On-device)"]
     EngineRouter -- Gemini --> CloudGemini["Gemini Cloud Transcription<br/>(Opt-in API Key + Consent)"]
     
     AppleASR --> Correction["Correction Pipeline:<br/>Filler removal · Self-correction · Custom vocab · Styling"]
@@ -31,14 +31,16 @@ flowchart TD
 |---|---|---|
 | Apple Speech | On-device Apple recognition plus deterministic cleanup | Default. Needs microphone and Speech Recognition grants and a supported, ready locale |
 | Local AI | Apple recognition, then local model correction | Prefers available Apple Foundation Models on macOS 26+; can use a configured loopback correction server |
-| Local Whisper | A local `whisper.cpp` server plus deterministic cleanup | Needs an installed server and verified model; audio goes to the configured loopback endpoint |
+| Local Whisper | `whisper.cpp` running inside DevType, plus deterministic cleanup | Needs a downloaded, verified model that covers your language; audio stays inside DevType |
 | Gemini | Cloud transcription with built-in formatting, followed by local cleanup | Requires your API key and separate cloud-audio consent; audio and steering instructions go to Google |
 
 On macOS 26+, Apple recognition prefers **SpeechAnalyzer** when its locale assets and service are ready. On macOS 27, `installAudioTap` is utilized where available, and the audio buffer pool is sized directly from the hardware format (supporting 100 ms / 4,800-frame buffers at 48 kHz without dropping frames). Older systems use the legacy `SFSpeechRecognizer` path with on-device recognition required. The registry can fall back to the legacy provider only after that provider independently reports ready. An unavailable cloud provider is refused rather than silently changing the selected route.
 
-Speech assets may need installation. **Preferences → Voice** offers readiness and setup actions; checking readiness itself does not authorize a download, and DevType reserves the locale asset before reading its status so macOS does not prompt to download models that are already installed. Local Whisper setup can download the pinned `base.en` model from Hugging Face. Once assets are installed, local recognition does not require an internet connection. A local server remains a separate process responsible for the data it receives.
+Speech assets may need installation. **Preferences → Voice** offers readiness and setup actions; checking readiness itself does not authorize a download, and DevType reserves the locale asset before reading its status so macOS does not prompt to download models that are already installed. Once assets are installed, local recognition does not require an internet connection.
 
-The default Whisper endpoint is `http://127.0.0.1:8080/inference`. The default correction endpoint is `http://localhost:11434/v1/chat/completions`. DevType accepts loopback hosts only, rejects URL credentials and redirects, and bounds responses. Correction routing supports Ollama-native and OpenAI-compatible endpoints; a configured URL is not proof that a model is loaded.
+Local Whisper needs no separate program: DevType downloads a pinned model from Hugging Face and checks it before use. Models whose names end in **(English)** transcribe only English. The first time you choose Local Whisper, DevType picks an English model for English dictation and a multilingual model for everything else. If you later combine an English model with another language, Preferences says so and offers **Use Base (Multilingual)**.
+
+The default correction endpoint for Local AI is `http://localhost:11434/v1/chat/completions`. A local server is a separate process responsible for the data it receives. DevType accepts loopback hosts only, rejects URL credentials and redirects, and bounds responses. Correction routing supports Ollama-native and OpenAI-compatible endpoints; a configured URL is not proof that a model is loaded.
 
 ## Decide when words arrive
 
@@ -113,11 +115,14 @@ Detailed voice tracing is **off by default** and can include dictated text when 
 
 ## Troubleshooting
 
-- **Not ready:** read the selected engine's reason in Voice preferences. Resolve its permission, asset, model, or endpoint requirement before recording again.
+- **Not ready:** open **Preferences → Voice** and follow the steps in the **Dictation Setup** card. Each one has a button that fixes it or takes you to the setting.
 - **Specific capture failures:** DevType diagnoses capture issues distinctly: refused buffers, full rings, disconnected microphones, and audio device stalls each emit targeted diagnostics rather than a generic "No speech detected" message. "No audio was captured" is kept strictly for stops before the first buffer arrives.
-- **No microphone:** check the selected input device and Microphone grant; reconnecting headphones can change the active device.
-- **Local server unavailable:** start the configured server and confirm its model is loaded. Readiness of the server and installation of its model are separate checks.
+- **No microphone, or DevType hears nothing:** the Dictation Setup card names the microphone in use. **Test Microphone** shows its level for up to ten seconds; nothing is recorded or saved. DevType follows the input chosen in System Settings → Sound, which can change when you connect headphones.
+- **The shortcut does nothing:** the Dictation Setup card says whether no shortcut is set, DevType's keyboard shortcuts are turned off, or a single modifier key is waiting for the Input Monitoring and Accessibility permissions. You can still start dictation from the menu bar.
+- **Whisper returns nonsense for another language:** an English-only model is selected. Choose a multilingual model.
+- **Local correction server unavailable:** start the server configured for Local AI and confirm its model is loaded. Those are separate checks.
 - **Cloud refuses before capture:** both the API key and the explicit cloud-audio consent must be present. Choosing Gemini alone grants neither.
+- **The Gemini key could not be checked:** when Google is unreachable, rate-limited, or out of quota, the key is not saved automatically. Try again later, or choose **Save Anyway** to store it unverified. A key Google rejects cannot be saved.
 - **Words did not arrive:** inspect the target, delivery outcome, and saved session before retrying. Refocus the intended field; avoid replaying an ambiguous paste.
 
 See [Architecture](ARCHITECTURE.md) for lifecycle details and [Support](../SUPPORT.md) for reporting an issue. The workflow draws inspiration from [Google Gemini Jot](https://github.com/google-gemini/jot-gemini-transcribe-macOS).

@@ -23,6 +23,24 @@ struct VoicePermissionStatus: Equatable {
         )
     }
 
+    var microphoneStatus: DurableVoiceCapture.MicrophonePermissionStatus {
+        switch microphone {
+        case .authorized: return .authorized
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .restricted: return .restricted
+        }
+    }
+
+    var speechStatus: SpeechAuthorization.Status {
+        switch speechRecognition {
+        case .authorized: return .authorized
+        case .notDetermined: return .notDetermined
+        case .denied: return .denied
+        case .restricted: return .restricted
+        }
+    }
+
     /// Changes whenever either permission does, for live-refresh fingerprints.
     var signature: String { "\(microphone.rawValue)/\(speechRecognition.rawValue)" }
 }
@@ -47,12 +65,19 @@ extension VoicePermissionStatus.Access {
     }
 }
 
-/// Microphone and Speech Recognition, shown in Setup and in Permission Recovery.
+/// Microphone and Speech Recognition, shown in Setup, Permission Recovery and Voice preferences.
 ///
 /// Both are optional: nothing here gates Finish or the engine status. Each row offers the one
 /// action that can work in its state, because asking again after a denial shows no prompt.
 final class VoicePermissionsSectionView: NSView {
     typealias RequestHandler = (PermissionKind) async -> Void
+
+    /// The engine in use, for a surface where it is known. Whether Speech Recognition is needed
+    /// at all depends on it.
+    struct EngineContext: Equatable {
+        var engine: TranscriptionEngine
+        var liveRecognitionRequested: Bool
+    }
 
     static let liveRequest: RequestHandler = { kind in
         _ = await PermissionRequester.shared.request(kind: kind)
@@ -78,6 +103,7 @@ final class VoicePermissionsSectionView: NSView {
 
     private let statusProvider: () -> VoicePermissionStatus
     private let requestHandler: RequestHandler
+    private let context: (() -> EngineContext)?
     private let loc = LocalizationManager.shared
     private let titleLabel = AutoWrappingLabel()
     private let hintLabel = AutoWrappingLabel()
@@ -87,10 +113,13 @@ final class VoicePermissionsSectionView: NSView {
 
     init(
         statusProvider: @escaping () -> VoicePermissionStatus,
-        requestHandler: @escaping RequestHandler
+        requestHandler: @escaping RequestHandler,
+        showsHeader: Bool = true,
+        context: (() -> EngineContext)? = nil
     ) {
         self.statusProvider = statusProvider
         self.requestHandler = requestHandler
+        self.context = context
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -108,9 +137,8 @@ final class VoicePermissionsSectionView: NSView {
         speech.settings.target = self
         speech.settings.action = #selector(openSpeechSettings)
 
-        let gaps: [(view: NSView, spacing: CGFloat)] = [
-            (titleLabel, 0), (hintLabel, 2), (microphone.view, 12), (speech.view, 14)
-        ]
+        let header: [(view: NSView, spacing: CGFloat)] = showsHeader ? [(titleLabel, 0), (hintLabel, 2)] : []
+        let gaps = header + [(microphone.view, showsHeader ? 12 : 0), (speech.view, 14)]
         var previousBottom = topAnchor
         for (view, spacing) in gaps {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -140,17 +168,32 @@ final class VoicePermissionsSectionView: NSView {
 
     private func render(_ row: Row, access: VoicePermissionStatus.Access) {
         let copy = PermissionCopy.localized(using: loc)
-        row.view.setCopy(
-            title: copy.settingsToggleDisplayName(for: row.kind),
-            description: copy.unlockDescription(for: row.kind)
-        )
+        let use = use(of: row.kind)
+        var description = use.description ?? copy.unlockDescription(for: row.kind)
+        if access == .restricted {
+            description += " " + loc.s("permission.voice.restricted")
+        }
+        row.view.setCopy(title: copy.settingsToggleDisplayName(for: row.kind), description: description)
         row.request.title = loc.s("recovery.request")
         row.settings.title = copy.openSettingsButtonTitle(for: row.kind)
-        row.request.isHidden = access != .notDetermined
+        row.request.isHidden = access != .notDetermined || !use.isUsed
         row.request.isEnabled = pendingRequest == nil
-        row.settings.isHidden = access != .denied
+        row.settings.isHidden = access != .denied || !use.isUsed
         row.view.setStatus(statusText(for: access), color: Self.color(for: access))
         row.view.buttonsDidChange()
+    }
+
+    /// What the current engine does with a permission. Asking for one it never uses would only
+    /// add a prompt, so such a row keeps its status and loses its buttons.
+    private func use(of kind: PermissionKind) -> (description: String?, isUsed: Bool) {
+        guard kind == .speechRecognition, let context = context?() else { return (nil, true) }
+        let engine = loc.s(context.engine.localizationKey)
+        if context.engine.usesAppleSpeechForFinalTranscript {
+            return (loc.s("permission.voice.speech.required", engine), true)
+        }
+        return context.liveRecognitionRequested
+            ? (loc.s("permission.voice.speech.previewOnly", engine), true)
+            : (loc.s("permission.voice.speech.unused", engine), false)
     }
 
     private func statusText(for access: VoicePermissionStatus.Access) -> String {

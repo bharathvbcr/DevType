@@ -3,9 +3,11 @@ import CoreAudio
 import Foundation
 
 /// Audible feedback cues owned by voice dictation.
-public enum VoiceSoundCue: String, Sendable, Equatable {
+public enum VoiceSoundCue: String, Sendable, Equatable, CaseIterable {
     case start
     case finish
+    /// Capture or recognition failed. Never played when the user cancelled.
+    case failure
 }
 
 /// Narrow seam for playing in-app sound cues so unit tests verify ordering and suppression
@@ -14,15 +16,74 @@ public protocol VoiceSoundCuePlaying: Sendable {
     func play(_ cue: VoiceSoundCue) async
 }
 
-/// Default production cue player using AppKit's public `NSSound.beep()` on `@MainActor`.
-public struct SystemSoundCuePlayer: VoiceSoundCuePlaying {
-    public init() {}
+/// How dictation cues sound. Whether they play at all stays with
+/// `VoicePreferences.isSoundFeedbackEnabled`, whose type is fixed because it is synced.
+public enum VoiceSoundCuePreferences {
+    public static let usesSystemAlertSoundKey = "devtype.voice.useSystemAlertSound"
 
-    public func play(_ cue: VoiceSoundCue) async {
-        _ = cue
-        await MainActor.run {
-            NSSound.beep()
+    /// Replaceable so tests never write the real preferences domain.
+    public nonisolated(unsafe) static var defaults: UserDefaults = .standard
+
+    /// Play the macOS alert sound instead of the distinct cues. Off by default. Only the alert
+    /// sound triggers the "flash the screen when an alert sound occurs" accessibility option.
+    public static var usesSystemAlertSound: Bool {
+        get { defaults.bool(forKey: usesSystemAlertSoundKey) }
+        set { defaults.set(newValue, forKey: usesSystemAlertSoundKey) }
+    }
+}
+
+/// Default production cue player. Each cue has its own built-in macOS sound so starting,
+/// finishing and failing can be told apart by ear.
+public struct SystemSoundCuePlayer: VoiceSoundCuePlaying {
+    private let usesSystemAlertSound: @Sendable () -> Bool
+    private let playNamedSound: @MainActor @Sendable (String) -> Bool
+    private let playAlertSound: @MainActor @Sendable () -> Void
+
+    public init() {
+        self.init(
+            usesSystemAlertSound: { VoiceSoundCuePreferences.usesSystemAlertSound },
+            playNamedSound: { NamedSystemSound.play($0) },
+            playAlertSound: { NSSound.beep() }
+        )
+    }
+
+    init(
+        usesSystemAlertSound: @escaping @Sendable () -> Bool,
+        playNamedSound: @escaping @MainActor @Sendable (String) -> Bool,
+        playAlertSound: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.usesSystemAlertSound = usesSystemAlertSound
+        self.playNamedSound = playNamedSound
+        self.playAlertSound = playAlertSound
+    }
+
+    static func soundName(for cue: VoiceSoundCue) -> String {
+        switch cue {
+        case .start: return "Tink"
+        case .finish: return "Pop"
+        case .failure: return "Basso"
         }
+    }
+
+    /// Returns as soon as the sound has started: the start cue is awaited inside a 250 ms budget.
+    public func play(_ cue: VoiceSoundCue) async {
+        await MainActor.run {
+            if !usesSystemAlertSound(), playNamedSound(Self.soundName(for: cue)) { return }
+            playAlertSound()
+        }
+    }
+}
+
+@MainActor
+private enum NamedSystemSound {
+    /// `NSSound` falls silent as soon as it is released.
+    private static var playing: NSSound?
+
+    static func play(_ name: String) -> Bool {
+        guard let sound = NSSound(named: NSSound.Name(name)) else { return false }
+        playing?.stop()
+        playing = sound
+        return sound.play()
     }
 }
 

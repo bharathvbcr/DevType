@@ -119,6 +119,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let refreshCoordinator: (_ presentTapFailureAlert: Bool) -> Void
     private let accessibilityAnnouncementPoster: (NSWindow, String) -> Void
     private let isTerminatingProvider: () -> Bool
+    private let isVoiceOverEnabledProvider: () -> Bool
+    private let voiceShortcutProvider: () -> DevTypeShortcut?
+    private let openPreferencesHandler: ((PreferencesTab) -> Void)?
+    private let resetFlow: PermissionResetFlow
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let defaults: UserDefaults
     private var allowProgrammaticWindowClose = false
@@ -197,6 +201,28 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let voiceSection: VoicePermissionsSectionView
+    private let voiceShortcutLabel = AutoWrappingLabel()
+    private let setUpVoiceButton = CapsuleButton(title: "", style: .secondary)
+    private let loginItemContainer = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.accent.withAlphaComponent(0.32) },
+        borderWidth: 1,
+        cornerRadius: 10,
+        observesDisplayOptions: true
+    )
+    private let loginItemRow: SetupLoginItemRowView
+    private let textSizeRow = SetupTextSizeRowView()
+    /// Welcome is skipped on a clean install, so the Done step offers the same options as a link.
+    private let accessibilityOptionsButton = DevTypeTheme.makeButton(
+        title: LocalizationManager.shared.s("onboarding.accessibility.options"),
+        target: nil,
+        action: nil
+    )
+    private var preferencesCloseObserver: NSObjectProtocol?
+    private let resetButton = CapsuleButton(title: "", symbol: "arrow.counterclockwise", style: .secondary)
+    /// Permissions that were still denied after macOS answered a request. Only then can an old
+    /// saved entry be the cause, so only then does Setup offer a reset.
+    private var stillDeniedAfterRequest: Set<PermissionKind> = []
     private let sandboxTitleLabel = NSTextField(labelWithString: "")
     private let sandboxHintLabel = AutoWrappingLabel()
     private let sandboxChipsStack = NSStackView()
@@ -270,6 +296,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
+    private var didAnnounceAccessibilityOptions = false
     private let presentationCoordinator: PermissionRequestPresentationCoordinator
     let focusManager = WindowFocusManager()
 
@@ -319,6 +346,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         },
         isTerminatingProvider: @escaping () -> Bool = { (NSApp.delegate as? AppDelegate)?.isTerminating ?? false },
         closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
+        isVoiceOverEnabledProvider: @escaping () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled },
+        voiceShortcutProvider: @escaping () -> DevTypeShortcut? = { HotkeyPreferences.voiceShortcut },
+        loginItem: LoginItemControlling = LoginItemController.shared,
+        openPreferencesHandler: ((PreferencesTab) -> Void)? = nil,
+        resetHandler: PermissionResetFlow.Handler? = PermissionResetFlow.liveHandler(),
+        stopEventTap: @escaping () -> Void = { EventTapEngine.shared.stop() },
         onDeferred: (() -> Void)? = nil,
         onFinished: @escaping (Bool) -> Void
     ) {
@@ -353,6 +386,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.accessibilityAnnouncementPoster = accessibilityAnnouncementPoster
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
+        self.isVoiceOverEnabledProvider = isVoiceOverEnabledProvider
+        self.voiceShortcutProvider = voiceShortcutProvider
+        self.loginItemRow = SetupLoginItemRowView(controller: loginItem)
+        self.openPreferencesHandler = openPreferencesHandler
+        self.resetFlow = PermissionResetFlow(
+            handler: resetHandler,
+            stopEventTap: stopEventTap,
+            relaunch: { relaunchHandler?() ?? AppRelauncher.relaunch() }
+        )
         // The default helper reads the same snapshot seam as the wizard, not live TCC.
         let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(
             probe: permissionSnapshotProvider,
@@ -393,6 +435,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         presentationCoordinator.onPermissionGranted = { [weak self] kind, snapshot in
             self?.handleDragCompanionPermissionGranted(kind: kind, snapshot: snapshot)
         }
+        resetFlow.onRunningChanged = { [weak self] in self?.render() }
+        resetFlow.onFailure = { [weak self] message in
+            guard let self else { return }
+            self.refreshCoordinator(false)
+            self.setTransientHint(message, color: DevTypeTheme.redBright)
+        }
         liveRefresh = PermissionLiveRefreshController(
             interval: Self.liveRefreshInterval,
             isVisible: { [weak self] in
@@ -415,6 +463,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
         }
+        if let preferencesCloseObserver {
+            NotificationCenter.default.removeObserver(preferencesCloseObserver)
+        }
     }
 
     @available(*, unavailable)
@@ -426,6 +477,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         let mainView = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
 
         // MARK: Header + step indicator
+
         let header = DevTypeTheme.makeBrandHeader(
             title: loc.s("onboarding.title"),
             subtitle: loc.s("onboarding.subtitle"),
@@ -445,6 +497,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         mainView.addSubview(progressBar)
 
         // MARK: Content card (scrollable — step text varies in length)
+
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -600,6 +653,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         // Compact inline live expansion sandbox shown on the Done step.
         setupSandboxContainer()
         setupVoiceContainer()
+        setupLoginItemContainer()
+        setupAccessibilityOptions()
+        resetButton.target = self
+        resetButton.action = #selector(resetPermissionsAction)
+        resetButton.controlSize = .small
+        resetButton.isHidden = true
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -610,8 +669,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             bodyLabel,
             sandboxContainer,
             statusLabel,
+            resetButton,
             limitedModeBanner,
+            textSizeRow,
             voiceContainer,
+            loginItemContainer,
+            accessibilityOptionsButton,
             troubleshootingSeparator,
             troubleshootingDisclosureButton,
             identityBlock
@@ -620,7 +683,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         contentStack.spacing = 12
         contentStack.detachesHiddenViews = true
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.fillWidth(except: [troubleshootingDisclosureButton])
+        contentStack.fillWidth(
+            except: [troubleshootingDisclosureButton, resetButton, accessibilityOptionsButton]
+        )
         content.addSubview(contentStack)
 
         updateTroubleshootingDisclosure()
@@ -639,6 +704,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         ])
 
         // MARK: Buttons
+
         let primary = CapsuleButton(
             title: loc.s("onboarding.continue"),
             style: .primary,
@@ -766,6 +832,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         transientHint = nil
         didAttemptInputMonitoringRequest = false
         didAttemptAccessibilityRequest = false
+        didAnnounceAccessibilityOptions = false
+        stillDeniedAfterRequest = []
+        loginItemRow.invalidate()
         showRevealInFinderOnWelcome = false
         let snapshot = permissionSnapshotProvider()
         let includeWelcome = Self.shouldIncludeWelcomeStep(
@@ -908,6 +977,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(didAttemptInputMonitoringRequest),
             String(didAttemptAccessibilityRequest),
             String(isRelocatingBundle),
+            String(resetFlow.isRunning),
             String(showRevealInFinderOnWelcome)
         ].joined(separator: "|")
     }
@@ -915,6 +985,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Called from AppDelegate when returning from System Settings.
     func refreshFromAppActivation() {
         DevTypeLog.permission.info("[Permission] onboarding refresh from app activation")
+        // The user may be back from approving the login item in System Settings.
+        loginItemRow.invalidate()
         let snapshot = permissionSnapshotProvider()
         if presentationCoordinator.handleApplicationDidBecomeActive(snapshot: snapshot) {
             return
@@ -1085,9 +1157,21 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         let isDone = (step == .done)
         sandboxContainer.isHidden = !isDone
         voiceContainer.isHidden = !isDone
+        loginItemContainer.isHidden = !isDone
+        textSizeRow.isHidden = step != .welcome
+        accessibilityOptionsButton.isHidden = !isDone
+        accessibilityOptionsButton.title = loc.s("onboarding.accessibility.options")
         if isDone {
             voiceSection.refresh()
+            renderVoiceSetup()
+            loginItemRow.refresh(isInstalled: bundleInstallState == .installedAtPreferredPath)
+        } else {
+            loginItemRow.invalidate()
         }
+        if step == .welcome {
+            textSizeRow.refresh()
+        }
+        renderResetButton(snapshot: snapshot)
         if !isDone {
             hasPreparedDoneSandbox = false
             lastSandboxLiveListeningActive = nil
@@ -1343,7 +1427,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         // and `refreshFromAppActivation` render again; retaining the pending value lets VoiceOver
         // hear the updated state once DevType is active again.
         lastAnnouncedStatus = announcement
-        accessibilityAnnouncementPoster(window, announcement)
+        let offersAccessibilityOptions = step == .welcome || step == .done
+        if offersAccessibilityOptions, !didAnnounceAccessibilityOptions, isVoiceOverEnabledProvider() {
+            didAnnounceAccessibilityOptions = true
+            accessibilityAnnouncementPoster(
+                window,
+                announcement + " " + loc.s("onboarding.accessibility.voiceOverHint")
+            )
+        } else {
+            accessibilityAnnouncementPoster(window, announcement)
+        }
     }
 
     /// Shows advice that survives the next `render()`.
@@ -1413,7 +1506,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         stillMissingHint: () -> String
     ) {
         switch outcome {
-        case .stillMissing:
+        case .stillMissing(let kind, _):
+            stillDeniedAfterRequest.insert(kind)
             DevTypeLog.permission.notice(
                 "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
             )
@@ -1522,42 +1616,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             step = Self.nextActionableStep(after: .accessibilityAndPost, snapshot: snapshot)
             lastObservedSnapshot = snapshot
         case .done:
-            PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
-            let tap = isTapRunningProvider()
-            let latest = permissionSnapshotProvider()
-            let hash = cdHash ?? ProcessIdentity.shared.cachedCodeDirectoryHash
-            guard ProcessIdentity.canFinishOnboarding(
-                canListenTap: latest.canListenTap,
-                tapRunning: tap,
-                canUseAX: latest.canUseAX,
-                cdHash: hash,
-                cdHashLoadFinished: cdHashLoadFinished
-            ) else {
-                DevTypeLog.permission.notice(
-                    "[Permission] onboarding Finish blocked — Accessibility missing"
-                )
-                let reason = !latest.canUseAX
-                    ? loc.s("onboarding.done.finishBlockedAX")
-                    : loc.s("onboarding.done.finishBlockedGeneric")
-                setTransientHint(reason, color: DevTypeTheme.redBright)
-                return
-            }
-            if hash == nil {
-                DevTypeLog.identity.notice(
-                    "[Identity] finishing onboarding without CDHash (background backfill will populate it)"
-                )
-            }
-            DevTypeLog.permission.info(
-                "[Permission] onboarding completed — persisting onboardingCompleted + CDHash/path"
-            )
-            ProcessIdentity.markOnboardingCompleted(
-                cdHash: hash,
-                path: ProcessIdentity.shared.bundlePath,
-                posture: latest.canListenTap ? .completedFull : .completedAccessibilityOnly,
-                defaults: defaults
-            )
-            onFinished(true)
-            closeWindowProgrammatically()
+            finishSetup()
             return
         }
         // Only reached on a successful step transition — the previous step's advice no longer
@@ -1566,6 +1625,48 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         transientHint = nil
         render()
         PermissionCoordinator.shared.refresh()
+    }
+
+    /// Records Setup as complete and closes the window, or explains on screen why it cannot yet.
+    @discardableResult
+    private func finishSetup() -> Bool {
+        PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
+        let tap = isTapRunningProvider()
+        let latest = permissionSnapshotProvider()
+        let hash = cdHash ?? ProcessIdentity.shared.cachedCodeDirectoryHash
+        guard ProcessIdentity.canFinishOnboarding(
+            canListenTap: latest.canListenTap,
+            tapRunning: tap,
+            canUseAX: latest.canUseAX,
+            cdHash: hash,
+            cdHashLoadFinished: cdHashLoadFinished
+        ) else {
+            DevTypeLog.permission.notice(
+                "[Permission] onboarding Finish blocked — Accessibility missing"
+            )
+            let reason = !latest.canUseAX
+                ? loc.s("onboarding.done.finishBlockedAX")
+                : loc.s("onboarding.done.finishBlockedGeneric")
+            setTransientHint(reason, color: DevTypeTheme.redBright)
+            return false
+        }
+        if hash == nil {
+            DevTypeLog.identity.notice(
+                "[Identity] finishing onboarding without CDHash (background backfill will populate it)"
+            )
+        }
+        DevTypeLog.permission.info(
+            "[Permission] onboarding completed — persisting onboardingCompleted + CDHash/path"
+        )
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: hash,
+            path: ProcessIdentity.shared.bundlePath,
+            posture: latest.canListenTap ? .completedFull : .completedAccessibilityOnly,
+            defaults: defaults
+        )
+        onFinished(true)
+        closeWindowProgrammatically()
+        return true
     }
 
     @objc private func secondaryAction() {
@@ -1801,13 +1902,153 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             guard let self, let window = self.view.window else { return }
             self.accessibilityAnnouncementPoster(window, message)
         }
+        voiceShortcutLabel.dtBindFont(style: .caption2)
+        voiceShortcutLabel.textColor = DevTypeTheme.textSecondary
+        voiceShortcutLabel.translatesAutoresizingMaskIntoConstraints = false
+        setUpVoiceButton.target = self
+        setUpVoiceButton.action = #selector(setUpVoiceAction)
+        setUpVoiceButton.controlSize = .small
         voiceContainer.addSubview(voiceSection)
+        voiceContainer.addSubview(voiceShortcutLabel)
+        voiceContainer.addSubview(setUpVoiceButton)
         NSLayoutConstraint.activate([
             voiceSection.topAnchor.constraint(equalTo: voiceContainer.topAnchor, constant: 10),
             voiceSection.leadingAnchor.constraint(equalTo: voiceContainer.leadingAnchor, constant: 12),
             voiceSection.trailingAnchor.constraint(equalTo: voiceContainer.trailingAnchor, constant: -12),
-            voiceSection.bottomAnchor.constraint(equalTo: voiceContainer.bottomAnchor, constant: -12)
+
+            voiceShortcutLabel.topAnchor.constraint(equalTo: voiceSection.bottomAnchor, constant: 14),
+            voiceShortcutLabel.leadingAnchor.constraint(equalTo: voiceSection.leadingAnchor),
+            voiceShortcutLabel.trailingAnchor.constraint(equalTo: voiceSection.trailingAnchor),
+
+            setUpVoiceButton.topAnchor.constraint(equalTo: voiceShortcutLabel.bottomAnchor, constant: 8),
+            setUpVoiceButton.leadingAnchor.constraint(equalTo: voiceSection.leadingAnchor),
+            setUpVoiceButton.trailingAnchor.constraint(lessThanOrEqualTo: voiceSection.trailingAnchor),
+            setUpVoiceButton.bottomAnchor.constraint(equalTo: voiceContainer.bottomAnchor, constant: -12)
         ])
+    }
+
+    private func renderVoiceSetup() {
+        voiceShortcutLabel.stringValue = voiceShortcutProvider()
+            .map { loc.s("onboarding.voice.shortcut", $0.displayString) }
+            ?? loc.s("onboarding.voice.noShortcut")
+        setUpVoiceButton.title = loc.s("onboarding.voice.setUp")
+        setUpVoiceButton.isEnabled = !isRelocatingBundle
+    }
+
+    /// Voice has more to choose than fits in Setup, so this ends Setup and continues in
+    /// Preferences. Without Accessibility there is nothing to finish, and Setup is put off as
+    /// Skip would.
+    @objc private func setUpVoiceAction() {
+        guard !isRelocatingBundle else { return }
+        if permissionSnapshotProvider().canUseAX {
+            guard finishSetup() else { return }
+        } else {
+            deferOnboardingToHome(source: "setUpVoice")
+        }
+        // Closing Setup queues opening Home, possibly one main-queue turn later. Two turns put
+        // Voice after it.
+        DispatchQueue.main.async { [openPreferencesHandler] in
+            DispatchQueue.main.async {
+                if let openPreferencesHandler {
+                    openPreferencesHandler(.voice)
+                } else {
+                    (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .voice)
+                }
+            }
+        }
+    }
+
+    private func setupLoginItemContainer() {
+        loginItemContainer.translatesAutoresizingMaskIntoConstraints = false
+        loginItemContainer.isHidden = true
+        loginItemRow.onAnnounce = { [weak self] message in
+            guard let self, let window = self.view.window else { return }
+            self.accessibilityAnnouncementPoster(window, message)
+        }
+        loginItemContainer.addSubview(loginItemRow)
+        NSLayoutConstraint.activate([
+            loginItemRow.topAnchor.constraint(equalTo: loginItemContainer.topAnchor, constant: 10),
+            loginItemRow.leadingAnchor.constraint(equalTo: loginItemContainer.leadingAnchor, constant: 12),
+            loginItemRow.trailingAnchor.constraint(equalTo: loginItemContainer.trailingAnchor, constant: -12),
+            loginItemRow.bottomAnchor.constraint(equalTo: loginItemContainer.bottomAnchor, constant: -12)
+        ])
+    }
+
+    // MARK: - Accessibility options
+
+    private func setupAccessibilityOptions() {
+        textSizeRow.isHidden = true
+        textSizeRow.onOpenOptions = { [weak self] in self?.openAccessibilityOptions() }
+        accessibilityOptionsButton.target = self
+        accessibilityOptionsButton.action = #selector(openAccessibilityOptions)
+        accessibilityOptionsButton.isBordered = false
+        accessibilityOptionsButton.dtBindFont(style: .caption)
+        accessibilityOptionsButton.contentTintColor = DevTypeTheme.accentBright
+        accessibilityOptionsButton.translatesAutoresizingMaskIntoConstraints = false
+        accessibilityOptionsButton.isHidden = true
+    }
+
+    /// Opens Preferences beside Setup, which stays where it is and comes back to the front when
+    /// Preferences closes.
+    @objc private func openAccessibilityOptions() {
+        if let openPreferencesHandler {
+            openPreferencesHandler(.accessibility)
+            return
+        }
+        (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .accessibility)
+        guard preferencesCloseObserver == nil,
+              let preferencesWindow = PreferencesWindowController.shared.visibleWindow else { return }
+        preferencesCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: preferencesWindow,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.returnToFrontAfterPreferences()
+            }
+        }
+    }
+
+    private func returnToFrontAfterPreferences() {
+        if let preferencesCloseObserver {
+            NotificationCenter.default.removeObserver(preferencesCloseObserver)
+            self.preferencesCloseObserver = nil
+        }
+        guard let window = view.window, window.isVisible else { return }
+        textSizeRow.refresh()
+        WindowOrdering.makeKeyAndOrderFront(window, context: "Onboarding")
+    }
+
+    // MARK: - Reset permissions
+
+    /// What a reset would clear on this step: only permissions that stayed denied after a request.
+    private func resettableKinds(snapshot: PermissionSnapshot) -> Set<PermissionKind> {
+        let denied = PermissionRecoveryGuidancePolicy.deniedCoreKinds(in: snapshot)
+            .intersection(stillDeniedAfterRequest)
+        switch step {
+        case .welcome: return []
+        case .inputMonitoring: return denied.intersection([.inputMonitoring])
+        case .accessibilityAndPost: return denied.intersection([.accessibility, .postEvent])
+        case .done: return denied
+        }
+    }
+
+    private func renderResetButton(snapshot: PermissionSnapshot) {
+        resetButton.title = loc.s("permission.reset.button")
+        resetButton.toolTip = loc.s("permission.reset.help")
+        resetButton.setAccessibilityHelp(loc.s("permission.reset.help"))
+        resetButton.isEnabled = !resetFlow.isRunning && !isRelocatingBundle
+        resetButton.isHidden = !resetFlow.isAvailable
+            || requestInFlight
+            || resettableKinds(snapshot: snapshot).isEmpty
+    }
+
+    @objc private func resetPermissionsAction() {
+        guard !requestInFlight, !isRelocatingBundle else { return }
+        resetFlow.start(
+            kinds: resettableKinds(snapshot: permissionSnapshotProvider()),
+            window: view.window
+        )
     }
 
     private func openVoiceSettings(for kind: PermissionKind) {
@@ -2406,13 +2647,21 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var stepIndicatorTextForTesting: String {
         stepPill?.subviews.compactMap { $0 as? NSTextField }.first?.stringValue ?? ""
     }
+
     var visibleProgressSegmentCountForTesting: Int {
         stepProgressBar?.visibleSegmentCount ?? 0
     }
+
     var stepProgressBarForTesting: AccessibleStepProgressBar? { stepProgressBar }
     var limitedModeIconForTesting: NSImageView { limitedModeIcon }
     var voiceSectionForTesting: VoicePermissionsSectionView { voiceSection }
     var isVoiceSectionHiddenForTesting: Bool { voiceContainer.isHidden }
+    var voiceShortcutTextForTesting: String { voiceShortcutLabel.stringValue }
+    var setUpVoiceButtonForTesting: NSButton { setUpVoiceButton }
+    var loginItemRowForTesting: SetupLoginItemRowView { loginItemRow }
+    var textSizeRowForTesting: SetupTextSizeRowView { textSizeRow }
+    var accessibilityOptionsButtonForTesting: NSButton { accessibilityOptionsButton }
+    var resetButtonForTesting: NSButton { resetButton }
     var sandboxCheckIconForTesting: NSImageView? { sandboxCheckIcon }
     var bodyLabelForTesting: AutoWrappingLabel { bodyLabel }
     var statusLabelForTesting: AutoWrappingLabel { statusLabel }
@@ -2440,6 +2689,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var sandboxChipsForTesting: [StarterTriggerChipButton] {
         sandboxChipsStack.arrangedSubviews.compactMap { $0 as? StarterTriggerChipButton }
     }
+
     var sandboxTestExpansionButtonForTesting: NSButton { sandboxTestExpansionButton }
     var sandboxOpenSettingsButtonForTesting: NSButton { permissionActionBar.openSettingsButton }
     var sandboxRequestPermissionButtonForTesting: NSButton { permissionActionBar.requestButton }
@@ -2473,6 +2723,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     ) -> String {
         openSettingsHint(for: kind, didOpen: didOpen, snapshot: snapshot, step: step)
     }
+
     var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
 
     func setStepForTesting(_ newStep: Step) {

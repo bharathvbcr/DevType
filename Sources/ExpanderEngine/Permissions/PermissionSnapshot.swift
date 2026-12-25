@@ -71,7 +71,7 @@ public struct PermissionSnapshot: Codable, Equatable, Sendable {
 }
 
 /// TCC permission kinds DevType requests via CG / AX / AVFoundation / Speech APIs.
-public enum PermissionKind: Equatable, CaseIterable {
+public enum PermissionKind: Equatable, CaseIterable, Sendable {
     case accessibility
     case inputMonitoring
     case postEvent

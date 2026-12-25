@@ -12,32 +12,37 @@ This guide explains why each permission is needed, how to grant and maintain the
 
 ```mermaid
 flowchart TD
-    Launch([App Launch]) --> PreflightInput["Preflight Input Monitoring:<br/>CGPreflightListenEventAccess()"]
-    PreflightInput --> InputGranted{"Input Monitoring Granted?"}
-    
-    InputGranted -- No --> WizardInput["Show Permission Wizard:<br/>Privacy & Security -> Input Monitoring"]
-    WizardInput --> RestartNotice["Prompt 'Quit & Reopen' to activate Event Tap"]
-    
-    InputGranted -- Yes --> PreflightAX["Preflight Accessibility:<br/>AXIsProcessTrustedWithOptions()"]
-    PreflightAX --> AXGranted{"Accessibility Granted?"}
-    
-    AXGranted -- No --> WizardAX["Show Permission Wizard:<br/>Privacy & Security -> Accessibility"]
-    WizardAX --> PollAX["Wait for System Settings Toggle"]
-    PollAX --> AXGranted
-    
-    AXGranted -- Yes --> CoreReady([Core Text Expansion Ready])
-    
-    CoreReady -. "User Triggers Voice (⌘⌥V)" .-> PreflightMic["Check Microphone Grant:<br/>AVCaptureDevice.authorizationStatus(for: .audio)"]
-    PreflightMic --> MicGranted{"Microphone Granted?"}
-    MicGranted -- No --> PromptMic["macOS System Modal:<br/>'DevType would like to access the microphone'"]
-    PromptMic --> MicGranted
-    MicGranted -- Yes --> EngineCheck{"Selected Engine"}
-    
-    EngineCheck -- Apple Speech / Local AI --> PreflightSpeech["Check Speech Recognition:<br/>SFSpeechRecognizer.authorizationStatus()"]
-    PreflightSpeech --> SpeechGranted{"Speech Granted?"}
-    SpeechGranted -- No --> PromptSpeech["macOS Modal: Request Speech Grant"]
-    SpeechGranted -- Yes --> VoiceReady([Voice Dictation Active])
-    
+    Launch([App Launch]) --> InputGranted{"Input Monitoring granted?<br/>CGPreflightListenEventAccess()"}
+
+    InputGranted -- No --> WizardInput["Setup: Request, or<br/>Privacy & Security -> Input Monitoring"]
+    WizardInput --> RestartNotice["Relaunch DevType if macOS<br/>offers 'Quit & Reopen'"]
+    RestartNotice --> InputGranted
+
+    InputGranted -- Yes --> AXGranted{"Accessibility granted?<br/>AXIsProcessTrustedWithOptions()"}
+    AXGranted -- No --> WizardAX["Setup: Request, or<br/>Privacy & Security -> Accessibility"]
+    WizardAX --> AXGranted
+
+    AXGranted -- Yes --> CoreReady([Text Expansion Ready])
+    CoreReady -. "Recommended" .-> PostEvents["Setup: Request Post Events<br/>(no System Settings list)"]
+
+    CoreReady -. "You start dictation (⌘⌥V)" .-> MicStatus{"Microphone status?"}
+    MicStatus -- Not asked yet --> PromptMic["macOS asks once:<br/>microphone access"]
+    PromptMic -- Allow --> EngineCheck{"Selected engine"}
+    PromptMic -- "Don't Allow" --> MicSettings["macOS does not ask again.<br/>Turn DevType on in<br/>Privacy & Security -> Microphone"]
+    MicStatus -- Denied --> MicSettings
+    MicSettings -. "Turned on" .-> EngineCheck
+    MicStatus -- Restricted --> Managed["Set by an administrator or<br/>Screen Time; DevType cannot change it"]
+    MicStatus -- Granted --> EngineCheck
+
+    EngineCheck -- Apple Speech / Local AI --> SpeechStatus{"Speech Recognition status?"}
+    SpeechStatus -- Not asked yet --> PromptSpeech["macOS asks once:<br/>speech recognition"]
+    PromptSpeech -- Allow --> VoiceReady([Voice Dictation Ready])
+    PromptSpeech -- "Don't Allow" --> SpeechSettings["macOS does not ask again.<br/>Turn DevType on in<br/>Privacy & Security -> Speech Recognition"]
+    SpeechStatus -- Denied --> SpeechSettings
+    SpeechSettings -. "Turned on" .-> VoiceReady
+    SpeechStatus -- Restricted --> Managed
+    SpeechStatus -- Granted --> VoiceReady
+
     EngineCheck -- Local Whisper / Gemini --> VoiceReady
 ```
 
@@ -45,43 +50,57 @@ flowchart TD
 |---|---|---|---|
 | **Input Monitoring** | `kTCCServiceListenEvent` | `CGPreflightListenEventAccess()` | **Required** to intercept typed keystrokes and swallow trigger abbreviations before they render on screen. |
 | **Accessibility** | `kTCCServiceAccessibility` | `AXIsProcessTrustedWithOptions()` | **Required** to perform atomic text range replacement directly inside focused text fields via macOS Accessibility APIs (`AXUIElement`). |
-| **Post Events** | `kTCCServicePostEvent` | `CGPreflightPostEventAccess()` | *Optional / Fallback* to synthesize backspaces (`kVK_Delete`), `⌘V` paste events, and arrow navigation when Accessibility APIs are blocked. |
+| **Post Events** | `kTCCServicePostEvent` | `CGPreflightPostEventAccess()` | **Recommended** to synthesize backspaces (`kVK_Delete`), `⌘V` paste events, and arrow navigation. Without it, terminal paste and cursor placement inside a snippet stay off; everything else works. System Settings has no list for it. |
 | **Microphone** | `kTCCServiceMicrophone` | `AVCaptureDevice.authorizationStatus(for: .audio)` | **Required for Voice Dictation** to capture audio via 16kHz PCM streaming. With Apple Speech, Local AI, or Local Whisper selected, no audio leaves your Mac; the opt-in Gemini cloud engine uploads audio only after you supply your own API key and separately grant cloud-audio consent. |
 | **Speech Recognition** | `kTCCServiceSpeechRecognition` | `SFSpeechRecognizer.authorizationStatus()` | **Required** when Apple Speech supplies the final transcript. For Gemini or Local Whisper it is optional and used only for the live preview, which both "While you speak" modes other than *Show nothing, insert at the end* rely on. |
 
 The capabilities are deliberately partitioned:
 - Core text expansion requires **Input Monitoring + Accessibility** together.
-- Post Events powers the synthetic-injection fallback without tearing down the tap.
+- Post Events powers terminal paste and cursor placement. Setup can be finished without it.
 - Voice Dictation requires **Microphone** permission on-demand when push-to-talk (`⌘⌥V`) is activated, with prompt dialogs governed by `NSMicrophoneUsageDescription` in `Info.plist`.
 - Apple Speech and Local AI request **Speech Recognition** before recording because they use Apple Speech for the final transcript. Gemini and Local Whisper continue without that grant unless a "While you speak" mode that shows a live preview is selected.
 - Selecting Gemini is not permission to upload audio: DevType also requires a separate, explicit cloud-audio consent in Preferences before capture can start.
+- DevType does not need Automation, Full Disk Access, Screen Recording, or Notifications.
 
 ---
 
 ## 🛠️ Step-by-Step Setup in macOS
 
-When you first launch DevType, the **Permission Onboarding Wizard** will open automatically (Welcome → Input Monitoring → Accessibility + Post Events → Done). You can also manually configure permissions at any time:
+When you first launch DevType, **Setup** opens automatically (Welcome → Input Monitoring → Accessibility + Post Events → Done). Welcome appears only when there is something to fix first, such as a copy running outside the Applications folder.
 
-### 1. Enable Accessibility
-1. Open **System Settings** (`` → **System Settings…**).
-2. Navigate to **Privacy & Security** → **Accessibility**.
-3. Locate **DevType** in the list and toggle the switch to **ON** (Enter your macOS administrator password or Touch ID when prompted).
-4. If DevType is not listed, click the **`+`** button and select `/Applications/DevType.app`.
+Afterwards, everything on this page is in **Preferences** (`⌘,`) → **Permissions**. It lists each permission with its current state and the one action that can change it, plus **Open at Login**. The status pill in Preferences opens the same place. To see Setup again, choose **Setup Wizard…** there.
 
-### 2. Enable Input Monitoring
-1. In **System Settings**, navigate to **Privacy & Security** → **Input Monitoring**.
-2. Locate **DevType** and toggle the switch to **ON**.
-3. If prompted to "Quit & Reopen", allow macOS to restart DevType so the event tap activates immediately.
+### 1. Enable Input Monitoring
+1. In Setup or **Preferences** → **Permissions**, click **Request**, then allow the macOS prompt.
+2. If no prompt appears, open **System Settings** → **Privacy & Security** → **Input Monitoring** and turn **DevType** on.
+3. If macOS offers "Quit & Reopen", accept it so DevType can start listening for triggers.
+
+### 2. Enable Accessibility and Post Events
+1. Click **Request** next to **Accessibility**, then turn **DevType** on in **System Settings** → **Privacy & Security** → **Accessibility**. macOS may ask for your password or Touch ID.
+2. If DevType is not listed, click the **`+`** button and select `/Applications/DevType.app`.
+3. Click **Request** next to **Post Events** (Setup calls it *Terminal & Cursor Support*). It has no list of its own in System Settings, so the request inside DevType is the only way to grant it. It is recommended, not required.
 
 ### 3. Enable Microphone (for Smart Dictation)
-1. Click **Request** next to **Microphone** on the last step of Setup or in **Permission Recovery** (`⌘⇧P`). You can also trigger Smart Dictation with `⌘⌥V`, or open **Preferences** (`⌘,`) → **Voice** → **Request Access**.
+1. Click **Request** next to **Microphone** in **Preferences** (`⌘,`) → **Permissions**, in **Preferences** → **Voice**, or on the last step of Setup. Starting Smart Dictation with `⌘⌥V` also asks.
 2. When the macOS system modal appears (*"DevType would like to access the microphone"*), click **Allow**.
-3. You can also view or change this in **System Settings** → **Privacy & Security** → **Microphone**.
+3. macOS asks only once. If you clicked **Don't Allow**, turn DevType on in **System Settings** → **Privacy & Security** → **Microphone**. DevType then shows **Open Settings** instead of **Request**.
 
 ### 4. Enable Speech Recognition (for Apple Speech or Local AI)
-1. Click **Request** next to **Speech Recognition** on the last step of Setup or in **Permission Recovery**, or select **Apple Speech** or **Local AI** in **Preferences** → **Voice** and start Smart Dictation.
+1. Click **Request** next to **Speech Recognition** in the same places, or select **Apple Speech** or **Local AI** in **Preferences** → **Voice** and start Smart Dictation.
 2. When macOS asks whether DevType may use Speech Recognition, click **Allow**.
-3. You can review the grant in **System Settings** → **Privacy & Security** → **Speech Recognition**. Gemini and Local Whisper need this grant only when a "While you speak" mode that shows a live preview is selected.
+3. As with the microphone, macOS asks only once. After that, change it in **System Settings** → **Privacy & Security** → **Speech Recognition**.
+4. Gemini and Local Whisper need this grant only when a "While you speak" mode that shows a live preview is selected.
+
+If a voice permission is shown as restricted, an administrator or Screen Time decides, and neither DevType nor you can change it here.
+
+### 5. Open DevType at Login (optional)
+1. Turn on **Open DevType at login** on the last step of Setup, or use **Open at Login** in **Preferences** → **Permissions**.
+2. If DevType says it is waiting for approval, click **Open Login Items** and turn DevType on in **System Settings** → **General** → **Login Items**.
+
+DevType never turns this on by itself. It is available only when DevType runs from the Applications folder.
+
+### 6. Text size and spoken feedback (optional)
+Setup's Welcome step lets you change DevType's text size, and its last step links to **Accessibility options…**. Both lead to **Preferences** → **Accessibility**.
 
 ---
 
@@ -130,11 +149,36 @@ If you do not have Xcode or an Apple ID configured, create a stable local self-s
 
 ## 🔍 Diagnostics & Permission Recovery
 
-If text expansion or microphone capture stops responding:
-1. Open **Preferences** (`⌘,`) → Check the status pill.
-2. Click **Status Menu** → **Troubleshooting** → **Diagnostics…** (`⇧⌘D`) for detailed CDHash, designated requirement, and TCC service states, or **Status Menu** → **Troubleshooting** → **Permission Recovery…** (`⇧⌘P`) for guided recovery.
-3. Reset permissions for a clean slate if needed:
-   ```bash
-   ./Scripts/reset-tcc.sh
-   ```
-   The script resets Input Monitoring, Accessibility, Post Events, Microphone, and Speech Recognition, and exits non-zero if any reset fails.
+If text expansion or dictation stops working:
+
+1. Open **Preferences** (`⌘,`) → **Permissions**, or click the status pill in Preferences. Anything missing is shown there with the action that fixes it.
+2. For guided help, choose **Status Menu** → **Troubleshooting** → **Permission Recovery…** (`⇧⌘P`).
+3. For detailed code identity and permission states, choose **Status Menu** → **Troubleshooting** → **Diagnostics…** (`⇧⌘D`).
+
+### A switch is on in System Settings, but DevType says the permission is missing
+
+macOS saved the permission for an older copy of DevType. **Request** shows no prompt in this case, because macOS already has an answer. Clear the old entry:
+
+1. Open **Permission Recovery…** (`⇧⌘P`) and click **Reset Permissions…**. If you do not see the button, click **More troubleshooting** first. Setup shows the same button after a request that stayed denied.
+2. Confirm. DevType clears only its own entries, and only for the permissions that are missing. If both core permissions look allowed but DevType cannot listen, it clears Input Monitoring and Accessibility. It never resets Microphone or Speech Recognition.
+3. DevType relaunches. Click **Request** for each permission again.
+
+If the reset fails, DevType names the permission. Open its list in **System Settings** → **Privacy & Security**, select DevType, remove it with the minus button, and click **Request** again.
+
+You can also do it in Terminal. Quit DevType, then run the lines you need. Always include `com.devtype.app`: without it, the command resets that permission for every app on your Mac.
+
+```bash
+tccutil reset ListenEvent com.devtype.app        # Input Monitoring
+tccutil reset Accessibility com.devtype.app
+tccutil reset PostEvent com.devtype.app          # Post Events
+tccutil reset Microphone com.devtype.app
+tccutil reset SpeechRecognition com.devtype.app
+```
+
+### From a source checkout
+
+Developers can reset all five at once. The script quits DevType first and exits non-zero if any reset fails:
+
+```bash
+./Scripts/reset-tcc.sh
+```

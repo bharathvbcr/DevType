@@ -131,45 +131,240 @@ enum SecretSyncVaultFlow {
         }
     }
 
+    /// What turning sync off could destroy. `secrets.syncvault` is shared by every Mac on the
+    /// library, so deleting it while it may hold the only copy of a value loses that value.
+    enum DisableRisk: Equatable {
+        /// Unlocked here, and every listed secret has a readable value on this Mac.
+        case none
+        /// The vault is locked, so nothing can say whether it holds more than this Mac has.
+        case lockedVault
+        /// This many listed secrets have no value on this Mac.
+        case missingValues(count: Int)
+        /// This Mac's own vault cannot be read, so the sync vault may be the only usable copy.
+        case unreadableLocalVault
+
+        static func evaluate(isUnlocked: Bool, missingValueCount: Int, localVaultNeedsRecovery: Bool) -> DisableRisk {
+            if missingValueCount > 0 { return .missingValues(count: missingValueCount) }
+            if localVaultNeedsRecovery { return .unreadableLocalVault }
+            return isUnlocked ? .none : .lockedVault
+        }
+
+        func message(loc: LocalizationManager) -> String {
+            switch self {
+            case .none: return loc.s("secrets.syncVault.disable.message")
+            case .lockedVault: return loc.s("secrets.syncVault.disable.message.locked")
+            case .missingValues(let count): return loc.s("secrets.syncVault.disable.message.missing", "\(count)")
+            case .unreadableLocalVault: return loc.s("secrets.syncVault.disable.message.unreadable")
+            }
+        }
+    }
+
+    /// Reads key names and vault health only, never a value. Run it off the main thread: it can
+    /// wait on the Keychain.
+    static func disableRisk(
+        in packageURL: URL,
+        secretIDs: [UUID],
+        secretStore: SecretStore
+    ) -> DisableRisk {
+        let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
+        guard !secretIDs.isEmpty else {
+            return .evaluate(isUnlocked: isUnlocked, missingValueCount: 0, localVaultNeedsRecovery: false)
+        }
+        return .evaluate(
+            isUnlocked: isUnlocked,
+            missingValueCount: secretIDs.filter { !secretStore.hasSecret(for: $0) }.count,
+            localVaultNeedsRecovery: secretStore.isKeychainLocked() || secretStore.vaultHealth().needsRecovery
+        )
+    }
+
     /// Disables encrypted secret sync by removing `secrets.syncvault` from `packageURL` after
     /// user confirmation. Local secrets remain untouched.
+    ///
+    /// When that file may hold values this Mac does not have, the confirmation says so and
+    /// `onSyncFirst` (unlock and sync) is the default button instead.
     static func beginDisable(
         in packageURL: URL,
         from window: NSWindow?,
+        store: SnippetStore = .shared,
         secretStore: SecretStore,
         coordinator: SecretSyncCoordinator = .shared,
         loc: LocalizationManager = .shared,
+        onSyncFirst: (() -> Void)? = nil,
         onCompleted: @escaping () -> Void
     ) {
-        DevTypeAlert.confirm(
-            title: loc.s("secrets.syncVault.disable.title"),
-            message: loc.s("secrets.syncVault.disable.message"),
-            confirmTitle: loc.s("secrets.syncVault.disable.confirm"),
-            destructive: true,
-            style: .warning,
-            window: window,
-            onCancel: {
+        let performDisable = {
+            coordinator.disableSync(in: packageURL, secretStore: secretStore) { outcome in
+                switch outcome {
+                case .success:
+                    ToastPanel.show(
+                        loc.s("secrets.syncVault.disable.success"),
+                        symbol: "lock.slash"
+                    )
+                case .failure(let error):
+                    DevTypeAlert.warn(
+                        title: loc.s("secrets.syncVault.title"),
+                        message: errorMessage(for: error, loc: loc),
+                        window: window
+                    )
+                }
                 onCompleted()
-            },
-            onConfirm: {
-                coordinator.disableSync(in: packageURL, secretStore: secretStore) { outcome in
-                    switch outcome {
-                    case .success:
-                        ToastPanel.show(
-                            loc.s("secrets.syncVault.disable.success"),
-                            symbol: "lock.slash"
-                        )
-                    case .failure(let error):
-                        DevTypeAlert.warn(
-                            title: loc.s("secrets.syncVault.title"),
-                            message: errorMessage(for: error, loc: loc),
-                            window: window
-                        )
-                    }
+            }
+        }
+        let present: (DisableRisk) -> Void = { risk in
+            guard risk != .none else {
+                DevTypeAlert.confirm(
+                    title: loc.s("secrets.syncVault.disable.title"),
+                    message: risk.message(loc: loc),
+                    confirmTitle: loc.s("secrets.syncVault.disable.confirm"),
+                    destructive: true,
+                    style: .warning,
+                    window: window,
+                    onCancel: onCompleted,
+                    onConfirm: performDisable
+                )
+                return
+            }
+            var choices: [(title: String, action: () -> Void)] = []
+            if let onSyncFirst {
+                let title = SecretSyncVault.isUnlocked(for: packageURL)
+                    ? "secrets.syncVault.syncNowButton"
+                    : "secrets.syncVault.unlockButton"
+                choices.append((loc.s(title), onSyncFirst))
+            }
+            choices.append((loc.s("common.cancel"), onCompleted))
+            choices.append((loc.s("secrets.syncVault.disable.anyway"), performDisable))
+            DevTypeAlert.present(
+                title: loc.s("secrets.syncVault.disable.title"),
+                message: risk.message(loc: loc),
+                style: .critical,
+                buttons: choices.map(\.title),
+                window: window
+            ) { index in
+                guard choices.indices.contains(index) else {
                     onCompleted()
+                    return
+                }
+                choices[index].action()
+            }
+        }
+
+        let secretIDs = store.loadSecrets().map(\.id)
+        guard !secretIDs.isEmpty else {
+            present(disableRisk(in: packageURL, secretIDs: [], secretStore: secretStore))
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let risk = disableRisk(in: packageURL, secretIDs: secretIDs, secretStore: secretStore)
+            DispatchQueue.main.async { present(risk) }
+        }
+    }
+
+    /// Re-encrypts the unlocked sync vault under a new passphrase, after a fresh Touch ID or
+    /// login password check. Any failure leaves the vault as it was, under the old passphrase.
+    static func beginChangePassphrase(
+        in packageURL: URL,
+        from window: NSWindow?,
+        store: SnippetStore = .shared,
+        secretStore: SecretStore? = nil,
+        coordinator: SecretSyncCoordinator? = nil,
+        gate: BiometricGate = .shared,
+        iterations: Int = SecretSyncVault.defaultIterations,
+        loc: LocalizationManager = .shared,
+        onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
+        onCompleted: @escaping () -> Void
+    ) {
+        let resolvedSecretStore = secretStore ?? store.secretStore
+        let coordinator = coordinator
+            ?? (store === SnippetStore.shared
+                ? .shared
+                : SecretSyncCoordinator(store: store, iterations: iterations))
+        let completion = SheetOperationCompletion(onCompleted)
+
+        let submit: (String, VaultPassphraseSheetController) -> Void = { passphrase, sheet in
+            completion.workerStarted()
+            onStateChange?(.running(.changeSyncPassphrase))
+            sheet.setBusy(true, statusMessage: loc.s("secrets.vault.busy.changingSyncPassphrase"))
+            coordinator.changePassphrase(
+                in: packageURL,
+                newPassphrase: passphrase,
+                secretStore: resolvedSecretStore,
+                iterations: iterations
+            ) { outcome in
+                withExtendedLifetime(coordinator) {
+                    completion.workerFinished()
+                    let sheetIsOpen = VaultPassphraseSheet.isPresenting(sheet)
+                    let report = {
+                        completion.complete()
+                        switch outcome {
+                        case .success:
+                            ToastPanel.show(
+                                loc.s("secrets.syncVault.changePassphrase.success"),
+                                symbol: "lock.shield.fill"
+                            )
+                        case .failure(let error):
+                            DevTypeAlert.warn(
+                                title: loc.s("secrets.syncVault.changePassphrase.title"),
+                                message: changePassphraseErrorMessage(for: error, loc: loc),
+                                window: window
+                            )
+                        }
+                    }
+                    // Reported even after the user closed the sheet: which passphrase now opens
+                    // the vault is something they have to know.
+                    guard sheetIsOpen else {
+                        report()
+                        return
+                    }
+                    sheet.setBusy(false)
+                    VaultPassphraseSheet.dismiss(afterDismiss: report)
                 }
             }
-        )
+        }
+
+        authorize(gate: gate, loc: loc) { authResult in
+            switch authResult {
+            case .cancelled:
+                onCompleted()
+            case .failed(let reason):
+                onCompleted()
+                DevTypeAlert.warn(
+                    title: loc.s("secrets.syncVault.changePassphrase.title"),
+                    message: reason,
+                    window: window
+                )
+            case .authorized:
+                let controller = VaultPassphraseSheet.present(
+                    from: window,
+                    mode: .createNew(minimumLength: minimumPassphraseLength),
+                    copy: .changeSyncPassphrase,
+                    loc: loc,
+                    onSubmit: submit,
+                    onCancel: { completion.sheetClosed() }
+                )
+                if controller == nil {
+                    completion.complete()
+                }
+            }
+        }
+    }
+
+    /// `.authenticationFailed` here is about the current passphrase, not the one just typed.
+    static func changePassphraseErrorMessage(for error: Error, loc: LocalizationManager) -> String {
+        switch error as? SecretSyncVault.SyncError {
+        case .authenticationFailed:
+            return loc.s("secrets.syncVault.changePassphrase.locked")
+        case .vaultRecoveryRequired:
+            return loc.s("secrets.vault.restore.needsReset")
+        default:
+            return loc.s("secrets.syncVault.changePassphrase.failed")
+        }
+    }
+
+    /// Shown in the unlock sheet after a wrong passphrase. Nobody can recover a forgotten one, so
+    /// it names the way out.
+    static func unlockFailureMessage(loc: LocalizationManager) -> String {
+        errorMessage(for: SecretSyncVault.SyncError.authenticationFailed, loc: loc)
+            + " " + loc.s("secrets.syncVault.forgotPassphrase")
     }
 
     // MARK: - Private Helpers
@@ -289,9 +484,7 @@ enum SecretSyncVaultFlow {
             guard VaultPassphraseSheet.isPresenting(sheet) else { return }
             switch outcome {
             case .failure(SecretSyncVault.SyncError.authenticationFailed):
-                sheet.showInlineError(
-                    errorMessage(for: SecretSyncVault.SyncError.authenticationFailed, loc: loc)
-                )
+                sheet.showInlineError(unlockFailureMessage(loc: loc))
             case .failure(let error):
                 sheet.setBusy(false)
                 VaultPassphraseSheet.dismiss {
@@ -377,4 +570,15 @@ enum SecretSyncVaultFlow {
             return loc.s("secrets.vault.error.generic")
         }
     }
+}
+
+extension VaultPassphraseSheetController.Copy {
+    static let changeSyncPassphrase = VaultPassphraseSheetController.Copy(
+        createTitleKey: "secrets.syncVault.changePassphrase.title",
+        createMessageKey: "secrets.syncVault.changePassphrase.message",
+        createSubmitKey: "secrets.syncVault.changePassphrase.confirm",
+        unlockTitleKey: "secrets.syncVault.passphrase.unlock.title",
+        unlockMessageKey: "secrets.syncVault.passphrase.unlock.message",
+        unlockSubmitKey: "secrets.vault.passphrase.unlock"
+    )
 }

@@ -554,7 +554,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private func revealFailureMessage(_ failure: SecretMenuFlow.ResolveFailure) -> String {
         switch failure {
         case .secretUnavailable:
-            return loc.s("secret.missing.message", draft.displayTitle)
+            return MissingSecretPrompt.message(title: draft.displayTitle, libraryURL: store.activePackageURL, loc: loc)
         case .keychainLocked:
             return loc.s("secret.keychainLocked.message")
         case .migrationRequired(let pendingCount):

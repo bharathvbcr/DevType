@@ -104,6 +104,10 @@ public actor VoiceSessionCoordinator {
     /// Recent Activity can surface a recoverable dictation without waiting for relaunch.
     public var onRecoverableSessionSaved: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
 
+    /// Emitted when an unready selected engine is replaced by a different engine family, so the
+    /// HUD can name what actually transcribed the recording.
+    public var onSpeechEngineFallback: (@Sendable (SpeechProviderDescriptor, SessionGeneration) -> Void)?
+
     /// Emitted when stop-to-insert finishes with a content-free stage latency summary.
     public var onFinishLatencyTrace: (@Sendable (VoiceFinishLatencyTrace) -> Void)?
 
@@ -249,6 +253,24 @@ public actor VoiceSessionCoordinator {
         _ handler: (@Sendable (VoiceSessionID, Int, Date) -> Void)?
     ) {
         onRecoverableSessionSaved = handler
+    }
+
+    public func setOnSpeechEngineFallback(
+        _ handler: (@Sendable (SpeechProviderDescriptor, SessionGeneration) -> Void)?
+    ) {
+        onSpeechEngineFallback = handler
+    }
+
+    /// Reports only a change the user would recognise as a different engine: Apple's analyzer
+    /// falling back to legacy Apple Speech is not one.
+    private func reportSpeechEngineFallback(
+        from requestedID: String,
+        to resolved: SpeechProviderDescriptor,
+        generation: SessionGeneration
+    ) {
+        guard VoiceTerminalDiagnostic.speechProviderFamily(id: requestedID)
+            != VoiceTerminalDiagnostic.speechProviderFamily(id: resolved.id) else { return }
+        onSpeechEngineFallback?(resolved, generation)
     }
 
     public func setOnFinishLatencyTrace(
@@ -887,6 +909,11 @@ public actor VoiceSessionCoordinator {
                 generation: generation,
                 enableLiveRecognition: enableLiveRecognition
             )
+            // The reducer can also fail a session itself, for example on an empty recording, so
+            // the resulting phase decides rather than the event. Cancelling ends in `.cancelled`.
+            if case .failed(let failure) = state.phase {
+                playFailureCueIfNeeded(for: failure, generation: generation)
+            }
             return true
         case .failure(let error):
             _ = error
@@ -909,6 +936,33 @@ public actor VoiceSessionCoordinator {
                 for: state.snapshot,
                 generation: generation
             )
+            playFailureCueIfNeeded(for: fail, generation: generation)
+            return false
+        }
+    }
+
+    /// Plays the failure cue once this session's microphone lease is gone.
+    ///
+    /// Unstructured on purpose: cleanup has just cancelled the session's own tasks, and the
+    /// arbitrator refuses a cancelled request. A dictation started meanwhile owns the channel, and
+    /// a late failure sound would read as that dictation failing, so it is dropped instead.
+    private func playFailureCueIfNeeded(for failure: VoiceFailure, generation: SessionGeneration) {
+        guard VoicePreferences.isSoundFeedbackEnabled,
+              Self.playsFailureCue(for: failure.stage) else { return }
+        Task { [audioArbitrator] in
+            let holder = await audioArbitrator.currentCaptureGeneration
+            guard holder == nil || holder == generation else { return }
+            await audioArbitrator.playCue(.failure)
+        }
+    }
+
+    /// Only failures that lost the dictation itself. Later stages keep the transcript and report
+    /// through the HUD.
+    static func playsFailureCue(for stage: FailureStage) -> Bool {
+        switch stage {
+        case .audioCapture, .audioFinalization, .recognition, .rawValidation, .protocolViolation:
+            return true
+        case .correction, .correctionValidation, .persistence, .delivery, .synthesis:
             return false
         }
     }
@@ -1449,6 +1503,11 @@ public actor VoiceSessionCoordinator {
                         current: { $0.resolvedSpeechProvider },
                         resolving: { $0.resolvingSpeechProvider(recognizer.descriptor) }
                     ) else { return }
+                    await self.reportSpeechEngineFallback(
+                        from: snapshot.speechProvider.id,
+                        to: recognizer.descriptor,
+                        generation: generation
+                    )
 
                     let speechRequest = SpeechRequest(
                         sessionID: snapshot.sessionID,

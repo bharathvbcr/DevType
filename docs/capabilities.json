@@ -2,16 +2,18 @@
   "publishedVersion": "1.2.0",
   "nextVersion": "1.5.0",
   "preferencesTabs": {
-    "count": 8,
+    "count": 10,
     "cases": [
       { "id": "home", "title": "Home" },
       { "id": "general", "title": "General" },
+      { "id": "permissions", "title": "Permissions" },
       { "id": "snippets", "title": "Snippets" },
       { "id": "stats", "title": "Stats" },
       { "id": "hotkeys", "title": "Hotkeys" },
       { "id": "voice", "title": "Voice" },
       { "id": "ai", "title": "AI" },
-      { "id": "advanced", "title": "Advanced" }
+      { "id": "advanced", "title": "Advanced" },
+      { "id": "accessibility", "title": "Accessibility" }
     ]
   },
   "globalHotkeys": {

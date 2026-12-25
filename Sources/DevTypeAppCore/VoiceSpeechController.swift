@@ -1309,11 +1309,12 @@ public final class VoiceSpeechController: @unchecked Sendable {
         failedHandle.transition(to: .failed(failure))
         notifyStateObservers(.idle)
         let message = localization.s(failure.localizationKey)
+        let action = VoiceDictationController.setupAction(for: failure.failureCode)
         Task { @MainActor [weak self] in
             guard let self, !self.isSpeaking else { return }
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             if shouldShowHUD {
-                self.hudProvider()?.updateState(.error(message: message))
+                self.hudProvider()?.updateState(.error(message: message, action: action))
             }
         }
     }
@@ -1366,12 +1367,13 @@ public final class VoiceSpeechController: @unchecked Sendable {
             notifyStateObservers(.idle)
         }
         let message = localization.s(failure.localizationKey)
+        let action = VoiceDictationController.setupAction(for: failure.failureCode)
         await MainActor.run {
             if wasActiveOwner && !self.isSpeaking {
                 DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             }
             if shouldShowHUD && !self.isSpeaking && !self.shouldSuppressHUD(for: handle) {
-                hudProvider()?.updateState(.error(message: message))
+                hudProvider()?.updateState(.error(message: message, action: action))
             }
         }
     }

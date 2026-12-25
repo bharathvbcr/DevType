@@ -6,6 +6,7 @@ import Foundation
 
 /// Prefix-debounce held expansions and buffer reset.
 extension EventTapEngine {
+
     // MARK: - Prefix debounce (ambiguous triggers)
 
     /// How long a match is held when a longer trigger could still win.
@@ -23,16 +24,61 @@ extension EventTapEngine {
     /// long before expanding. That is the whole trade — every millisecond that makes
     /// `` `slmabout `` easier to reach makes `` `slm `` slower to fire, and no value avoids it.
     ///
-    /// Default 500 ms; overridable in milliseconds via
-    /// `defaults write com.devtype.app DevTypePrefixDebounceMs -int 650` (read once at first
-    /// use, clamped to 100–2000 ms so a typo cannot make triggers feel dead or fire mid-word).
+    /// Default 500 ms; set in Preferences ▸ Accessibility, or in milliseconds via
+    /// `defaults write com.devtype.app DevTypePrefixDebounceMs -int 650` (read at first use).
+    /// Clamped to 100–2000 ms so a typo cannot make triggers feel dead or fire mid-word.
     public static let prefixDebounceMsDefaultsKey = "DevTypePrefixDebounceMs"
 
-    public static var prefixDebounceInterval: TimeInterval = {
-        let stored = UserDefaults.standard.integer(forKey: prefixDebounceMsDefaultsKey)
-        guard stored > 0 else { return 0.5 }
-        return min(max(TimeInterval(stored) / 1000.0, 0.1), 2.0)
-    }()
+    public static let defaultPrefixDebounceInterval: TimeInterval = 0.5
+    public static let prefixDebounceFloor: TimeInterval = 0.1
+    /// Well under a quarter of `heldExpansionStaleTimeout`; raising it would let expiry race the
+    /// debounce window.
+    public static let prefixDebounceCeiling: TimeInterval = 2.0
+
+    private static let prefixDebounceLock = NSLock()
+    /// Guarded by `prefixDebounceLock`: Preferences writes it while the event tap reads it.
+    private nonisolated(unsafe) static var cachedPrefixDebounceInterval = storedPrefixDebounceInterval(
+        defaults: .standard
+    )
+
+    /// Read when a hold is armed, so a change applies from the next hold.
+    public static var prefixDebounceInterval: TimeInterval {
+        prefixDebounceLock.lock()
+        defer { prefixDebounceLock.unlock() }
+        return cachedPrefixDebounceInterval
+    }
+
+    public static func storedPrefixDebounceInterval(defaults: UserDefaults) -> TimeInterval {
+        clampedPrefixDebounceInterval(milliseconds: defaults.integer(forKey: prefixDebounceMsDefaultsKey))
+    }
+
+    /// Pure clamp. A missing or non-positive value is the shipped default.
+    public static func clampedPrefixDebounceInterval(milliseconds: Int) -> TimeInterval {
+        guard milliseconds > 0 else { return defaultPrefixDebounceInterval }
+        return min(max(TimeInterval(milliseconds) / 1_000.0, prefixDebounceFloor), prefixDebounceCeiling)
+    }
+
+    /// Re-reads the stored value into the cache the event tap uses.
+    public static func reloadPrefixDebounceInterval(defaults: UserDefaults = .standard) {
+        let next = storedPrefixDebounceInterval(defaults: defaults)
+        prefixDebounceLock.lock()
+        cachedPrefixDebounceInterval = next
+        prefixDebounceLock.unlock()
+    }
+
+    /// Stores the wait before a shorter trigger expands; `nil` returns to the shipped default.
+    public static func setPrefixDebounceInterval(
+        _ seconds: TimeInterval?,
+        defaults: UserDefaults = .standard
+    ) {
+        if let seconds, seconds.isFinite {
+            let clamped = min(max(seconds, prefixDebounceFloor), prefixDebounceCeiling)
+            defaults.set(Int((clamped * 1_000).rounded()), forKey: prefixDebounceMsDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: prefixDebounceMsDefaultsKey)
+        }
+        reloadPrefixDebounceInterval(defaults: defaults)
+    }
 
     /// Upper bound on a hold that is waiting for a decisive keystroke.
     ///
@@ -120,8 +166,7 @@ extension EventTapEngine {
     /// Bounds the lifetime of a hold that has no firing timer (the user typed onward toward a
     /// longer trigger). Expiry **cancels**; it never expands — see `heldExpansionStaleTimeout`.
     private func scheduleStaleExpiry(generation: UInt64) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.heldExpansionStaleTimeout) {
-            [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.heldExpansionStaleTimeout) { [weak self] in
             guard let self else { return }
             if self.heldCoordinator.cancel(generation: generation, reason: .stale) {
                 DevTypeLog.debounce.notice(
@@ -276,6 +321,7 @@ extension EventTapEngine {
             )
         }
     }
+
     /// A real keystroke reached the field without passing through matching (pause, suspension,
     /// Secure Input, autorepeat).
     ///

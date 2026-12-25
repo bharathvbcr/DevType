@@ -4,6 +4,7 @@ import ExpanderEngine
 import ServiceManagement
 
 extension AppDelegate {
+
     // MARK: - Secrets (mouse-only path for password fields)
 
     func rebuildSecretsMenu() {
@@ -20,7 +21,7 @@ extension AppDelegate {
         manage.target = self
         manage.image = DevTypeTheme.menuIcon("key.fill")
         secretsSubmenu.addItem(manage)
-        if VaultHealthMonitor.shared.condition != nil {
+        if VaultHealthMonitor.shared.condition != nil || VaultHealthMonitor.shared.snapshot.keychainLocked {
             let recovery = NSMenuItem(
                 title: loc.s("menu.vaultRecovery.attention"),
                 action: #selector(openVaultRecovery(_:)),
@@ -296,8 +297,18 @@ extension AppDelegate {
         WindowOrdering.makeKeyAndOrderFront(secretWindowController?.window, context: "Secrets")
     }
 
+    /// Opens the Secrets window and, when asked, its Add Secret sheet. A sheet already up keeps
+    /// its place: it may hold an unsaved secret.
+    func openSecretManager(beginAdding: Bool) {
+        openSecretManager(highlightSetup: false)
+        guard beginAdding,
+              let window = secretWindowController?.window, window.attachedSheet == nil,
+              let controller = window.contentViewController as? SecretManagerViewController else { return }
+        controller.addSecret()
+    }
+
     @objc func openVaultRecovery(_ sender: Any?) {
-        // Restore and Reset, the only ways out of a lost or damaged key, live in Manage Secrets.
+        // Manage Secrets names what a lost or damaged key costs beside its Restore and Reset.
         if case .keyUnusable = VaultHealthMonitor.shared.condition {
             openSecretManager(sender)
             return
@@ -315,7 +326,13 @@ extension AppDelegate {
         } else {
             host = nil
         }
-        if let standalone = VaultRecoverySheet.present(from: host, monitor: .shared, store: .shared, loc: loc) {
+        if let standalone = VaultRecoverySheet.present(
+            from: host,
+            monitor: .shared,
+            store: .shared,
+            loc: loc,
+            vaultCoordinator: secretVaultOperationCoordinator
+        ) {
             vaultRecoveryWindowController = standalone
         }
     }
@@ -356,6 +373,17 @@ extension AppDelegate {
             availability: availability
         ) ? .on : .off
         menu.addItem(item)
+    }
+
+    /// Picks up a login password or fingerprint added in System Settings while DevType was in the
+    /// background. Only reads: it never drops or renews a standing authorization, because the app
+    /// also becomes active when the authentication sheet closes.
+    func refreshSecretProtectionSetup() {
+        onboardingReadinessCoordinator.refresh()
+        guard secretVaultOperationCoordinator.biometricGate.notifyIfProtectionSetupChanged() else { return }
+        if PreferencesWindowController.shared.window?.isVisible == true {
+            PreferencesWindowController.shared.refreshSecretsCard()
+        }
     }
 
     func syncBiometryPreferenceChange() {
@@ -582,13 +610,45 @@ extension AppDelegate {
         }
     }
 
+    /// The missing-value alert for copy and search expansion. `retry` runs once, after the
+    /// library's sync vault was unlocked from the alert.
+    func presentMissingSecret(_ snippet: SnippetModel, retry: @escaping () -> Void) {
+        VaultHealthMonitor.shared.refresh()
+        let libraryURL = SnippetStore.shared.activePackageURL
+        MissingSecretPrompt.present(title: snippet.displayTitle, libraryURL: libraryURL, loc: loc) { [weak self] choice in
+            guard let self else { return }
+            switch choice {
+            case .unlockSyncVault:
+                guard let libraryURL else { return }
+                MissingSecretPrompt.unlockSyncVault(
+                    in: libraryURL,
+                    from: nil,
+                    coordinator: self.secretVaultOperationCoordinator,
+                    loc: self.loc,
+                    retry: retry
+                )
+            case .openRecovery:
+                self.openVaultRecovery(nil)
+            case .manageSecrets:
+                self.openSecretManager(nil)
+            case .dismiss:
+                break
+            }
+        }
+    }
+
     func applyCopyResult(
         _ result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>,
         for snippet: SnippetModel
     ) {
         switch result {
         case .success(.secret(let secret)):
-            guard clipboardCopyRouter.copy(.secret(secret)).didCopy else {
+            // Read once, so the toast cannot promise a different time than the timer uses.
+            let clearSeconds = SecretPreferences.clipboardClearSeconds(
+                defaults: secretVaultOperationCoordinator.defaults
+            )
+            let clearAfter = TimeInterval(clearSeconds)
+            guard clipboardCopyRouter.copy(.secret(secret), secretClearAfter: clearAfter).didCopy else {
                 ToastPanel.show(
                     loc.s("clipboard.write.failed"),
                     symbol: "exclamationmark.triangle.fill",
@@ -602,9 +662,10 @@ extension AppDelegate {
             // into. The toast neither activates the app nor takes the click.
             ToastPanel.show(
                 loc.s("secret.copied.toast", snippet.displayTitle),
-                detail: loc.s("secret.copied.toast.detail", "\(Int(SecretClipboard.defaultClearAfter))"),
+                detail: loc.s("secret.copied.toast.detail", "\(clearSeconds)"),
                 symbol: "key.fill"
             )
+
         case .success(.plainText(let text)):
             guard clipboardCopyRouter.copy(.userText(text)).didCopy else {
                 ToastPanel.show(
@@ -616,25 +677,16 @@ extension AppDelegate {
             }
             SnippetStore.shared.incrementUsage(for: snippet.id)
             ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle))
+
         case .failure(.macroFailed(let reason)):
             ToastPanel.show(reason, symbol: "exclamationmark.triangle.fill", preempt: true)
+
         case .failure(.selectionChanged):
             ToastPanel.show(loc.s("manager.action.stale.message"), symbol: "exclamationmark.triangle.fill", preempt: true)
+
         case .failure(.secretUnavailable):
-            VaultHealthMonitor.shared.refresh()
-            DevTypeAlert.present(
-                title: loc.s("secret.missing.title"),
-                message: loc.s("secret.missing.message", snippet.displayTitle),
-                style: .warning,
-                buttons: [loc.s("vault.recovery.open"), loc.s("secrets.manage"), loc.s("common.ok")]
-            ) { [weak self] index in
-                guard let self else { return }
-                if index == 0 {
-                    self.openVaultRecovery(nil)
-                } else if index == 1 {
-                    self.openSecretManager(nil)
-                }
-            }
+            presentMissingSecret(snippet) { [weak self] in self?.copyToClipboard(snippet) }
+
         case .failure(.imageSnippet(let path)):
             // Copy the picture itself. The clipboard is the one place an image snippet and a text
             // snippet mean the same gesture, so refusing here would be an arbitrary hole.
