@@ -285,6 +285,7 @@ final class SecretSetupGuidanceTests: XCTestCase {
         XCTAssertEqual(opened, [SystemSettingsPane.touchID.urls[0]])
     }
 
+    @MainActor
     func testSyncStatusAndSetupStepsWrapInsteadOfTruncating() throws {
         let savedScale = DevTypeAccessibility.textScaleOverride
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
