@@ -271,6 +271,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         promote_job = workflow.split("\n  promote-release:\n", 1)[1].split("\n  sync-portfolio-contracts:\n", 1)[0]
         self.assertIn("needs: [release]", promote_job)
+        # Without a status function GitHub adds an implicit success(), and an optional job
+        # skipped upstream of `release` then skips promotion (as happened for v1.5.0).
+        self.assertRegex(promote_job, r"(?m)^    if: >-\n      !cancelled\(\) &&")
         self.assertIn("environment: release", promote_job)
         self.assertIn("contents: read", promote_job)
         self.assertNotIn("continue-on-error: true", promote_job)
