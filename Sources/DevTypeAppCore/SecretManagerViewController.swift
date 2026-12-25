@@ -362,6 +362,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var lastVaultCondition: VaultCondition?
     private var lastKeychainLocked = false
     private let unlockKeychain: VaultRecoverySheet.KeychainUnlocker
+    private let settingsOpener: SystemSettingsPaneOpener
+    /// Background pushes for this library. `nil` for a store the app does not sync on its own.
+    private let secretSyncCoordinator: SecretSyncCoordinator?
+    private var secretSyncObserver: UUID?
     /// Enabled secrets listed here whose value this Mac does not have.
     private var missingValueIDs: Set<UUID> = []
     private var missingValueGeneration = 0
@@ -440,6 +444,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     var lockStatusButtonForTesting: NSButton { lockStatusButton }
     var enableProtectionButtonForTesting: NSButton { enableProtectionButton }
+    var protectionStepTextForTesting: String { protectionStepLabel.stringValue }
+    var protectionStepStatusForTesting: String {
+        protectionStepStatusLabel.isHidden ? "" : protectionStepStatusLabel.stringValue
+    }
+
     var bannerAddSecretButtonForTesting: NSButton { bannerAddSecretButton }
     var isVaultBannerVisibleForTesting: Bool { !vaultBanner.isHidden }
     var vaultBannerTextForTesting: String { vaultBanner.messageTextForTesting }
@@ -487,6 +496,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          vaultMonitor: VaultHealthMonitor? = nil,
          vaultCoordinator: SecretVaultOperationCoordinator? = nil,
          unlockKeychain: @escaping VaultRecoverySheet.KeychainUnlocker = VaultRecoverySheet.unlockThroughAppDelegate,
+         settingsOpener: SystemSettingsPaneOpener = .shared,
+         secretSyncCoordinator: SecretSyncCoordinator? = nil,
          readinessCoordinator: OnboardingReadinessCoordinator? = nil,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
@@ -555,6 +566,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         )
         self.readinessCoordinator = resolvedReadinessCoordinator
         self.unlockKeychain = unlockKeychain
+        self.settingsOpener = settingsOpener
+        self.secretSyncCoordinator = secretSyncCoordinator ?? (store === SnippetStore.shared ? .shared : nil)
         self.clock = clock
         self.pendingHighlightSetup = highlightSetup
         self.onCopy = onCopy
@@ -947,7 +960,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self?.refreshVaultHealthBanner()
         }
         vaultCoordinator.onRefreshSyncStatus = { [weak self] in
-            self?.refreshVaultSyncStatus()
+            self?.refreshAfterSync()
         }
         vaultCoordinator.onRefreshBackupStatus = { [weak self] in
             self?.refreshBackupStatus()
@@ -960,6 +973,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         reload()
         hasCompletedInitialLoad = true
+        secretSyncObserver = secretSyncCoordinator?.addStateObserver { [weak self] state in
+            guard state != .syncing else { return }
+            self?.refreshAfterSync()
+        }
         refreshLockStatus()
         refreshClipboardAction()
         refreshVaultHealthBanner()
@@ -1008,6 +1025,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
         if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
         if let vaultCoordinatorObserver { vaultCoordinator.removeStateObserver(vaultCoordinatorObserver) }
+        if let secretSyncObserver { secretSyncCoordinator?.removeStateObserver(secretSyncObserver) }
         if let secretAccessResolvingObserver {
             secretAccessCoordinator.removeResolvingObserver(secretAccessResolvingObserver)
         }
@@ -1178,7 +1196,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
 
         let availability = vault.availability
-        let protectionDone = vault.isProtectionSatisfied
+        // With no login password this step is recommended, never required: it is not done, and it
+        // does not hold up adding a secret.
+        let needsLoginPassword = !availability.canGate
+        let protectionDone = vault.isProtectionSatisfied && !needsLoginPassword
         let hasSecrets = vault.hasSecrets
 
         protectionStepIcon.image = DevTypeTheme.tintedSymbol(
@@ -1187,6 +1208,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             weight: .semibold,
             color: protectionDone ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
         )
+        enableProtectionButton.style = .primary
         switch availability {
         case .biometry(let name):
             protectionStepLabel.stringValue = loc.s("secrets.setup.step.biometry", name)
@@ -1196,17 +1218,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             enableProtectionButton.title = loc.s("secrets.setup.action.turnOn")
         case .unavailable:
             protectionStepLabel.stringValue = loc.s("secrets.setup.step.unavailable")
-            enableProtectionButton.title = loc.s("secrets.setup.action.turnOn")
+            enableProtectionButton.title = loc.s("secret.setupHint.openSettings")
+            enableProtectionButton.style = .secondary
         }
         protectionStepLabel.textColor = protectionDone ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
         enableProtectionButton.isHidden = protectionDone
         if protectionDone {
             enableProtectionButton.nextKeyView = nil
         }
-        protectionStepStatusLabel.isHidden = !protectionDone
-        protectionStepStatusLabel.stringValue = availability.canGate
-            ? loc.s("secrets.setup.done")
-            : loc.s("secrets.setup.notRequired")
+        protectionStepStatusLabel.isHidden = !protectionDone && !needsLoginPassword
+        protectionStepStatusLabel.stringValue = needsLoginPassword
+            ? loc.s("secrets.setup.recommended")
+            : loc.s("secrets.setup.done")
 
         secretStepIcon.image = DevTypeTheme.tintedSymbol(
             hasSecrets ? "checkmark.circle.fill" : "circle",
@@ -1215,7 +1238,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             color: hasSecrets ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
         )
         secretStepLabel.textColor = hasSecrets ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        bannerAddSecretButton.style = protectionDone ? .primary : .secondary
+        bannerAddSecretButton.style = vault.isProtectionSatisfied ? .primary : .secondary
         bannerAddSecretButton.isHidden = hasSecrets
         if hasSecrets {
             bannerAddSecretButton.nextKeyView = nil
@@ -1266,13 +1289,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         guard let packageURL = store.activePackageURL else { return }
         // Asking for the passphrase is gated, and this Mac has nothing to gate with.
         guard biometricGate.availability().canGate else {
-            DevTypeAlert.present(
+            SecretSetupRefusal.present(
                 title: loc.s("secrets.syncVault.unlockButton"),
-                message: loc.s("secrets.syncVault.authUnavailable"),
-                style: .warning,
-                buttons: [loc.s("common.ok")],
-                window: view.window
-            ) { _ in }
+                reason: loc.s("secrets.syncVault.authUnavailable"),
+                gate: biometricGate,
+                window: view.window,
+                loc: loc,
+                settingsOpener: settingsOpener
+            )
             return
         }
         vaultCoordinator.beginSyncEnableOrUnlock(in: packageURL, from: view.window) { [weak self] in
@@ -1313,11 +1337,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshSetupBanner()
     }
 
+    /// A sync started anywhere (Preferences, another window, a background push) can bring values
+    /// without changing the library, so no store listener would refresh this window.
+    private func refreshAfterSync() {
+        let all = store.loadSecrets()
+        refreshVaultSyncStatus()
+        refreshBackupStatus(for: all)
+        refreshMissingValues(for: all)
+    }
+
     private func refreshBackupStatus(for all: [SecretModel]? = nil) {
         backupStatus = BackupStatus.evaluate(
-            secretUpdatedAt: (all ?? store.loadSecrets()).map(\.updatedAt),
-            lastExportDate: backupPreferences.lastExportDate,
-            hasSyncVault: store.activePackageURL.map(SecretSyncVault.hasSyncVault(in:)) ?? false
+            secrets: all ?? store.loadSecrets(),
+            in: store,
+            preferences: backupPreferences
         )
         let text = backupStatus.statusText(loc: loc)
         backupStatusLabel.stringValue = text ?? ""
@@ -1467,6 +1500,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     @objc private func enableProtectionFromBanner() {
+        guard biometricGate.availability().canGate else {
+            settingsOpener.open(.touchID)
+            return
+        }
         vaultCoordinator.requestRequireBiometry(true)
     }
 
@@ -1970,7 +2007,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             biometricGate: biometricGate,
             defaults: defaults,
             secretAccessCoordinator: secretAccessCoordinator,
-            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator
+            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator,
+            vaultCoordinator: vaultCoordinator
         )
     }
 
@@ -1984,7 +2022,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             biometricGate: biometricGate,
             defaults: defaults,
             secretAccessCoordinator: secretAccessCoordinator,
-            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator
+            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator,
+            vaultCoordinator: vaultCoordinator
         )
     }
 

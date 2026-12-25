@@ -523,7 +523,7 @@ extension AppDelegate {
         guard case .failure(let failure) = result,
               let notice = Self.unrecoveredSecretAccessNotice(for: failure, snippet: snippet, loc: loc)
         else { return }
-        ToastPanel.show(notice.message, symbol: notice.symbol, preempt: true)
+        ToastPanel.show(notice.message, symbol: notice.symbol, tone: .warning, preempt: true)
     }
 
     /// The toast for a keychain-locked or migration-required failure that survived the
@@ -713,6 +713,7 @@ extension AppDelegate {
             ToastPanel.show(
                 loc.s("snippet.copied.aiTransform"),
                 symbol: "sparkles",
+                tone: .warning,
                 preempt: true
             )
 

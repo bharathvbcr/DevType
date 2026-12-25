@@ -361,6 +361,8 @@ final class VoiceDictationPreflightTests: XCTestCase {
             .microphonePermissionDenied: .systemSettings(.microphone),
             .speechRecognitionPermissionDenied: .systemSettings(.speechRecognition),
             .accessibilityPermissionDenied: .systemSettings(.accessibility),
+            .noMicrophone: .soundSettings,
+            .microphoneStalled: .soundSettings,
             .missingAPIKey: .voicePreferences,
             .credentialUnavailable: .voicePreferences,
             .authFailed: .voicePreferences,

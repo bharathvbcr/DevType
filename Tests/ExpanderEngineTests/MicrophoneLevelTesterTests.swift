@@ -86,6 +86,27 @@ final class MicrophoneLevelTesterTests: XCTestCase {
         XCTAssertFalse(isHeld)
     }
 
+    /// A cancelled run keeps the microphone until its poll sleep unwinds. Reporting that as `.busy`
+    /// would blame a dictation that is not running.
+    func testRestartingWaitsForTheStoppedRunButNotForALiveOne() async throws {
+        let input = try FakeCaptureInput()
+        let tester = makeTester(
+            arbitrator: .makeTestingInstance(),
+            input: input,
+            duration: .seconds(1)
+        )
+        let first = Task { await tester.run { _ in } }
+        try await waitUntilStarted(input)
+        let whileLive = await tester.run { _ in }
+        XCTAssertEqual(whileLive, .busy)
+
+        first.cancel()
+        let restarted = await tester.run { _ in }
+        XCTAssertEqual(restarted, .silent)
+        let stopped = await first.value
+        XCTAssertEqual(stopped, .stopped)
+    }
+
     func testLosingTheInputDuringTheTestFails() async throws {
         let input = try FakeCaptureInput()
         let tester = makeTester(arbitrator: .makeTestingInstance(), input: input)

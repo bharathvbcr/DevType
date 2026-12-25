@@ -105,6 +105,55 @@ final class AccessibleFeedbackTests: XCTestCase {
         XCTAssertTrue(ToastPanel.hasLastImportantMessage)
     }
 
+    func testAFailureSymbolMakesAToastImportantWithoutAnExplicitTone() {
+        for symbol in ["exclamationmark.triangle", "exclamationmark.triangle.fill", "exclamationmark.lock.fill"] {
+            XCTAssertEqual(ToastPanel.Tone.implied(bySymbol: symbol), .warning, symbol)
+        }
+        XCTAssertEqual(ToastPanel.Tone.implied(bySymbol: "xmark.circle.fill"), .error)
+        for symbol in ["checkmark.circle.fill", "doc.on.doc.fill", "speaker.slash.fill"] {
+            XCTAssertEqual(ToastPanel.Tone.implied(bySymbol: symbol), .info, symbol)
+        }
+
+        ToastPanel.show("Target app is unavailable", symbol: "exclamationmark.triangle.fill")
+        XCTAssertTrue(ToastPanel.hasLastImportantMessage)
+
+        ToastPanel.resetLastImportantMessageForTesting()
+        ToastPanel.show("Copied", symbol: "doc.on.doc.fill", preempt: true)
+        ToastPanel.show("Named routine", symbol: "xmark.circle.fill", tone: .info, preempt: true)
+        XCTAssertFalse(ToastPanel.hasLastImportantMessage)
+    }
+
+    func testFailuresFromAppDelegatePresentersAreImportantButAllowlistRemovalIsNot() {
+        let delegate = AppDelegate()
+        delegate.speakSelectionToastPresenter("Nothing selected", "exclamationmark.triangle.fill")
+        XCTAssertTrue(ToastPanel.hasLastImportantMessage)
+
+        ToastPanel.resetLastImportantMessageForTesting()
+        delegate.muteToastPresenter("Removed from allowlist", "xmark.circle.fill")
+        XCTAssertFalse(ToastPanel.hasLastImportantMessage)
+        delegate.muteToastPresenter("Unavailable", "exclamationmark.triangle")
+        XCTAssertTrue(ToastPanel.hasLastImportantMessage)
+    }
+
+    func testAReplacementLeftOnTheClipboardIsKeptAsAWarning() {
+        let pipeline = TextInjectionPipeline.shared
+        let refused = pipeline.onSelectionReplaceRefused
+        let notLanded = pipeline.onReplaceNotLanded
+        let pasteHint = pipeline.onSecureClipboardManualPasteHint
+        defer {
+            pipeline.onSelectionReplaceRefused = refused
+            pipeline.onReplaceNotLanded = notLanded
+            pipeline.onSecureClipboardManualPasteHint = pasteHint
+        }
+        AppDelegate().wireSecureClipboardPasteHint()
+
+        pipeline.onSelectionReplaceRefused?(true)
+        XCTAssertTrue(ToastPanel.hasLastImportantMessage)
+        ToastPanel.resetLastImportantMessageForTesting()
+        pipeline.onReplaceNotLanded?(true)
+        XCTAssertTrue(ToastPanel.hasLastImportantMessage)
+    }
+
     func testShowLastMessageMenuItemAppearsWithAMessage() throws {
         let appDelegate = AppDelegate()
         appDelegate.rebuildMenuForTesting()

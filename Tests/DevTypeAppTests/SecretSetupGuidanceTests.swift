@@ -96,7 +96,8 @@ final class SecretSetupGuidanceTests: XCTestCase {
         gate: BiometricGate,
         monitor: VaultHealthMonitor? = nil,
         coordinator: SecretVaultOperationCoordinator? = nil,
-        unlockKeychain: @escaping VaultRecoverySheet.KeychainUnlocker = { $0(.cancelled) }
+        unlockKeychain: @escaping VaultRecoverySheet.KeychainUnlocker = { $0(.cancelled) },
+        settingsOpener: SystemSettingsPaneOpener = SystemSettingsPaneOpener(openURL: { _ in true })
     ) -> SecretManagerViewController {
         let manager = SecretManagerViewController(
             store: library.store,
@@ -109,6 +110,7 @@ final class SecretSetupGuidanceTests: XCTestCase {
             vaultMonitor: monitor,
             vaultCoordinator: coordinator,
             unlockKeychain: unlockKeychain,
+            settingsOpener: settingsOpener,
             onCopy: { _ in },
             onRepair: {}
         )
@@ -170,14 +172,171 @@ final class SecretSetupGuidanceTests: XCTestCase {
         let library = try makeLibrary(synced: true)
         _ = library.secretStore.remove(for: library.secret.id)
         SecretSyncVault.lock(packageURL: library.package)
-        let manager = makeManager(library, gate: makeGate(.unavailable))
+        var opened: [URL] = []
+        let opener = SystemSettingsPaneOpener(openURL: { opened.append($0); return true })
+        let manager = makeManager(library, gate: makeGate(.unavailable), settingsOpener: opener)
         waitUntil("the missing value is found") { !manager.missingValueIDsForTesting.isEmpty }
 
         var messages: [String] = []
-        DevTypeAlert.presenterOverride = { _, message, _, _, _, _ in messages.append(message) }
+        DevTypeAlert.presenterOverride = { _, message, _, _, _, handler in
+            messages.append(message)
+            handler?(0)
+        }
         manager.noticeBannerForTesting.actionButtonForTesting.performClick(nil)
 
         XCTAssertEqual(messages, [loc.s("secrets.syncVault.authUnavailable")])
+        XCTAssertEqual(opened, [SystemSettingsPane.touchID.urls[0]])
+    }
+
+    /// Unlocking elsewhere stores values but leaves the library as it was, so no store listener
+    /// tells this window.
+    func testSecretsWindowPicksUpValuesUnlockedFromAnotherWindow() throws {
+        let library = try makeLibrary(synced: true)
+        _ = library.secretStore.remove(for: library.secret.id)
+        SecretSyncVault.lock(packageURL: library.package)
+        let gate = makeGate()
+        let coordinator = SecretVaultOperationCoordinator(
+            store: library.store,
+            secretStore: library.secretStore,
+            biometricGate: gate,
+            defaults: defaults,
+            syncEnableOrUnlockHandler: { _, _, _, secretStore, _, _, _, onFinished in
+                _ = secretStore.store("token-value", for: library.secret.id)
+                onFinished()
+            }
+        )
+        let manager = makeManager(library, gate: gate, coordinator: coordinator)
+        waitUntil("the missing value is found") { !manager.missingValueIDsForTesting.isEmpty }
+
+        XCTAssertTrue(coordinator.beginSyncEnableOrUnlock(in: library.package, from: nil))
+
+        waitUntil("the value is noticed") { manager.missingValueIDsForTesting.isEmpty }
+        XCTAssertTrue(manager.noticeBannerForTesting.isHidden)
+    }
+
+    func testEditorOffersToUnlockTheSyncVaultForAMissingValue() throws {
+        let library = try makeLibrary(synced: true)
+        _ = library.secretStore.remove(for: library.secret.id)
+        SecretSyncVault.lock(packageURL: library.package)
+        let gate = makeGate()
+        let coordinator = SecretVaultOperationCoordinator(
+            store: library.store,
+            secretStore: library.secretStore,
+            biometricGate: gate,
+            defaults: defaults,
+            syncEnableOrUnlockHandler: { package, _, store, secretStore, _, _, _, onFinished in
+                _ = try? SecretSyncVault.reconcileFromPackage(
+                    at: package,
+                    passphrase: "guidance-passphrase",
+                    snippetStore: store,
+                    secretStore: secretStore,
+                    iterations: SecretSyncVault.minimumIterations
+                )
+                onFinished()
+            }
+        )
+        let editor = SecretEditorController(
+            existing: library.secret,
+            store: library.store,
+            revealStoredValue: { snippet, completion in
+                if let value = library.secretStore.secret(for: snippet.id) {
+                    completion(.success(.secret(value)))
+                } else {
+                    completion(.failure(.secretUnavailable))
+                }
+            },
+            biometricGate: gate,
+            defaults: defaults,
+            announce: { _, _ in },
+            vaultCoordinator: coordinator,
+            onDismiss: {}
+        )
+        _ = editor.view
+        editor.revealButtonForTesting.performClick(nil)
+        let recovery = editor.recoveryButtonForTesting
+        XCTAssertFalse(recovery.isHidden)
+        XCTAssertEqual(recovery.title, loc.s("secrets.syncVault.unlockButton"))
+
+        recovery.performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "token-value")
+        XCTAssertTrue(recovery.isHidden)
+    }
+
+    // MARK: - A Mac with no login password
+
+    func testSetupBannerRecommendsALoginPasswordWithoutBlocking() throws {
+        let library = try makeLibrary(synced: false)
+        _ = library.store.mutateGroups { groups in
+            var document = SnippetDocument(groups: groups)
+            document.secrets = []
+            groups = document.transactionGroups
+            return true
+        }
+        var opened: [URL] = []
+        let opener = SystemSettingsPaneOpener(openURL: { opened.append($0); return true })
+        let manager = makeManager(library, gate: makeGate(.unavailable), settingsOpener: opener)
+
+        XCTAssertTrue(manager.isSetupBannerVisibleForTesting)
+        XCTAssertEqual(manager.protectionStepTextForTesting, loc.s("secrets.setup.step.unavailable"))
+        XCTAssertEqual(manager.protectionStepStatusForTesting, loc.s("secrets.setup.recommended"))
+        XCTAssertFalse(manager.bannerAddSecretButtonForTesting.isHidden)
+        XCTAssertTrue(manager.bannerAddSecretButtonForTesting.isEnabled)
+        manager.enableProtectionButtonForTesting.performClick(nil)
+        XCTAssertEqual(opened, [SystemSettingsPane.touchID.urls[0]])
+    }
+
+    func testExportAndSyncRefusalsOpenSystemSettings() throws {
+        let library = try makeLibrary(synced: true)
+        let before = try SecretSyncVault.readEncryptedVault(in: library.package)
+        let gate = makeGate(.unavailable)
+        var opened: [URL] = []
+        let opener = SystemSettingsPaneOpener(openURL: { opened.append($0); return true })
+        var messages: [String] = []
+        var choice = 0
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            XCTAssertEqual(buttons.first, LocalizationManager.shared.s("secret.setupHint.openSettings"))
+            messages.append(message)
+            handler?(choice)
+        }
+        func refuseAll() {
+            SecretVaultFlow.beginExport(
+                from: nil,
+                store: library.store,
+                gate: gate,
+                backupPreferences: SecretBackupPreferences(defaults: defaults),
+                settingsOpener: opener
+            )
+            SecretSyncVaultFlow.beginEnableOrUnlock(
+                in: library.package,
+                from: nil,
+                store: library.store,
+                gate: gate,
+                settingsOpener: opener,
+                onCompleted: {}
+            )
+            SecretSyncVaultFlow.beginChangePassphrase(
+                in: library.package,
+                from: nil,
+                store: library.store,
+                gate: gate,
+                settingsOpener: opener,
+                onCompleted: {}
+            )
+        }
+
+        refuseAll()
+        XCTAssertEqual(messages, [
+            loc.s("secrets.vault.export.authUnavailable"),
+            loc.s("secrets.syncVault.authUnavailable"),
+            loc.s("secrets.syncVault.authUnavailable")
+        ])
+        XCTAssertEqual(opened, Array(repeating: SystemSettingsPane.touchID.urls[0], count: 3))
+
+        choice = 1 // Cancel
+        refuseAll()
+        XCTAssertEqual(opened.count, 3)
+        XCTAssertFalse(VaultPassphraseSheet.isOpen)
+        XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: library.package), before)
     }
 
     func testMissingSecretWordingFollowsTheLibrary() throws {
@@ -302,6 +461,62 @@ final class SecretSetupGuidanceTests: XCTestCase {
         XCTAssertTrue(SecretSyncVault.hasSyncVault(in: library.package))
     }
 
+    /// Another Mac's new value for a secret that also has an old one here, delivered to the synced
+    /// folder but not read yet.
+    private func deliverNewerValue(to library: Library) throws {
+        var newer = library.secret
+        newer.updatedAt = library.secret.updatedAt.addingTimeInterval(60)
+        let data = try SecretSyncVault.encrypt(
+            records: [.live(secret: newer, value: "newer-value")],
+            passphrase: passphrase,
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try data.write(to: SecretSyncVault.vaultURL(in: library.package))
+    }
+
+    func testTurningSyncOffWarnsAboutChangesThisMacHasNotRead() throws {
+        let library = try makeLibrary(synced: true)
+        try deliverNewerValue(to: library)
+        let coordinator = makeDisableCoordinator(library)
+        var alert: (message: String, buttons: [String])?
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            alert = (message, buttons)
+            handler?(1) // Cancel
+        }
+
+        XCTAssertTrue(coordinator.beginSyncDisable(in: library.package, from: nil))
+        waitUntil("the operation ends") { alert != nil && coordinator.state == .idle }
+
+        XCTAssertEqual(alert?.message, loc.s("secrets.syncVault.disable.message.changed"))
+        XCTAssertEqual(alert?.buttons.first, loc.s("secrets.syncVault.syncNowButton"))
+        XCTAssertTrue(SecretSyncVault.hasSyncVault(in: library.package))
+    }
+
+    /// The change arrives while the harmless confirmation is open.
+    func testConfirmedDisableStopsWhenTheVaultChangedMeanwhile() throws {
+        let library = try makeLibrary(synced: true)
+        let coordinator = makeDisableCoordinator(library)
+        var messages: [String] = []
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            messages.append(message)
+            if messages.count == 1 {
+                try? self.deliverNewerValue(to: library)
+                handler?(0) // Turn off
+            } else {
+                handler?(buttons.count - 2) // Cancel
+            }
+        }
+
+        XCTAssertTrue(coordinator.beginSyncDisable(in: library.package, from: nil))
+        waitUntil("the operation ends") { messages.count == 2 && coordinator.state == .idle }
+
+        XCTAssertEqual(messages, [
+            loc.s("secrets.syncVault.disable.message"),
+            loc.s("secrets.syncVault.disable.message.changed")
+        ])
+        XCTAssertTrue(SecretSyncVault.hasSyncVault(in: library.package))
+    }
+
     func testDisableRiskPutsMissingValuesFirst() {
         typealias Risk = SecretSyncVaultFlow.DisableRisk
         XCTAssertEqual(Risk.evaluate(isUnlocked: true, missingValueCount: 0, localVaultNeedsRecovery: false), Risk.none)
@@ -309,6 +524,15 @@ final class SecretSetupGuidanceTests: XCTestCase {
         XCTAssertEqual(
             Risk.evaluate(isUnlocked: true, missingValueCount: 0, localVaultNeedsRecovery: true),
             .unreadableLocalVault
+        )
+        XCTAssertEqual(
+            Risk.evaluate(
+                isUnlocked: true,
+                missingValueCount: 0,
+                localVaultNeedsRecovery: false,
+                hasUnseenChanges: true
+            ),
+            .unseenChanges
         )
         XCTAssertEqual(
             Risk.evaluate(isUnlocked: false, missingValueCount: 2, localVaultNeedsRecovery: true),
@@ -392,6 +616,35 @@ final class SecretSetupGuidanceTests: XCTestCase {
     }
 
     // MARK: - Backups
+
+    /// A secret added while the vault is locked, as it is after every launch, exists only here.
+    func testASecretAddedWhileTheVaultIsLockedIsNotCalledSynced() throws {
+        let library = try makeLibrary(synced: true)
+        SecretSyncVault.lock(packageURL: library.package)
+        let manager = makeManager(library, gate: makeGate())
+        XCTAssertEqual(manager.backupStatusTextForTesting, loc.s("secrets.backup.status.syncedCopy"))
+
+        let added = SecretModel(title: "Added while locked")
+        _ = library.secretStore.store("local-only", for: added.id)
+        _ = library.store.mutateGroups { groups in
+            var document = SnippetDocument(groups: groups)
+            document.secrets.append(added)
+            groups = document.transactionGroups
+            return true
+        }
+        let expected = loc.p("secrets.backup.status.unsynced", count: 1, "1")
+        waitUntil("the status changes") { manager.backupStatusTextForTesting == expected }
+
+        try SecretSyncVault.reconcileFromPackage(
+            at: library.package,
+            passphrase: passphrase,
+            snippetStore: library.store,
+            secretStore: library.secretStore,
+            iterations: SecretSyncVault.minimumIterations
+        )
+        manager.vaultCoordinatorForTesting.onRefreshSyncStatus?()
+        XCTAssertEqual(manager.backupStatusTextForTesting, loc.s("secrets.backup.status.syncedCopy"))
+    }
 
     func testExportIsRecordedOnlyAfterTheFileIsWritten() throws {
         let library = try makeLibrary(synced: false)

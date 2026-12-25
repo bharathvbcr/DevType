@@ -1183,6 +1183,8 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             )
         case .setup(.voicePreferences):
             title = loc.s("voice.hud.voicePreferences")
+        case .setup(.soundSettings):
+            title = loc.s("prefs.voice.mic.openSound")
         }
         recoverBtn.title = title
         recoverBtn.toolTip = accessibilityTitle ?? title

@@ -169,6 +169,16 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
 
         button.performClick(nil)
         XCTAssertEqual(opened, [.systemSettings(.microphone), .voicePreferences])
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.noMicrophone"),
+            action: .setup(.soundSettings)
+        ))
+        XCTAssertEqual(button.title, loc.s("prefs.voice.mic.openSound"))
+        XCTAssertEqual(button.accessibilityLabel(), loc.s("prefs.voice.mic.openSound"))
+
+        button.performClick(nil)
+        XCTAssertEqual(opened, [.systemSettings(.microphone), .voicePreferences, .soundSettings])
     }
 
     func testVoiceHUDNamesTheEngineThatTookOverUntilTheNextRecording() {

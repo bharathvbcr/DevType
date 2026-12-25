@@ -2035,6 +2035,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .microphonePermissionDenied: return .systemSettings(.microphone)
         case .speechRecognitionPermissionDenied: return .systemSettings(.speechRecognition)
         case .accessibilityPermissionDenied: return .systemSettings(.accessibility)
+        case .noMicrophone, .microphoneStalled: return .soundSettings
         case .missingAPIKey, .credentialUnavailable, .authFailed, .cloudAudioConsentRequired,
              .modelNotFound, .modelLoadFailed, .modelDigestMismatch,
              .noReadyProvider, .endpointUnreachable:

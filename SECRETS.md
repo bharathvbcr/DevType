@@ -343,7 +343,10 @@ reported explicitly.
 - **Backup status:** the Secrets window and Preferences say when the vault was last exported from
   this Mac, how many secrets changed since, or that it was never backed up. A copy in the library's
   encrypted sync vault is described as that and not as a backup, because a deletion syncs too.
-  DevType stores only the date of the last successful export, on this Mac, and Reset Vault clears it.
+  With no export on record, secrets this Mac has not seen in the sync vault are counted as such.
+  For this, DevType stores on this Mac the date of the last successful export, plus the IDs and edit
+  dates (never titles or values) of the secrets that were in it and in the sync vault. Reset Vault
+  clears the export record.
 
 ---
 

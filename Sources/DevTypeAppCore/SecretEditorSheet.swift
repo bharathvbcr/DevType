@@ -75,6 +75,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private let notificationCenter: NotificationCenter
     private let secretAccessCoordinator: SecretAccessCoordinator
     private let vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator
+    /// Runs the sync vault unlock offered for a value that is not on this Mac.
+    private let vaultCoordinator: SecretVaultOperationCoordinator
     private let onDismiss: () -> Void
     var onRequestCancel: (() -> Void)?
     private var initialMetadataSnapshot: MetadataSnapshot?
@@ -88,8 +90,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// Touch ID again, while a lock or deactivation purges an unmodified stored value so the next
     /// Show re-authenticates.
     private var hasLoadedStoredValue = false
-    /// Recoverable failure (`.keychainLocked` or `.migrationRequired`) currently offered via
-    /// `recoveryButton`.
+    /// Recoverable failure (`.keychainLocked`, `.migrationRequired`, or `.secretUnavailable` under
+    /// a locked sync vault) currently offered via `recoveryButton`.
     private var pendingRecoveryFailure: SecretMenuFlow.ResolveFailure?
     /// A prompt is already on screen; a second click must not stack another one behind it.
     private var isAuthenticating = false
@@ -102,6 +104,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private var savingSpinner: NSProgressIndicator?
 
     var revealButtonForTesting: NSButton { revealButton }
+    var recoveryButtonForTesting: NSButton { recoveryButton }
 
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
@@ -113,6 +116,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
          notificationCenter: NotificationCenter = .default,
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
          vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
+         vaultCoordinator: SecretVaultOperationCoordinator? = nil,
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
@@ -141,6 +145,15 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         self.notificationCenter = notificationCenter
         self.secretAccessCoordinator = secretAccessCoordinator
         self.vaultAccessibilityCoordinator = vaultAccessibilityCoordinator
+        self.vaultCoordinator = vaultCoordinator ?? (store === SnippetStore.shared
+            ? .shared
+            : SecretVaultOperationCoordinator(
+                store: store,
+                biometricGate: biometricGate,
+                defaults: defaults,
+                loc: loc,
+                accessibilityCoordinator: vaultAccessibilityCoordinator
+            ))
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
@@ -444,13 +457,47 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             recoveryButton.setSymbol("arrow.triangle.2.circlepath")
             recoveryButton.isHidden = false
             rebuildKeyViewLoop()
+        case .secretUnavailable where SecretSyncVault.isLocked(in: store.activePackageURL):
+            pendingRecoveryFailure = failure
+            recoveryButton.title = loc.s("secrets.syncVault.unlockButton")
+            recoveryButton.setSymbol("lock.open")
+            recoveryButton.isHidden = false
+            rebuildKeyViewLoop()
         default:
             clearRecoveryAction()
         }
     }
 
+    private func unlockSyncVaultThenReveal() {
+        let reveal: () -> Void = { [weak self] in
+            guard let self else { return }
+            // A replacement typed in the meantime must not be overwritten by the stored value.
+            guard self.needsStoredValue else {
+                self.setError("")
+                self.clearRecoveryAction()
+                return
+            }
+            self.authenticateThenReveal()
+        }
+        guard let packageURL = store.activePackageURL, SecretSyncVault.isLocked(in: packageURL) else {
+            reveal()
+            return
+        }
+        MissingSecretPrompt.unlockSyncVault(
+            in: packageURL,
+            from: view.window,
+            coordinator: vaultCoordinator,
+            loc: loc,
+            retry: reveal
+        )
+    }
+
     @objc private func recoveryTapped() {
         guard let existing, let failure = pendingRecoveryFailure, !isAuthenticating, !isSaving else { return }
+        if case .secretUnavailable = failure {
+            unlockSyncVaultThenReveal()
+            return
+        }
         secretAccessCoordinator.recover(from: failure, for: existing.snippetAdapter) { [weak self] outcome in
             guard let self else { return }
             switch outcome {
@@ -872,6 +919,7 @@ enum SecretEditorSheet {
         defaults: UserDefaults = .standard,
         secretAccessCoordinator: SecretAccessCoordinator = .shared,
         vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator? = nil,
         revealStoredValue: SecretEditorController.GatedSecretRead? = nil
     ) {
         if presenter.isOpen { return }
@@ -896,6 +944,7 @@ enum SecretEditorSheet {
             defaults: defaults,
             secretAccessCoordinator: secretAccessCoordinator,
             vaultAccessibilityCoordinator: vaultAccessibilityCoordinator,
+            vaultCoordinator: vaultCoordinator,
             onDismiss: {
                 presenter.dismiss()
             }

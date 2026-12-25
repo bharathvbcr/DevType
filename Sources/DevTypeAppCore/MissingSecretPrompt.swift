@@ -55,14 +55,18 @@ enum MissingSecretPrompt {
         from window: NSWindow?,
         coordinator: SecretVaultOperationCoordinator,
         loc: LocalizationManager = .shared,
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         retry: @escaping () -> Void
     ) {
         // The passphrase sheet is gated, and this Mac has nothing to gate with.
         guard coordinator.biometricGate.availability().canGate else {
-            DevTypeAlert.warn(
+            SecretSetupRefusal.present(
                 title: loc.s("secrets.syncVault.unlockButton"),
-                message: loc.s("secrets.syncVault.authUnavailable"),
-                window: window
+                reason: loc.s("secrets.syncVault.authUnavailable"),
+                gate: coordinator.biometricGate,
+                window: window,
+                loc: loc,
+                settingsOpener: settingsOpener
             )
             return
         }

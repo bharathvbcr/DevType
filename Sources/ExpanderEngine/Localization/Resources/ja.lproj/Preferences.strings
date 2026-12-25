@@ -104,7 +104,7 @@
 "secrets.syncVault.unlockButton" = "シークレットをロック解除して同期…";
 "secrets.syncVault.syncNowButton" = "今すぐ同期";
 "secrets.syncVault.syncNow.toast" = "シークレットを同期しました";
-"secrets.syncVault.authUnavailable" = "暗号化シークレット同期を有効化またはロック解除するには、Touch ID または Mac のログインパスワードが必要です。";
+"secrets.syncVault.authUnavailable" = "暗号化シークレット同期には Touch ID または Mac のログインパスワードが必要です。「システム設定」の「Touch ID とパスワード」（Touch ID のない Mac では「ログインパスワード」）でログインパスワードを設定してから、もう一度お試しください。";
 "secrets.syncVault.authReason" = "暗号化パッケージ同期のためシークレットへのアクセスを認証します。";
 "secrets.syncVault.note.requiresPackage" = "パスフレーズ暗号化のシークレット同期を有効にするには、まずライブラリを .devtype パッケージとして移動またはリンクしてください。";
 "secrets.syncVault.note.off" = "デフォルトではオフです。有効にすると、シークレットは .devtype パッケージ内の secrets.syncvault にパスフレーズで封印されます。パスフレーズはディスクに保存されません。";
@@ -982,3 +982,4 @@
 "secrets.syncVault.changePassphrase.failed" = "パスフレーズを変更できませんでした。同期ボールトは引き続き以前のパスフレーズで開きます。";
 "secrets.syncVault.forgotPassphrase" = "忘れた場合は、シークレットが残っている Mac で「暗号化シークレット同期」をオフにしてからもう一度オンにし、新しいパスフレーズを設定してください。";
 "secrets.syncVault.locked.banner" = "一部のシークレットはこの Mac に値がありません。値はライブラリの暗号化同期ボールトにある可能性がありますが、この Mac ではロックされています。";
+"secrets.syncVault.disable.message.changed" = "この Mac が最後に読み取ったあとに同期ボールトが変更されました。別の Mac での変更の可能性があります。同期をオフにすると、このライブラリを使うすべての Mac からボールトが削除され、新しい値が失われるおそれがあります。先に同期して取り込んでください。";

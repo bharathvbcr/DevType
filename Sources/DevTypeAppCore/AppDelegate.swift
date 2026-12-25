@@ -224,7 +224,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var ownBundleIDProvider: () -> String? = { Bundle.main.bundleIdentifier }
     /// Non-blocking toast presenter used by mute/unmute toggles (injectable for tests).
     var muteToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
-        ToastPanel.show(message, symbol: symbol)
+        // Removing an app from the allowlist uses an xmark symbol but is a routine confirmation.
+        ToastPanel.show(message, symbol: symbol, tone: symbol.hasPrefix("exclamationmark") ? .warning : .info)
     }
 
     /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.

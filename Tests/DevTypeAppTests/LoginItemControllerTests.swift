@@ -9,13 +9,22 @@ final class FakeLoginItem: LoginItemControlling {
         var errorDescription: String? { "Not permitted" }
     }
 
-    var state: LoginItemState
+    var state: LoginItemState {
+        get {
+            stateReadCount += 1
+            return storedState
+        }
+        set { storedState = newValue }
+    }
+
+    private var storedState: LoginItemState
+    private(set) var stateReadCount = 0
     var stateAfterEnabling: LoginItemState = .enabled
     var failsToChange = false
     private(set) var requests: [Bool] = []
     private(set) var settingsOpenCount = 0
 
-    init(_ state: LoginItemState) { self.state = state }
+    init(_ state: LoginItemState) { storedState = state }
 
     func setEnabled(_ enabled: Bool) throws -> LoginItemState {
         requests.append(enabled)

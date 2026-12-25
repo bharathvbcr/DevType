@@ -30,6 +30,15 @@ enum ToastPanel {
             }
         }
 
+        /// The tone a toast gets when its caller names none. A warning or failure symbol already
+        /// tells a sighted user that something went wrong, so speech, scroll dismissal and Show
+        /// Last Message must agree with it rather than treat the toast as routine.
+        static func implied(bySymbol symbol: String) -> Tone {
+            if symbol.hasPrefix("exclamationmark") { return .warning }
+            if symbol.hasPrefix("xmark") { return .error }
+            return .info
+        }
+
         var accentColor: NSColor {
             switch self {
             case .info:
@@ -269,16 +278,20 @@ enum ToastPanel {
     /// failure queued for `minimumVisibleBeforeReplacement`, so a replace-and-copy that missed
     /// the clipboard still showed "applied" on CI (no activation notifications to dismiss the
     /// first toast) while the failure waited off-screen.
+    ///
+    /// Without a `tone`, the symbol decides; see `Tone.implied(bySymbol:)`. Name the tone when a
+    /// refusal uses a neutral symbol, or a routine message uses a warning one.
     static func show(
         _ message: String,
         detail: String? = nil,
         symbol: String = "checkmark.circle.fill",
-        tone: Tone = .info,
+        tone: Tone? = nil,
         duration: TimeInterval? = nil,
         preempt: Bool = false,
         announce: Bool = true
     ) {
         let resolved = duration ?? self.duration(for: message, detail: detail)
+        let tone: Tone = tone ?? Tone.implied(bySymbol: symbol)
         guard Thread.isMainThread else {
             DispatchQueue.main.async {
                 show(

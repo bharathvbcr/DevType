@@ -1158,7 +1158,11 @@ final class SecretManagementTests: XCTestCase {
         _ = emptyManager.view
         XCTAssertFalse(checklistStore.isSecretVaultConfigured)
         XCTAssertTrue(emptyManager.isSetupBannerVisibleForTesting)
-        XCTAssertTrue(emptyManager.enableProtectionButtonForTesting.isHidden)
+        // Setting a login password is offered but never required.
+        XCTAssertEqual(
+            emptyManager.enableProtectionButtonForTesting.title,
+            LocalizationManager.shared.s("secret.setupHint.openSettings")
+        )
         XCTAssertFalse(emptyManager.bannerAddSecretButtonForTesting.isHidden)
 
         let populatedManager = SecretManagerViewController(

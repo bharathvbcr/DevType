@@ -36,12 +36,11 @@
 "secrets.setup.title" = "보관함 설정 완료";
 "secrets.setup.step.biometry" = "1. %@ 보호 켜기";
 "secrets.setup.step.password" = "1. 암호 보호 켜기";
-"secrets.setup.step.unavailable" = "1. 생체 인식 보호(이 Mac에서는 필요 없음)";
+"secrets.setup.step.unavailable" = "1. 비밀을 보호하고 백업하고 동기화하려면 Mac 로그인 암호 설정";
 "secrets.setup.step.addSecret" = "2. 첫 번째 비밀 추가";
 "secrets.setup.action.turnOnBiometry" = "%@ 켜기";
 "secrets.setup.action.turnOn" = "켜기";
 "secrets.setup.done" = "완료";
-"secrets.setup.notRequired" = "필요 없음";
 "secrets.add" = "비밀 추가";
 "secrets.edit" = "비밀 편집";
 "secrets.save" = "비밀 저장";
@@ -1148,3 +1147,6 @@
 "vault.status.locked" = "잠김";
 "vault.recovery.unlockKeychain" = "키체인 잠금 해제…";
 "vault.recovery.unlocked" = "로그인 키체인의 잠금을 해제했습니다.";
+"secrets.setup.recommended" = "권장";
+"secrets.backup.status.unsynced.one" = "동기화 보관함에 있는지 확인되지 않았고 백업도 없는 비밀이 %@개 있습니다. 지금 동기화하거나 보관함을 내보내세요.";
+"secrets.backup.status.unsynced.other" = "동기화 보관함에 있는지 확인되지 않았고 백업도 없는 비밀이 %@개 있습니다. 지금 동기화하거나 보관함을 내보내세요.";

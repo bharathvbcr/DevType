@@ -282,6 +282,7 @@ extension AppDelegate {
             ToastPanel.show(
                 LocalizationManager.shared.s(key),
                 symbol: copied ? "doc.on.clipboard.fill" : "exclamationmark.triangle.fill",
+                tone: .warning,
                 preempt: true
             )
         }
@@ -294,6 +295,7 @@ extension AppDelegate {
             ToastPanel.show(
                 LocalizationManager.shared.s(key),
                 symbol: copied ? "doc.on.clipboard.fill" : "exclamationmark.triangle.fill",
+                tone: .warning,
                 preempt: true
             )
         }

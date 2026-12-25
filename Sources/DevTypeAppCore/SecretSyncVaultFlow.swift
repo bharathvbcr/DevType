@@ -22,6 +22,7 @@ enum SecretSyncVaultFlow {
         gate: BiometricGate = .shared,
         iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         perform: SyncPerform? = nil,
         onCompleted: @escaping () -> Void
@@ -39,10 +40,13 @@ enum SecretSyncVaultFlow {
                 onCompleted()
             case .failed(let reason):
                 onCompleted()
-                DevTypeAlert.warn(
+                SecretSetupRefusal.present(
                     title: loc.s("secrets.syncVault.title"),
-                    message: reason,
-                    window: window
+                    reason: reason,
+                    gate: gate,
+                    window: window,
+                    loc: loc,
+                    settingsOpener: settingsOpener
                 )
             case .authorized:
                 let mode: VaultPassphraseSheetController.Mode = hasExistingVault
@@ -142,11 +146,20 @@ enum SecretSyncVaultFlow {
         case missingValues(count: Int)
         /// This Mac's own vault cannot be read, so the sync vault may be the only usable copy.
         case unreadableLocalVault
+        /// Another Mac changed the vault since this one last read it. A listed secret then has a
+        /// value here, but maybe not the newest one.
+        case unseenChanges
 
-        static func evaluate(isUnlocked: Bool, missingValueCount: Int, localVaultNeedsRecovery: Bool) -> DisableRisk {
+        static func evaluate(
+            isUnlocked: Bool,
+            missingValueCount: Int,
+            localVaultNeedsRecovery: Bool,
+            hasUnseenChanges: Bool = false
+        ) -> DisableRisk {
             if missingValueCount > 0 { return .missingValues(count: missingValueCount) }
             if localVaultNeedsRecovery { return .unreadableLocalVault }
-            return isUnlocked ? .none : .lockedVault
+            if !isUnlocked { return .lockedVault }
+            return hasUnseenChanges ? .unseenChanges : .none
         }
 
         func message(loc: LocalizationManager) -> String {
@@ -155,6 +168,7 @@ enum SecretSyncVaultFlow {
             case .lockedVault: return loc.s("secrets.syncVault.disable.message.locked")
             case .missingValues(let count): return loc.s("secrets.syncVault.disable.message.missing", "\(count)")
             case .unreadableLocalVault: return loc.s("secrets.syncVault.disable.message.unreadable")
+            case .unseenChanges: return loc.s("secrets.syncVault.disable.message.changed")
             }
         }
     }
@@ -167,13 +181,20 @@ enum SecretSyncVaultFlow {
         secretStore: SecretStore
     ) -> DisableRisk {
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
+        let hasUnseenChanges = SecretSyncVault.mayHoldUnseenChanges(in: packageURL)
         guard !secretIDs.isEmpty else {
-            return .evaluate(isUnlocked: isUnlocked, missingValueCount: 0, localVaultNeedsRecovery: false)
+            return .evaluate(
+                isUnlocked: isUnlocked,
+                missingValueCount: 0,
+                localVaultNeedsRecovery: false,
+                hasUnseenChanges: hasUnseenChanges
+            )
         }
         return .evaluate(
             isUnlocked: isUnlocked,
             missingValueCount: secretIDs.filter { !secretStore.hasSecret(for: $0) }.count,
-            localVaultNeedsRecovery: secretStore.isKeychainLocked() || secretStore.vaultHealth().needsRecovery
+            localVaultNeedsRecovery: secretStore.isKeychainLocked() || secretStore.vaultHealth().needsRecovery,
+            hasUnseenChanges: hasUnseenChanges
         )
     }
 
@@ -192,9 +213,18 @@ enum SecretSyncVaultFlow {
         onSyncFirst: (() -> Void)? = nil,
         onCompleted: @escaping () -> Void
     ) {
-        let performDisable = {
-            coordinator.disableSync(in: packageURL, secretStore: secretStore) { outcome in
+        /// Unless the user already accepted a loss, the vault is checked again as it is deleted:
+        /// another Mac's change can arrive while the confirmation is open.
+        func performDisable(acceptingLoss: Bool) {
+            coordinator.disableSync(
+                in: packageURL,
+                secretStore: secretStore,
+                refusingUnseenChanges: !acceptingLoss
+            ) { outcome in
                 switch outcome {
+                case .failure(SecretSyncVault.SyncError.unseenVaultChanges):
+                    present(.unseenChanges)
+                    return
                 case .success:
                     ToastPanel.show(
                         loc.s("secrets.syncVault.disable.success"),
@@ -210,7 +240,7 @@ enum SecretSyncVaultFlow {
                 onCompleted()
             }
         }
-        let present: (DisableRisk) -> Void = { risk in
+        func present(_ risk: DisableRisk) {
             guard risk != .none else {
                 DevTypeAlert.confirm(
                     title: loc.s("secrets.syncVault.disable.title"),
@@ -220,7 +250,7 @@ enum SecretSyncVaultFlow {
                     style: .warning,
                     window: window,
                     onCancel: onCompleted,
-                    onConfirm: performDisable
+                    onConfirm: { performDisable(acceptingLoss: false) }
                 )
                 return
             }
@@ -232,7 +262,7 @@ enum SecretSyncVaultFlow {
                 choices.append((loc.s(title), onSyncFirst))
             }
             choices.append((loc.s("common.cancel"), onCompleted))
-            choices.append((loc.s("secrets.syncVault.disable.anyway"), performDisable))
+            choices.append((loc.s("secrets.syncVault.disable.anyway"), { performDisable(acceptingLoss: true) }))
             DevTypeAlert.present(
                 title: loc.s("secrets.syncVault.disable.title"),
                 message: risk.message(loc: loc),
@@ -270,6 +300,7 @@ enum SecretSyncVaultFlow {
         gate: BiometricGate = .shared,
         iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onCompleted: @escaping () -> Void
     ) {
@@ -327,10 +358,13 @@ enum SecretSyncVaultFlow {
                 onCompleted()
             case .failed(let reason):
                 onCompleted()
-                DevTypeAlert.warn(
+                SecretSetupRefusal.present(
                     title: loc.s("secrets.syncVault.changePassphrase.title"),
-                    message: reason,
-                    window: window
+                    reason: reason,
+                    gate: gate,
+                    window: window,
+                    loc: loc,
+                    settingsOpener: settingsOpener
                 )
             case .authorized:
                 let controller = VaultPassphraseSheet.present(
@@ -566,7 +600,7 @@ enum SecretSyncVaultFlow {
         case .vaultRecoveryRequired:
             return loc.s("secrets.vault.restore.needsReset")
         case .missingPackage, .secretStoreWriteFailed, .libraryCommitFailed,
-             .keyDerivationFailed, .encryptionFailed, .ioFailed:
+             .keyDerivationFailed, .encryptionFailed, .ioFailed, .unseenVaultChanges:
             return loc.s("secrets.vault.error.generic")
         }
     }

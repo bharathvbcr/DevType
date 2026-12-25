@@ -69,7 +69,8 @@ struct ActivityTransitionTracker {
     ///
     /// Launch has its own recovery routing, so the first observation says nothing. Neither does an
     /// unfinished setup, where a missing permission is expected, nor Post Events alone, which
-    /// limits insertion without stopping expansion.
+    /// limits insertion without stopping expansion. A return is reported only once the event tap
+    /// runs: macOS can still refuse it to this process, and a paused engine leaves it stopped.
     mutating func expansionLoss(
         for status: PermissionCoordinator.Status,
         isSetupComplete: Bool
@@ -78,17 +79,16 @@ struct ActivityTransitionTracker {
         let wasBlocked = lastExpansionBlocked
         let isBlocked = snapshot.blocksDefaultEventTap
         lastExpansionBlocked = isBlocked
-        guard let wasBlocked, wasBlocked != isBlocked else { return nil }
 
         if isBlocked {
-            guard isSetupComplete else { return nil }
+            guard wasBlocked == false, isSetupComplete else { return nil }
             hasReportedExpansionLoss = true
             var missing: [PermissionKind] = []
             if !snapshot.canUseAX { missing.append(.accessibility) }
             if !snapshot.canListenTap { missing.append(.inputMonitoring) }
             return .lost(missing)
         }
-        guard hasReportedExpansionLoss else { return nil }
+        guard hasReportedExpansionLoss, status.tapRunning else { return nil }
         hasReportedExpansionLoss = false
         return .restored
     }

@@ -48,7 +48,9 @@ public actor MicrophoneLevelTester {
     private let openInput: @Sendable () throws -> any CaptureInput
     private let duration: Duration
     private let pollInterval: Duration
-    private var isRunning = false
+    /// The run that owns the microphone. Raised once that run is cancelled, which is some time
+    /// before it has closed the input and returned the lease.
+    private var currentRunCancelled: OneWayFlag?
 
     init(
         arbitrator: VoiceAudioArbitrator = .shared,
@@ -68,12 +70,25 @@ public actor MicrophoneLevelTester {
 
     /// Runs one test. `onLevel` gets the peak (0...1) of each batch of audio, on this actor.
     public func run(onLevel: @escaping @Sendable (Float) -> Void) async -> Outcome {
-        guard !isRunning else { return .busy }
+        // A stopped run still has to close the microphone. That is a moment's wait, not a conflict.
+        while let currentRunCancelled {
+            guard currentRunCancelled.isRaised else { return .busy }
+            try? await Task.sleep(for: pollInterval)
+            guard !Task.isCancelled else { return .stopped }
+        }
         guard hasPermission() else { return .notPermitted }
         guard hasInputDevice() else { return .noDevice }
-        isRunning = true
-        defer { isRunning = false }
+        let cancelled = OneWayFlag()
+        currentRunCancelled = cancelled
+        defer { currentRunCancelled = nil }
+        return await withTaskCancellationHandler {
+            await listenWithLease(onLevel: onLevel)
+        } onCancel: {
+            cancelled.raise()
+        }
+    }
 
+    private func listenWithLease(onLevel: @Sendable (Float) -> Void) async -> Outcome {
         // Refuse rather than queue. The arbitrator serves a queued capture first, so a test that
         // waited behind a dictation would open the microphone after the user moved on, and one
         // that asked during Read Aloud would cut it off.
@@ -153,7 +168,7 @@ public actor MicrophoneLevelTester {
     }
 }
 
-/// Raised once from whichever thread the engine reports a device change on.
+/// Raised once, from any thread: a device change or a cancellation.
 private final class OneWayFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var raised = false

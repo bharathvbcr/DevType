@@ -50,6 +50,25 @@ final class ActivityTransitionTrackerTests: XCTestCase {
         XCTAssertNil(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true))
     }
 
+    func testExpansionIsNotReportedRestoredUntilTheTapRuns() {
+        var tracker = ActivityTransitionTracker()
+        let denied = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: true)
+        let running = status(snapshot: healthy, tapRunning: true)
+        let grantedButStopped = status(snapshot: healthy, tapRunning: false)
+
+        XCTAssertNil(tracker.expansionLoss(for: running, isSetupComplete: true))
+        XCTAssertEqual(
+            tracker.expansionLoss(for: status(snapshot: denied, tapRunning: false), isSetupComplete: true),
+            .lost([.accessibility])
+        )
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertEqual(tracker.expansionLoss(for: running, isSetupComplete: true), .restored)
+        // Pausing and resuming later is not a loss of permission.
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertNil(tracker.expansionLoss(for: running, isSetupComplete: true))
+    }
+
     func testExpansionLossIgnoresLaunchUnfinishedSetupAndPostEvents() {
         let none = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         let noPostEvents = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)

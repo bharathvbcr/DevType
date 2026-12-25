@@ -461,9 +461,12 @@ public final class SecretSyncCoordinator {
         }
     }
 
+    /// With `refusingUnseenChanges`, fails with `.unseenVaultChanges` and keeps a vault that
+    /// another Mac changed since this one last read it.
     public func disableSync(
         in packageURL: URL,
         secretStore: SecretStore? = nil,
+        refusingUnseenChanges: Bool = false,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
@@ -472,11 +475,19 @@ public final class SecretSyncCoordinator {
             guard let self else { return }
             self.publishState(.syncing)
             let outcome = Result<Void, Error> {
-                try SecretSyncVault.disableSync(in: packageURL, secretStore: resolvedSecretStore)
+                try SecretSyncVault.disableSync(
+                    in: packageURL,
+                    secretStore: resolvedSecretStore,
+                    refusingUnseenChanges: refusingUnseenChanges
+                )
             }
             switch outcome {
             case .success:
                 self.tombstoneStore.clearTombstones(for: packageURL)
+                SecretBackupPreferences(defaults: self.store.deviceDefaults).forgetSyncedCopy(in: packageURL)
+                self.publishState(.idle)
+            case .failure(SecretSyncVault.SyncError.unseenVaultChanges):
+                // Not a sync failure: nothing was touched, and the caller asks the user again.
                 self.publishState(.idle)
             case .failure(let error):
                 self.publishState(.error(error as? SecretSyncVault.SyncError))

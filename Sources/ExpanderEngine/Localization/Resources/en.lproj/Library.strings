@@ -36,12 +36,11 @@
 "secrets.setup.title" = "Finish Vault Setup";
 "secrets.setup.step.biometry" = "1. Turn on %@ protection";
 "secrets.setup.step.password" = "1. Turn on password protection";
-"secrets.setup.step.unavailable" = "1. Biometric protection (not required on this Mac)";
+"secrets.setup.step.unavailable" = "1. Set a Mac login password to protect, back up, and sync secrets";
 "secrets.setup.step.addSecret" = "2. Add your first secret";
 "secrets.setup.action.turnOnBiometry" = "Turn On %@";
 "secrets.setup.action.turnOn" = "Turn On";
 "secrets.setup.done" = "Done";
-"secrets.setup.notRequired" = "Not required";
 "secrets.add" = "Add Secret";
 "secrets.edit" = "Edit Secret";
 "secrets.save" = "Save Secret";
@@ -1192,3 +1191,6 @@
 "vault.status.locked" = "Locked";
 "vault.recovery.unlockKeychain" = "Unlock Keychain…";
 "vault.recovery.unlocked" = "Login keychain unlocked.";
+"secrets.setup.recommended" = "Recommended";
+"secrets.backup.status.unsynced.one" = "%@ secret is not confirmed in your sync vault and has no backup. Sync now or export the vault.";
+"secrets.backup.status.unsynced.other" = "%@ secrets are not confirmed in your sync vault and have no backup. Sync now or export the vault.";

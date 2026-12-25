@@ -495,6 +495,7 @@ extension AppDelegate {
             ToastPanel.show(
                 loc.s("palette.delivery.mutedRefused"),
                 symbol: "speaker.slash.fill",
+                tone: .warning,
                 preempt: true
             )
             return false
@@ -505,6 +506,7 @@ extension AppDelegate {
             ToastPanel.show(
                 loc.s("palette.delivery.outOfScopeRefused"),
                 symbol: "nosign",
+                tone: .warning,
                 preempt: true
             )
             return false

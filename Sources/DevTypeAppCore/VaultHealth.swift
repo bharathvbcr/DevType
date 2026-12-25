@@ -111,6 +111,8 @@ extension BackupStatus {
             return nil
         case .syncedCopy:
             return loc.s("secrets.backup.status.syncedCopy")
+        case .unsynced(let count):
+            return loc.p("secrets.backup.status.unsynced", count: count, "\(count)")
         case .never:
             return loc.s("secrets.backup.status.never")
         case .stale(let count):

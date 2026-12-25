@@ -1164,9 +1164,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private func refreshSecretBackupStatus() {
         let status = BackupStatus.evaluate(
-            secretUpdatedAt: store.loadSecrets().map(\.updatedAt),
-            lastExportDate: SecretBackupPreferences(defaults: defaults).lastExportDate,
-            hasSyncVault: store.activePackageURL.map(SecretSyncVault.hasSyncVault(in:)) ?? false
+            secrets: store.loadSecrets(),
+            in: store,
+            preferences: SecretBackupPreferences(defaults: defaults)
         )
         let text = status.statusText(loc: loc)
         secretBackupStatusLabel.stringValue = text ?? ""

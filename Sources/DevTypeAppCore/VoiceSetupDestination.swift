@@ -7,6 +7,8 @@ public enum VoiceSetupDestination: Equatable, Sendable {
     case systemSettings(PermissionKind)
     /// DevType's own Voice pane: keys, models, consent and engine choice.
     case voicePreferences
+    /// The Sound pane in System Settings, where the input device is chosen.
+    case soundSettings
 
     @MainActor
     static func open(_ destination: VoiceSetupDestination) {
@@ -23,6 +25,8 @@ public enum VoiceSetupDestination: Equatable, Sendable {
             }
         case .voicePreferences:
             (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .voice)
+        case .soundSettings:
+            SystemSettingsPaneOpener.shared.open(.sound)
         }
     }
 }

@@ -36,12 +36,11 @@
 "secrets.setup.title" = "ボールトのセットアップを完了";
 "secrets.setup.step.biometry" = "1. %@ 保護をオンにする";
 "secrets.setup.step.password" = "1. パスワード保護をオンにする";
-"secrets.setup.step.unavailable" = "1. 生体認証保護（この Mac では不要）";
+"secrets.setup.step.unavailable" = "1. シークレットの保護、バックアップ、同期のために Mac のログインパスワードを設定";
 "secrets.setup.step.addSecret" = "2. 最初のシークレットを追加";
 "secrets.setup.action.turnOnBiometry" = "%@ をオンにする";
 "secrets.setup.action.turnOn" = "オンにする";
 "secrets.setup.done" = "完了";
-"secrets.setup.notRequired" = "不要";
 "secrets.add" = "シークレットを追加";
 "secrets.edit" = "シークレットを編集";
 "secrets.save" = "シークレットを保存";
@@ -1148,3 +1147,6 @@
 "vault.status.locked" = "ロック中";
 "vault.recovery.unlockKeychain" = "キーチェーンのロックを解除…";
 "vault.recovery.unlocked" = "ログインキーチェーンのロックを解除しました。";
+"secrets.setup.recommended" = "推奨";
+"secrets.backup.status.unsynced.one" = "同期ボールトにあることを確認できず、バックアップもないシークレットが%@件あります。今すぐ同期するか、ボールトを書き出してください。";
+"secrets.backup.status.unsynced.other" = "同期ボールトにあることを確認できず、バックアップもないシークレットが%@件あります。今すぐ同期するか、ボールトを書き出してください。";

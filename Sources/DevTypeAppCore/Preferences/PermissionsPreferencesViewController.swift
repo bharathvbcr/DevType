@@ -134,13 +134,19 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
 
     static let liveRequest: (PermissionKind) -> Void = { kind in
         switch kind {
-        case .accessibility: PermissionRequester.shared.requestAccessibility()
-        case .inputMonitoring: PermissionRequester.shared.requestInputMonitoring()
-        case .postEvent: PermissionRequester.shared.requestPostEvent()
+        // The coordinator remembers these two requests, so it can recommend a relaunch when macOS
+        // keeps the grant from this process. Noting a result also refreshes it.
+        case .accessibility:
+            let result = PermissionRequester.shared.requestAccessibility()
+            PermissionCoordinator.shared.noteAccessibilityRequestResult(preflightGranted: result.preflightGranted)
+        case .inputMonitoring:
+            let result = PermissionRequester.shared.requestInputMonitoring()
+            PermissionCoordinator.shared.noteListenRequestResult(preflightGranted: result.preflightGranted)
+        case .postEvent:
+            PermissionRequester.shared.requestPostEvent()
+            PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
         case .microphone, .speechRecognition: break // Asked for by the voice section.
         }
-        // A new grant can start the event tap now rather than at the next poll.
-        PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
     }
 
     /// A permission changed while this tab was in front, so status shown elsewhere is stale.
@@ -152,6 +158,8 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
     private let requestHandler: (PermissionKind) -> Void
     private let settingsOpener: SettingsOpener
     private let loginItem: LoginItemControlling
+    /// The last answer from macOS, so that status refreshes do not wait on another process.
+    private var loginItemState: LoginItemState?
     private let canRegisterLoginItem: Bool
     private let openRecovery: () -> Void
     private let openSetup: () -> Void
@@ -341,7 +349,10 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
 
     override var refreshesOnSelect: Bool { true }
 
+    /// Re-reads everything, the login item included: on open, on select and when the app activates.
     override func reload() {
+        guard isViewLoaded else { return }
+        loginItemState = loginItem.state
         refreshPermissions()
     }
 
@@ -360,14 +371,17 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
 
     var isLiveRefreshRunningForTesting: Bool { liveRefresh.isRunning }
 
-    /// Re-reads every permission and the login item. Safe to call while the tab is hidden.
+    /// Re-reads every permission and keeps the login item as `reload()` last read it. Runs on each
+    /// status change, and is safe to call while the tab is hidden.
     func refreshPermissions() {
         guard isViewLoaded else { return }
+        let loginItemState = self.loginItemState ?? loginItem.state
+        self.loginItemState = loginItemState
         let snapshot = snapshotProvider()
         let model = PermissionOverviewModel(
             snapshot: snapshot,
             display: displayProvider(snapshot),
-            loginItem: loginItem.state,
+            loginItem: loginItemState,
             canRegisterLoginItem: canRegisterLoginItem,
             requested: requested
         )
@@ -529,7 +543,7 @@ final class PermissionsPreferencesViewController: PreferencesPaneViewController 
             loginFeedbackLabel.isHidden = false
             DevTypeAccessibility.announce(message)
         }
-        refreshPermissions()
+        reload()
         if let row = model?.row(.openAtLogin), row.status != .off {
             DevTypeAccessibility.announce("\(title(for: .openAtLogin)): \(statusText(row))")
         }

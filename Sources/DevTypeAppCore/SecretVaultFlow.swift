@@ -52,6 +52,7 @@ enum SecretVaultFlow {
         gate: BiometricGate = .shared,
         loc: LocalizationManager = .shared,
         backupPreferences: SecretBackupPreferences = SecretBackupPreferences(),
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onFinished: (() -> Void)? = nil
     ) {
@@ -73,10 +74,13 @@ enum SecretVaultFlow {
                 onFinished?()
             case .failed(let reason):
                 onFinished?()
-                DevTypeAlert.warn(
+                SecretSetupRefusal.present(
                     title: loc.s("secrets.vault.export.title"),
-                    message: reason,
-                    window: window
+                    reason: reason,
+                    gate: gate,
+                    window: window,
+                    loc: loc,
+                    settingsOpener: settingsOpener
                 )
             case .authorized:
                 promptNewPassphrase(
@@ -170,7 +174,8 @@ enum SecretVaultFlow {
     }
 
     /// Exports and writes the vault, recording the backup only once the file is written. The
-    /// recorded date is from before the first read, so an edit made meanwhile counts as changed.
+    /// recorded date and versions are from before the first read, so an edit made meanwhile counts
+    /// as changed.
     static func writeExport(
         to url: URL,
         store: SnippetStore,
@@ -181,6 +186,7 @@ enum SecretVaultFlow {
         now: () -> Date = Date.init
     ) throws {
         let startedAt = now()
+        let secrets = store.loadSecrets()
         let data = try SecretVaultBackup.exportVault(
             snippetStore: store,
             secretStore: secretStore,
@@ -188,7 +194,7 @@ enum SecretVaultFlow {
             iterations: iterations
         )
         try SecretVaultBackup.writeEncryptedVault(data, to: url)
-        backupPreferences.recordExport(startedAt: startedAt)
+        backupPreferences.recordExport(startedAt: startedAt, secrets: secrets)
     }
 
     // MARK: - Restore

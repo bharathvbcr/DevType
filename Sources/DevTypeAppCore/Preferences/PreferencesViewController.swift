@@ -738,7 +738,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         voice.reload()
         shownVoicePermissionSignature = VoicePermissionStatus.live().signature
         homeViewController?.refresh()
-        permissions.refreshPermissions()
+        permissions.reload()
         general.refreshLoginItem()
         refreshEngineStatus()
     }

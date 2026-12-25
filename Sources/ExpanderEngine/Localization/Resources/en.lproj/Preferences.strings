@@ -106,7 +106,7 @@
 "secrets.syncVault.unlockButton" = "Unlock & Sync Secrets…";
 "secrets.syncVault.syncNowButton" = "Sync Now";
 "secrets.syncVault.syncNow.toast" = "Secrets synced";
-"secrets.syncVault.authUnavailable" = "Touch ID or a Mac login password is required to unlock or enable encrypted secret sync.";
+"secrets.syncVault.authUnavailable" = "Encrypted secret sync needs Touch ID or a Mac login password. Set a login password in System Settings, under Touch ID & Password (Login Password on a Mac without Touch ID), then try again.";
 "secrets.syncVault.authReason" = "Authorize access to your secrets for encrypted package sync.";
 "secrets.syncVault.note.requiresPackage" = "Move or link your library as a .devtype package first to enable optional passphrase-encrypted secret sync.";
 "secrets.syncVault.note.off" = "Off by default. When enabled, secrets are sealed with your passphrase inside secrets.syncvault in the .devtype package. Your passphrase is never stored on disk.";
@@ -987,3 +987,4 @@
 "secrets.syncVault.changePassphrase.failed" = "The passphrase could not be changed. The sync vault still opens with the old passphrase.";
 "secrets.syncVault.forgotPassphrase" = "Forgot it? On a Mac that still has your secrets, turn Encrypted Secret Sync off and on again to set a new passphrase.";
 "secrets.syncVault.locked.banner" = "Some secrets have no value on this Mac. Their values may be in your library's encrypted sync vault, which is locked here.";
+"secrets.syncVault.disable.message.changed" = "The sync vault changed since this Mac last read it, probably on another Mac. Turning sync off deletes the vault for every Mac that uses this library, so newer values in it may be lost. Sync first to bring them here.";

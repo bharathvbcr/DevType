@@ -160,6 +160,8 @@ public enum SecretSyncVault {
         case libraryCommitFailed
         case missingPackage
         case ioFailed
+        /// Turning sync off was refused: the vault holds changes this Mac has not read.
+        case unseenVaultChanges
     }
 
     // MARK: - In-Memory Session & Local Tombstones
@@ -489,6 +491,14 @@ public enum SecretSyncVault {
         return onDisk != lastKnownVaultDigest(for: packageURL)
     }
 
+    /// Returns `true` when `secrets.syncvault` is not the file this session last read or wrote, so
+    /// deleting it could lose another Mac's change. A vault that cannot be read counts too.
+    public static func mayHoldUnseenChanges(in packageURL: URL) -> Bool {
+        guard hasSyncVault(in: packageURL) else { return false }
+        guard let onDisk = currentVaultDigest(in: packageURL) else { return true }
+        return onDisk != lastKnownVaultDigest(for: packageURL)
+    }
+
     static func resetSessionForTesting() {
         sessionLock.lock()
         unlockedPassphrasesByPackagePath.removeAll()
@@ -755,8 +765,18 @@ public enum SecretSyncVault {
 
     /// Removes `secrets.syncvault` from `packageURL` without touching any local secrets in
     /// `ConsolidatedSecretBackingStore` or `SnippetStore`.
-    public static func disableSync(in packageURL: URL, secretStore: SecretStore) throws {
+    ///
+    /// With `refusingUnseenChanges`, throws `.unseenVaultChanges` instead of deleting a vault that
+    /// changed since this session last read it.
+    public static func disableSync(
+        in packageURL: URL,
+        secretStore: SecretStore,
+        refusingUnseenChanges: Bool = false
+    ) throws {
         try serializedReconciliation {
+            if refusingUnseenChanges, mayHoldUnseenChanges(in: packageURL) {
+                throw SyncError.unseenVaultChanges
+            }
             try removeSyncVault(in: packageURL)
             clearTombstones(for: packageURL, secretStore: secretStore)
         }
@@ -1163,6 +1183,10 @@ public enum SecretSyncVault {
         } else if let remoteVaultDigest {
             rememberVaultDigest(remoteVaultDigest, for: packageURL)
         }
+        SecretBackupPreferences(defaults: snippetStore.deviceDefaults).recordSyncedCopy(
+            SecretVersions(plan.mergedRecords.compactMap(\.secret)),
+            in: packageURL
+        )
 
         pruneCarriedTombstones(
             mergedTombstones,

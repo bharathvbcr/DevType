@@ -219,6 +219,23 @@ final class PermissionsPreferencesTests: XCTestCase {
         XCTAssertEqual(login.settingsOpenCount, 1)
     }
 
+    func testStatusRefreshesDoNotReadTheLoginItem() {
+        let system = FakeSystem()
+        let login = FakeLoginItem(.disabled)
+        let pane = makePane(system, login: login)
+        let readsAfterLoading = login.stateReadCount
+
+        pane.refreshPermissions()
+        system.snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        pane.tickLiveRefreshForTesting()
+        XCTAssertEqual(pane.model?.row(.inputMonitoring)?.status, .missing)
+        XCTAssertEqual(login.stateReadCount, readsAfterLoading)
+
+        login.state = .enabled // Changed in System Settings, read when the app activates.
+        pane.reload()
+        XCTAssertEqual(pane.statusLabelForTesting(.openAtLogin)?.stringValue, loc.s("login.state.on"))
+    }
+
     func testLoginItemFailureIsShownInTheCard() throws {
         let login = FakeLoginItem(.notFound)
         login.failsToChange = true
