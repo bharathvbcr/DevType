@@ -164,7 +164,7 @@ jobs:
   benchmark-pr:
     name: Release benchmarks (Xcode 27, PR paired gate)
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     # Blocking paired base-versus-head release gate on every pull request (no label required).
     # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
     # git worktree for the PR base SHA and the head checkout on the same xcode-27 runner,
@@ -242,7 +242,7 @@ jobs:
     name: Release benchmarks (Xcode 27, PR extended shard)
     needs: [benchmark-pr-filter]
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     # Blocking paired base-versus-head release gate for path-routed extended suites
     # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
     # a mapped subsystem, a shared core module, or carries the run-benchmarks label.

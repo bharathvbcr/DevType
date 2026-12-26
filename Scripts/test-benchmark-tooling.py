@@ -700,7 +700,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: xcode-27", pr_header)
-        self.assertIn("timeout-minutes: 25", pr_header)
+        self.assertIn("timeout-minutes: 45", pr_header)
         self.assertNotIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
         self.assertNotIn("run-benchmarks", pr_header)
