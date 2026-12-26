@@ -145,6 +145,33 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertNil(fixture.manager.parkedFocus)
     }
 
+    func testFocusReturnsWhenOtherControlsAreSetToTheValueTheyAlreadyHave() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        XCTAssertTrue(fixture.window.makeFirstResponder(fixture.request))
+        fixture.request.isEnabled = false
+        fixture.request.isEnabled = false
+        fixture.next.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.preferred)
+
+        fixture.request.isEnabled = true
+        fixture.next.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.request)
+    }
+
+    func testFocusStaysOnAControlSwitchedOffAndOnInTheSameTurn() {
+        let fixture = makeFocusFixture()
+        defer { fixture.window.close() }
+        XCTAssertTrue(fixture.window.makeFirstResponder(fixture.request))
+        fixture.request.isEnabled = false
+        fixture.request.isEnabled = true
+        flushMainQueue()
+        XCTAssertTrue(fixture.window.firstResponder === fixture.request)
+        XCTAssertNil(fixture.manager.parkedFocus)
+    }
+
     func testFocusGoesToTheNextControlWhenTheOriginalIsGone() {
         let fixture = makeFocusFixture()
         defer { fixture.window.close() }

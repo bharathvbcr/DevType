@@ -424,7 +424,7 @@ final class WindowFocusManager {
                             return
                         }
                         guard change.oldValue != change.newValue else {
-                            self?.focusedWhenDisabled = nil
+                            self?.forgetFocusBeforeChange(of: control)
                             return
                         }
                         self?.scheduleRebuild()
@@ -473,14 +473,25 @@ final class WindowFocusManager {
         focusedWhenDisabled = control
     }
 
+    /// A control that was enabled and still is was never about to lose focus. Any other control
+    /// that is set to the value it already had says nothing about the one that was noted.
+    private func forgetFocusBeforeChange(of control: NSControl) {
+        guard focusedWhenDisabled === control, control.isEnabled else { return }
+        focusedWhenDisabled = nil
+    }
+
     /// The control that has focus, or the one that just lost it to nobody by being disabled. When
-    /// another control has focus already, whoever moved it there has decided.
+    /// another control has focus already, whoever moved it there has decided. One that is enabled
+    /// again by now never left the loop, so no rescue would follow: it gets focus back here.
     private func takeFocusedViewBeforeRebuild() -> NSView? {
         let disabled = focusedWhenDisabled
         focusedWhenDisabled = nil
         guard let window else { return nil }
         let focused = KeyViewLoopCoordinator.resolvedFocusedView(in: window)
         if let focused, focused !== window.contentView { return focused }
+        if let disabled, disabled.window === window, KeyViewLoopCoordinator.isEligible(disabled) {
+            window.makeFirstResponder(disabled)
+        }
         return disabled ?? focused
     }
 

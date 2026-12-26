@@ -142,7 +142,8 @@ final class ActivityHistoryQuarantineTests: XCTestCase {
             includingPropertiesForKeys: nil
         ).filter { $0.lastPathComponent.contains("unreadable") }
         XCTAssertEqual(copies.count, 2)
-        let other = try XCTUnwrap(copies.first { $0 != firstAside })
+        // By name: the listing can spell the temporary folder as /private/var, not /var.
+        let other = try XCTUnwrap(copies.first { $0.lastPathComponent != firstAside.lastPathComponent })
         XCTAssertEqual(try Data(contentsOf: other), second)
         XCTAssertNotEqual(try? Data(contentsOf: storeURL), second)
     }
