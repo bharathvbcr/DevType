@@ -2019,6 +2019,9 @@ final class LiquidGlassBlobHUDView: NSView, ThemeReactive {
             return
         }
         let link = displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+        // The animation advances a fixed phase per frame: cap at 60 Hz so ProMotion displays
+        // neither run it at double speed nor redraw twice as often.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -2201,6 +2204,9 @@ final class FluidWaveVisualizerView: NSView, ThemeReactive {
             return
         }
         let link = displayLink(target: self, selector: #selector(displayLinkFired(_:)))
+        // The animation advances a fixed phase per frame: cap at 60 Hz so ProMotion displays
+        // neither run it at double speed nor redraw twice as often.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

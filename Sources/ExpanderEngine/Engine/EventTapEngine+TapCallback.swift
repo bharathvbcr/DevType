@@ -433,6 +433,23 @@ extension EventTapEngine {
         let allowPhysical = _allowPhysicalFallback
         contextLock.unlock()
 
+        // The proactive tail copies the whole 512-character context ring, and only a keystroke
+        // that may schedule a proactive completion reads it — a feature that defaults off.
+        // Resolve the handler before taking `lock`: the enabled provider must never run under it.
+        let proactiveHandler: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)?
+        if keyAction != .deleteLast, length > 0, !context.isMuted {
+            let (handler, enabledProvider) = lock.withLock {
+                (_onProactiveCompletionTriggered, _proactiveCompletionEnabledProvider)
+            }
+            if let handler, enabledProvider() {
+                proactiveHandler = handler
+            } else {
+                proactiveHandler = nil
+            }
+        } else {
+            proactiveHandler = nil
+        }
+
         let eventTime = now()
         lock.lock()
         if keyAction == .deleteLast {
@@ -478,7 +495,7 @@ extension EventTapEngine {
         // §2.3: hand the matcher `[Character]` directly. The old path built a `String` here that
         // `AbbreviationMatcher.match` immediately undid with `Array(buffer)`.
         let bufferCharacters = ringBuffer.makeArray()
-        let proactiveTail = String(proactiveContextBuffer.makeArray())
+        let proactiveTail = proactiveHandler == nil ? "" : String(proactiveContextBuffer.makeArray())
         let layoutSnapshot = allowPhysical ? layoutBuffer : LayoutBuffer.idle
         let lastUTF16Count = lastEventUTF16Count
         lock.unlock()
@@ -557,11 +574,12 @@ extension EventTapEngine {
                 prefixIndex: snapshotState.prefixIndex,
                 bundleID: context.bundleID
             )
-            if keyAction != .deleteLast, length > 0 {
+            if keyAction != .deleteLast, length > 0, let proactiveHandler {
                 scheduleProactiveCompletionIfEligible(
                     typedTail: proactiveTail,
                     lastCharacter: unicodeStr.last,
-                    context: context
+                    context: context,
+                    onTriggered: proactiveHandler
                 )
             }
             return Unmanaged.passUnretained(event)
@@ -789,16 +807,11 @@ extension EventTapEngine {
     private func scheduleProactiveCompletionIfEligible(
         typedTail: String,
         lastCharacter: Character?,
-        context: FrontmostContext
+        context: FrontmostContext,
+        onTriggered: @escaping @Sendable (ProactiveCompletionScheduleRequest) -> Void
     ) {
-        let (onTriggered, enabledProvider, allowedProvider) = lock.withLock {
-            (
-                _onProactiveCompletionTriggered,
-                _proactiveCompletionEnabledProvider,
-                _proactiveCompletionAllowedProvider
-            )
-        }
-        guard let onTriggered, enabledProvider() else { return }
+        // The tap callback already resolved the handler and the enabled provider for this key.
+        let allowedProvider = lock.withLock { _proactiveCompletionAllowedProvider }
         guard allowedProvider(context.bundleID ?? "") else { return }
         guard !context.isMuted else { return }
 
