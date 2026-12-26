@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
         require_report=args.require_report,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    output_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {output_path} ({doc['tag']}, {len(doc['benchmarks']['metrics'])} metrics)")
     return 0
 
