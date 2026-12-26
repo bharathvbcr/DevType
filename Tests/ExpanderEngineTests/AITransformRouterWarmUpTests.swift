@@ -85,11 +85,15 @@ final class AITransformRouterWarmUpTests: XCTestCase {
             await gate.wait()
             return .available
         }
+        let endpointReads = LockedCounter()
         let router = AITransformRouter(
             appleBackend: nil,
             localBackend: backend,
             providerModeProvider: { .localLLM },
-            endpointProvider: { endpoint },
+            endpointProvider: {
+                endpointReads.increment()
+                return endpoint
+            },
             isEnabledProvider: { true }
         )
 
@@ -97,7 +101,15 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         async let second = router.availability()
         async let third = router.availability()
 
+        // Hold the probe until all three have asked. The router reads the endpoint and joins the
+        // running probe in one actor step, and the probe can only finish on that actor, so three
+        // reads mean three joined. Releasing it on the first arrival let a late caller miss it.
         await gate.waitUntilEntered()
+        let deadline = Date().addingTimeInterval(10)
+        while endpointReads.count < 3, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(endpointReads.count, 3, "all three callers must ask while the probe is held")
         await gate.release()
 
         let results = await [first, second, third]
@@ -682,6 +694,19 @@ private final class CountingProbeBackend: AITransformBackend, @unchecked Sendabl
         }
         handle.attach(task)
         return handle
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int {
+        lock.withLock { value }
+    }
+
+    func increment() {
+        lock.withLock { value += 1 }
     }
 }
 

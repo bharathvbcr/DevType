@@ -469,6 +469,8 @@ final class BulkFindReplaceTests: XCTestCase {
             rtfdPath: "cloud.rtfd"
         )
 
+        // The scan calls `prefetchPackages` on its own queue while this test polls on the main thread.
+        let prefetchedPathsLock = NSLock()
         var prefetchedPaths: Set<String> = []
         let access = BulkFindReplaceRTFDAccess(
             isPackageEvicted: { $0 == "cloud.rtfd" },
@@ -477,7 +479,7 @@ final class BulkFindReplaceTests: XCTestCase {
                 return NSAttributedString(string: "Rich oldcorp.com")
             },
             prefetchPackages: { paths in
-                prefetchedPaths.formUnion(paths)
+                prefetchedPathsLock.withLock { prefetchedPaths.formUnion(paths) }
             },
             saveAttributedString: { _ in "saved.rtfd" },
             deletePackage: { _ in true }
@@ -513,7 +515,8 @@ final class BulkFindReplaceTests: XCTestCase {
         controller.scopeControl.sendAction(controller.scopeControl.action, to: controller.scopeControl.target)
 
         XCTAssertTrue(waitForCondition {
-            prefetchedPaths.contains("cloud.rtfd") && controller.currentPlan.matchedRTFDCount == 1
+            prefetchedPathsLock.withLock { prefetchedPaths.contains("cloud.rtfd") }
+                && controller.currentPlan.matchedRTFDCount == 1
         })
         XCTAssertEqual(controller.currentPlan.evictedRTFDCount, 1)
         XCTAssertFalse(controller.rtfdUndoWarningLabel.isHidden)

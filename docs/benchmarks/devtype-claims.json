@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "publishedVersion": "1.2.0",
-  "nextVersion": "1.5.0",
-  "tag": "v1.2.0",
+  "publishedVersion": "1.5.0",
+  "nextVersion": null,
+  "tag": "v1.5.0",
   "commit": "df1b3b7329f32df82ee10629c591ccb25a077c77",
   "generatedAt": "2026-12-24T20:38:40Z",
   "minMacOS": "14.0",
@@ -149,11 +149,11 @@
       "pattern": "\\bPermission Diagnostics\\b",
       "flags": "i",
       "domain": "capabilities",
-      "reason": "Retired menu item; use Status Menu -> Troubleshooting -> Diagnostics\u2026 or Permission Recovery\u2026"
+      "reason": "Retired menu item; use Status Menu -> Troubleshooting -> Diagnostics… or Permission Recovery…"
     },
     {
       "id": "retired-onboarding-verify-step",
-      "pattern": "(?:\u2192|->)\\s*Verify\\s*(?:\u2192|->)",
+      "pattern": "(?:→|->)\\s*Verify\\s*(?:→|->)",
       "flags": "i",
       "domain": "capabilities",
       "reason": "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify"
@@ -216,7 +216,7 @@
     },
     {
       "id": "unsourced-60-120ms",
-      "pattern": "~?\\s*60\\s*[-\u2013\u2014]\\s*120\\s*ms",
+      "pattern": "~?\\s*60\\s*[-–—]\\s*120\\s*ms",
       "flags": "i",
       "domain": "endToEndExpansionLatency",
       "reason": "Unsourced code comment figure (~60-120 ms), not a verified benchmark"

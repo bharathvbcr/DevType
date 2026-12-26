@@ -1,6 +1,6 @@
 cask "devtype" do
-  version "1.2.0"
-  sha256 "37724065edd6139cca7bd1a714bb7fe26807478c25038bc85c25bba50bc2d337"
+  version "1.5.0"
+  sha256 "1be39fc08f3b2286b84d1d3420a451cb3795a120ce224148ef51fa9b5b1c0641"
 
   url "https://github.com/bharathvbcr/DevType/releases/download/v#{version}/DevType-#{version}.dmg"
   name "DevType"
