@@ -60,7 +60,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
    - **In-app updates**: DevType checks GitHub Releases once a day by default (opt-out in **Preferences → General**). When an update is available, DevType can download it, verify its SHA-256 digest against the release, and stage it in place, keeping the previous build for rollback.
 3. Follow the permission setup for **Accessibility** and **Input Monitoring**. On ad-hoc signed upgrades, DevType detects version changes on launch and opens **Permission Recovery** automatically if macOS revoked prior grants. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
 4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
-5. Open **Preferences → Hotkeys** to review the palette, AI, voice, and Speak Selection shortcuts.
+5. Open **Preferences → Hotkeys** to review the palette, AI, and Speak Selection shortcuts, and **Preferences → Voice** to set up dictation and its shortcut.
 
 See [installation help](docs/USER_GUIDE.md#installation) for more details.
 
@@ -71,7 +71,8 @@ See [installation help](docs/USER_GUIDE.md#installation) for more details.
 | Snippets, palette, deterministic text tools, Secrets | macOS 14 or later; core expansion needs Accessibility and Input Monitoring |
 | Apple Foundation Models actions | macOS 26 or later, a compatible Mac, Apple Intelligence enabled, and an available system model |
 | Dictation | Microphone permission and a ready selected recognizer; Apple transcription and live previews also use Speech Recognition permission |
-| Local Whisper / local model correction | A ready loopback server and its model; setup may require downloads |
+| Local Whisper | A model that DevType downloads and verifies |
+| Local model correction | Apple Intelligence, or a ready loopback server and its model |
 | Gemini dictation | Your Google API key plus separate cloud-audio consent |
 
 App availability and model readiness are separate. Preferences reports the selected engine's current state; an OS version alone does not guarantee it can run.
@@ -92,7 +93,7 @@ These five global shortcuts are configurable in **Preferences → Hotkeys**, whi
 
 Trigger matching and deterministic text tools run locally. Apple Foundation Models actions use the on-device system model. DevType has no analytics or automatic update installation.
 
-Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive audio or transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
+Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
 
 Secret copies clear after 90 seconds only if DevType still owns the clipboard. Concealment markers request exclusion from compatible clipboard managers; they cannot prevent another app from retaining a copy. [Secrets design and limits →](SECRETS.md)
 

@@ -30,6 +30,13 @@ public final class ProcessIdentity {
     public static let lastKnownPathDefaultsKey = "devtype.permissions.lastKnownPath"
     public static let lastKnownDesignatedRequirementDefaultsKey = "devtype.permissions.lastKnownDesignatedRequirement"
     public static let accessibilityGrantedCDHashDefaultsKey = "devtype.permissions.accessibilityGrantedCDHash"
+    /// Set when DevType quits with Setup open, so the next launch returns to it. macOS offers to
+    /// quit and reopen an app after its Input Monitoring switch is turned on.
+    public static let reopenSetupOnLaunchDefaultsKey = "devtype.permissions.reopenSetupOnLaunch"
+    /// Permissions that were still off when Setup relaunched DevType to apply them.
+    public static let relaunchedToApplyDefaultsKey = "devtype.permissions.relaunchedToApply"
+    /// Set when the user chose to go on without Input Monitoring in Setup.
+    public static let continuedWithoutInputMonitoringDefaultsKey = "devtype.permissions.continuedWithoutInputMonitoring"
     /// Persisted inverse of `EventTapEngine.isEnabled` (user pause).
     public static let userPausedDefaultsKey = "devtype.engine.userPaused"
 
@@ -837,6 +844,50 @@ public final class ProcessIdentity {
 
     public static func isOnboardingDeferred(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: onboardingDeferredDefaultsKey)
+    }
+
+    /// Records that Setup was open when DevType quit.
+    public static func markReopenSetupOnLaunch(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: reopenSetupOnLaunchDefaultsKey)
+        DevTypeLog.identity.info("[Identity] reopenSetupOnLaunch=true")
+    }
+
+    /// Returns whether Setup should open on this launch, and forgets it so it happens once.
+    @discardableResult
+    public static func consumeReopenSetupOnLaunch(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.bool(forKey: reopenSetupOnLaunchDefaultsKey) else { return false }
+        defaults.removeObject(forKey: reopenSetupOnLaunchDefaultsKey)
+        return true
+    }
+
+    /// Records which permissions a relaunch is meant to apply. One that is still off afterwards may
+    /// be held back by an old entry in System Settings.
+    public static func markRelaunchedToApply(_ kinds: Set<PermissionKind>, defaults: UserDefaults = .standard) {
+        guard !kinds.isEmpty else {
+            defaults.removeObject(forKey: relaunchedToApplyDefaultsKey)
+            return
+        }
+        defaults.set(kinds.map { String(describing: $0) }.sorted(), forKey: relaunchedToApplyDefaultsKey)
+    }
+
+    /// Returns the permissions the last relaunch was meant to apply, and forgets them.
+    public static func consumeRelaunchedToApply(defaults: UserDefaults = .standard) -> Set<PermissionKind> {
+        guard let names = defaults.stringArray(forKey: relaunchedToApplyDefaultsKey) else { return [] }
+        defaults.removeObject(forKey: relaunchedToApplyDefaultsKey)
+        return Set(PermissionKind.allCases.filter { names.contains(String(describing: $0)) })
+    }
+
+    /// Remembers, or forgets, the user's choice to go on without Input Monitoring.
+    public static func setContinuedWithoutInputMonitoring(_ continued: Bool, defaults: UserDefaults = .standard) {
+        if continued {
+            defaults.set(true, forKey: continuedWithoutInputMonitoringDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: continuedWithoutInputMonitoringDefaultsKey)
+        }
+    }
+
+    public static func continuedWithoutInputMonitoring(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: continuedWithoutInputMonitoringDefaultsKey)
     }
 
     /// Returns the persisted onboarding posture, falling back gracefully for legacy defaults that

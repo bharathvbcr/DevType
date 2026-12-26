@@ -663,11 +663,12 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertTrue(submit.isEnabled)
         XCTAssertTrue(controller.validationTextForTesting.isEmpty)
         let loop = walkKeyViewLoop(startingAt: primary)
-        XCTAssertEqual(loop.count, 4)
+        XCTAssertEqual(loop.count, 5)
         XCTAssertTrue(loop[0] === primary)
         XCTAssertTrue(loop[1] === confirm)
-        XCTAssertTrue(loop[2] === cancel)
-        XCTAssertTrue(loop[3] === submit)
+        XCTAssertTrue(loop[2] === controller.revealButtonForTesting)
+        XCTAssertTrue(loop[3] === cancel)
+        XCTAssertTrue(loop[4] === submit)
 
         // Busy state disables controls and reports busy.
         controller.setBusy(true, statusMessage: "Encrypting")

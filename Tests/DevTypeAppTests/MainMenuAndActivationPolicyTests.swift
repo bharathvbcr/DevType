@@ -87,7 +87,10 @@ final class MainMenuAndActivationPolicyTests: XCTestCase {
                 "Main menu missing shared command \(command.titleKey)"
             )
             let statusItem = try XCTUnwrap(
-                statusItems.first { $0.action == command.action },
+                // "Fix Permissions…" opens the same window, from the top of the menu while access is missing.
+                statusItems.first {
+                    $0.action == command.action && $0 !== delegate.fixPermissionsMenuItemForTesting
+                },
                 "Status menu missing shared command \(command.titleKey)"
             )
             XCTAssertTrue(mainItem.target === delegate)

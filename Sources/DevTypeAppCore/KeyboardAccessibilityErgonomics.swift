@@ -367,6 +367,21 @@ final class VoiceOverAnnouncementCoordinator {
     }
 }
 
+/// A spoken instruction that has to be over before something starts listening.
+enum SpokenInstruction {
+    /// AppKit does not report when VoiceOver has finished an announcement, so this waits as long as
+    /// a short sentence takes. Cancelling the task ends the wait at once.
+    @MainActor
+    static func announceAndPause(
+        _ message: String,
+        pause: Duration = .seconds(3),
+        post: (String) -> Void = { DevTypeAccessibility.announce($0, priority: .high) }
+    ) async {
+        post(message)
+        try? await Task.sleep(for: pause)
+    }
+}
+
 /// Couples an inline validation `NSTextField` with `VoiceOverAnnouncementCoordinator` so visual
 /// validation messages and VoiceOver announcements stay in lockstep while preserving
 /// `DevTypeAccessibility.isVoiceCaptureActive` suppression and `NSWorkspace.shared.isVoiceOverEnabled`.

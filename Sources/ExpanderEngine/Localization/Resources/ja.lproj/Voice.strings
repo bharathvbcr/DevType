@@ -7,7 +7,7 @@
 "voice.error.geminiKeyMissing" = "Gemini APIキーが設定されていません。環境設定 → 音声で設定するか、Apple音声認識に切り替えてください。";
 "voice.error.noMicrophone" = "マイクが見つかりません";
 "voice.error.microphoneDenied" = "システム設定でマイクへのアクセスを許可してください";
-"voice.error.speechRecognitionDenied" = "システム設定で音声認識を許可してください";
+"voice.error.speechRecognitionDenied" = "システム設定で音声認識を許可するか、環境設定 → 音声でローカルWhisperまたはGeminiを選択してください。";
 "voice.error.accessibilityDenied" = "テキストを挿入するにはアクセシビリティ権限が必要です";
 "voice.error.noSpeech" = "音声を検出できませんでした";
 "voice.error.audioInterrupted" = "音声入力が中断されました";
@@ -197,3 +197,13 @@
 "voice.inline.followAlong" = "単語ハイライト有効";
 "voice.inline.bar.ax" = "音声読み上げコントロール";
 "voice.inline.progress.ax" = "音声読み上げの進行状況";
+"voice.hud.openSettings" = "設定を開く";
+"voice.hud.openSettings.ax" = "設定を開く: %@";
+"voice.hud.voicePreferences" = "音声の環境設定";
+"voice.hud.status.polishingWith" = "%@で整形中";
+"voice.error.speechRecognitionRestricted" = "組織またはスクリーンタイムによって音声認識がブロックされています。環境設定 → 音声でローカルWhisperまたはGeminiを選択してください。";
+"voice.error.microphoneRestricted" = "組織またはスクリーンタイムによってマイクへのアクセスがブロックされています。管理者に許可を依頼してください。";
+"voice.error.whisperModelMissing" = "ローカルWhisperのモデルがダウンロードされていません。環境設定 → 音声でダウンロードするか、別のエンジンを選択してください。";
+"voice.error.whisperModelDownloading" = "ローカルWhisperのモデルをまだダウンロード中です。完了後にもう一度お試しください。";
+"voice.permission.microphoneReady" = "マイクの準備ができました。%@を押して音声入力を始めてください。";
+"voice.permission.microphoneReady.noShortcut" = "マイクの準備ができました。もう一度音声入力を始めてください。";

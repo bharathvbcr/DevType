@@ -16,8 +16,29 @@ public struct SpeechProviderResolution: Sendable {
         SpeechProviderResolution(recognizer: recognizer, failure: nil)
     }
 
-    static func unavailable() -> SpeechProviderResolution {
-        SpeechProviderResolution(
+    /// `preferred` is why the selected provider was refused, when it was probed. A missing or
+    /// damaged model has its own remedy, so it is named instead of collapsing into "nothing ready".
+    static func unavailable(preferred: ProviderReadiness? = nil) -> SpeechProviderResolution {
+        let modelFailure: FailureCode?
+        switch preferred {
+        case .requiresConfiguration(.missingModelDownload): modelFailure = .modelNotFound
+        case .corrupt(let reason): modelFailure = reason
+        default: modelFailure = nil
+        }
+        if let modelFailure {
+            return SpeechProviderResolution(
+                recognizer: nil,
+                failure: VoiceFailure(
+                    stage: .recognition,
+                    code: modelFailure,
+                    retryClass: .afterUserAction,
+                    artifactState: .durable,
+                    userAction: .downloadModel,
+                    redactedDetail: "Selected speech model is missing or failed verification"
+                )
+            )
+        }
+        return SpeechProviderResolution(
             recognizer: nil,
             failure: VoiceFailure(
                 stage: .recognition,
@@ -89,16 +110,19 @@ public actor SpeechProviderRegistry {
         preferredID: String?,
         privacyRoute: PrivacyRoute
     ) async -> SpeechProviderResolution {
+        var preferredReadiness: ProviderReadiness?
         if let id = preferredID,
            let preferred = providers[id],
            privacyRoute.permits(preferred.descriptor.privacyRoute) {
-            if await preferred.probe().isReady {
+            let readiness = await preferred.probe()
+            if readiness.isReady {
                 return .ready(preferred)
             }
 
             if preferred.descriptor.privacyRoute == .cloudPermitted {
                 return .unavailable()
             }
+            preferredReadiness = readiness
         }
 
         // The on-device floor is a fallback only after it independently proves ready. Returning it
@@ -110,6 +134,6 @@ public actor SpeechProviderRegistry {
            await legacy.probe().isReady {
             return .ready(legacy)
         }
-        return .unavailable()
+        return .unavailable(preferred: preferredReadiness)
     }
 }

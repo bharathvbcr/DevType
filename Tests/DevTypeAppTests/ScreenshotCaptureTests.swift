@@ -267,12 +267,14 @@ final class ScreenshotCaptureTests: XCTestCase {
         let tabs: [(PreferencesTab, String)] = [
             (.home, "preferences-home.png"),
             (.general, "preferences-general.png"),
+            (.permissions, "preferences-permissions.png"),
             (.snippets, "preferences-snippets.png"),
             (.stats, "preferences-stats.png"),
             (.hotkeys, "preferences-hotkeys.png"),
             (.voice, "preferences-voice.png"),
             (.ai, "preferences-ai.png"),
-            (.advanced, "preferences-advanced.png")
+            (.advanced, "preferences-advanced.png"),
+            (.accessibility, "preferences-accessibility.png")
         ].filter { Self.shouldCapture($0.1) }
         if !tabs.isEmpty {
             let prefsController = PreferencesWindowController()

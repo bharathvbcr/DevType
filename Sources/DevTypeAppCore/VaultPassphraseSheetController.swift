@@ -56,8 +56,19 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     private let onSubmit: (String, VaultPassphraseSheetController) -> Void
     private let onCancel: () -> Void
 
-    private let passphraseField = ThemedSecureTextField()
-    private let confirmPassphraseField = ThemedSecureTextField()
+    private let passphrasePair = ConcealableFieldPair()
+    private let confirmPassphrasePair = ConcealableFieldPair()
+    /// Advice on a new passphrase. Never the reason Continue is disabled.
+    private let strengthLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private var strength = PassphraseStrength.tooShort
+    /// The verdict VoiceOver last heard, so typing within one verdict stays quiet.
+    private var announcedStrength = PassphraseStrength.tooShort
+    private var revealButton: CapsuleButton?
     private let validationLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -83,8 +94,17 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     private var titleLabelForTestingStorage: NSTextField?
     private var subtitleLabelForTestingStorage: NSTextField?
 
-    var passphraseFieldForTesting: NSSecureTextField { passphraseField }
-    var confirmPassphraseFieldForTesting: NSSecureTextField { confirmPassphraseField }
+    private var passphraseField: NSTextField { passphrasePair.activeField }
+    private var confirmPassphraseField: NSTextField { confirmPassphrasePair.activeField }
+
+    /// The concealed twins: what the sheet shows until the user asks to see the passphrase.
+    var passphraseFieldForTesting: NSSecureTextField { passphrasePair.concealedField }
+    var confirmPassphraseFieldForTesting: NSSecureTextField { confirmPassphrasePair.concealedField }
+    var revealedPassphraseFieldForTesting: NSTextField { passphrasePair.revealedField }
+    var revealedConfirmPassphraseFieldForTesting: NSTextField { confirmPassphrasePair.revealedField }
+    var revealButtonForTesting: NSButton? { revealButton }
+    var isRevealedForTesting: Bool { passphrasePair.isRevealed }
+    var strengthTextForTesting: String { strengthLabel.isHidden ? "" : strengthLabel.stringValue }
     var submitButtonForTesting: NSButton? { submitButton }
     var cancelButtonForTesting: NSButton? { cancelButton }
     var busySpinnerForTesting: NSProgressIndicator { busySpinner }
@@ -141,6 +161,10 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
                     isValid: false,
                     errorMessage: loc.s("secrets.vault.passphrase.tooShort", "\(minimumLength)")
                 )
+            }
+            // Spaces inside a passphrase are fine and are never trimmed; only spaces is a typo.
+            if passphrase.allSatisfy(\.isWhitespace) {
+                return ValidationState(isValid: false, errorMessage: loc.s("secrets.vault.passphrase.blank"))
             }
             if confirmation.isEmpty {
                 return ValidationState(
@@ -226,18 +250,39 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         header.alignment = .top
         header.spacing = 10
 
-        passphraseField.identifier = .init("vault.passphrase.primary")
-        passphraseField.placeholderString = loc.s("secrets.vault.passphrase.placeholder")
-        passphraseField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.placeholder"))
-        passphraseField.delegate = self
-        passphraseField.translatesAutoresizingMaskIntoConstraints = false
+        let passphraseLabel = loc.s("secrets.vault.passphrase.placeholder")
+        passphrasePair.configure(
+            placeholder: passphraseLabel,
+            delegate: self,
+            concealedIdentifier: .init("vault.passphrase.primary"),
+            revealedIdentifier: .init("vault.passphrase.primary.revealed")
+        )
+        passphrasePair.bindAccessibility(label: passphraseLabel, titleUIElement: nil)
+        let passphraseRow = Self.makeFieldRow(for: passphrasePair)
 
-        confirmPassphraseField.identifier = .init("vault.passphrase.confirm")
-        confirmPassphraseField.placeholderString = loc.s("secrets.vault.passphrase.confirmPlaceholder")
-        confirmPassphraseField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.confirmPlaceholder"))
-        confirmPassphraseField.delegate = self
-        confirmPassphraseField.translatesAutoresizingMaskIntoConstraints = false
-        confirmPassphraseField.isHidden = mode == .unlockExisting
+        let confirmLabel = loc.s("secrets.vault.passphrase.confirmPlaceholder")
+        confirmPassphrasePair.configure(
+            placeholder: confirmLabel,
+            delegate: self,
+            concealedIdentifier: .init("vault.passphrase.confirm"),
+            revealedIdentifier: .init("vault.passphrase.confirm.revealed")
+        )
+        confirmPassphrasePair.bindAccessibility(label: confirmLabel, titleUIElement: nil)
+        let confirmRow = Self.makeFieldRow(for: confirmPassphrasePair)
+        confirmPassphrasePair.concealedField.isHidden = mode == .unlockExisting
+
+        let revealBtn = CapsuleButton(
+            title: loc.s("secrets.vault.passphrase.show"),
+            symbol: "eye",
+            style: .secondary,
+            target: self,
+            action: #selector(toggleReveal)
+        )
+        revealBtn.identifier = .init("vault.passphrase.reveal")
+        revealButton = revealBtn
+
+        strengthLabel.identifier = .init("vault.passphrase.strength")
+        strengthLabel.isHidden = true
 
         validationLabel.identifier = .init("vault.passphrase.validation")
         validationLabel.maximumNumberOfLines = 0
@@ -291,11 +336,11 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         footer.alignment = .centerY
         footer.spacing = 8
 
-        var stackViews: [NSView] = [header, passphraseField]
+        var stackViews: [NSView] = [header, passphraseRow]
         if mode != .unlockExisting {
-            stackViews.append(confirmPassphraseField)
+            stackViews.append(confirmRow)
         }
-        stackViews.append(contentsOf: [validationLabel, busyRow, footer])
+        stackViews.append(contentsOf: [revealBtn, strengthLabel, validationLabel, busyRow, footer])
 
         let stack = NSStackView(views: stackViews)
         stack.orientation = .vertical
@@ -312,18 +357,32 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            passphraseField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            passphraseRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            strengthLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             validationLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             busyRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             footer.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ]
         if mode != .unlockExisting {
-            constraints.append(confirmPassphraseField.widthAnchor.constraint(equalTo: stack.widthAnchor))
+            constraints.append(confirmRow.widthAnchor.constraint(equalTo: stack.widthAnchor))
         }
         NSLayoutConstraint.activate(constraints)
 
         applyValidationState(announce: false)
         rebuildKeyViewLoop()
+    }
+
+    /// One field wide. The pair swaps its twins inside this row, so a swap cannot shift the sheet.
+    private static func makeFieldRow(for pair: ConcealableFieldPair) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.translatesAutoresizingMaskIntoConstraints = false
+        for field in [pair.concealedField, pair.revealedField] {
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.setContentHuggingPriority(.init(1), for: .horizontal)
+        }
+        pair.install(in: row)
+        return row
     }
 
     override func viewDidAppear() {
@@ -338,6 +397,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         if mode != .unlockExisting {
             fieldSection.append(confirmPassphraseField)
         }
+        if let revealButton { fieldSection.append(revealButton) }
         var actionSection: [NSView] = []
         if let cancelButton { actionSection.append(cancelButton) }
         if let submitButton { actionSection.append(submitButton) }
@@ -353,10 +413,12 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     /// and showing an inline spinning progress indicator.
     func setBusy(_ busy: Bool, statusMessage: String? = nil) {
         isBusy = busy
+        if busy { setRevealed(false, announce: false) }
         if busy, let window = view.window {
             let disablingControls: [NSView] = [
                 passphraseField,
                 confirmPassphraseField,
+                revealButton,
                 cancelButton,
                 submitButton
             ].compactMap { $0 }
@@ -364,8 +426,9 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
                 _ = window.makeFirstResponder(nil)
             }
         }
-        passphraseField.isEnabled = !busy
-        confirmPassphraseField.isEnabled = !busy
+        passphrasePair.isEnabled = !busy
+        confirmPassphrasePair.isEnabled = !busy
+        revealButton?.isEnabled = !busy
         cancelButton?.isEnabled = !busy
         if busy {
             submitButton?.isEnabled = false
@@ -402,6 +465,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         setBusy(false)
         clearPassphraseBuffers()
         externalErrorMessage = message
+        applyStrength()
         validationLabel.stringValue = message
         validationLabel.isHidden = message.isEmpty
         submitButton?.isEnabled = false
@@ -412,18 +476,41 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         view.window?.makeFirstResponder(passphraseField)
     }
 
-    /// Clears both secure text fields and their active field editors so the UI stops holding the
-    /// passphrase. This is not memory zeroing: Swift `String` copies already taken (the value
+    /// Clears all four text fields (both twins of each) and their active field editors so the UI
+    /// stops holding the passphrase. This is not memory zeroing: Swift `String` copies already taken (the value
     /// passed to `onSubmit`, AppKit's internal copies) cannot be wiped from here.
     func clearPassphraseBuffers() {
-        if let editor = passphraseField.currentEditor() as? NSTextView {
-            editor.string = ""
+        passphrasePair.clear()
+        confirmPassphrasePair.clear()
+    }
+
+    @objc private func toggleReveal() {
+        guard !isBusy else { return }
+        setRevealed(!passphrasePair.isRevealed, announce: true)
+    }
+
+    /// Both fields together: comparing one shown passphrase with one hidden one helps nobody.
+    private func setRevealed(_ revealed: Bool, announce: Bool) {
+        let window = isViewLoaded ? view.window : nil
+        let changed = passphrasePair.setRevealed(revealed, window: window)
+        confirmPassphrasePair.setRevealed(revealed, window: window)
+        guard changed else { return }
+        revealButton?.title = loc.s(revealed ? "secrets.vault.passphrase.hide" : "secrets.vault.passphrase.show")
+        revealButton?.setSymbol(revealed ? "eye.slash" : "eye")
+        rebuildKeyViewLoop()
+        if announce {
+            // The state only, never the passphrase.
+            announcementCoordinator.announceImmediate(
+                loc.s(revealed ? "secrets.vault.passphrase.shown" : "secrets.vault.passphrase.hidden"),
+                priority: .medium,
+                deduplicate: false
+            )
         }
-        if let editor = confirmPassphraseField.currentEditor() as? NSTextView {
-            editor.string = ""
-        }
-        passphraseField.stringValue = ""
-        confirmPassphraseField.stringValue = ""
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        setRevealed(false, announce: false)
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -457,11 +544,43 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
             }
         }
         submitButton?.isEnabled = shouldEnableSubmit
+        applyStrength()
         rebuildKeyViewLoop()
 
-        if announce, !message.isEmpty {
+        guard announce else { return }
+        if !message.isEmpty {
             announcementCoordinator.announceCoalesced(message, priority: .medium)
+        } else if strength != announcedStrength, !strengthLabel.isHidden {
+            announcedStrength = strength
+            announcementCoordinator.announceCoalesced(strengthLabel.stringValue, priority: .medium)
         }
+    }
+
+    /// Updates the advice line. Only for a new passphrase: rating one that already protects a
+    /// file would help nobody but an onlooker.
+    private func applyStrength() {
+        guard case .createNew(let minimumLength) = mode else { return }
+        strength = PassphraseStrength.evaluate(passphraseField.stringValue, minimumLength: minimumLength)
+        let text: String
+        let color: NSColor
+        switch strength {
+        case .tooShort:
+            // The validation line already says so.
+            text = ""
+            color = DevTypeTheme.textSecondary
+        case .weak:
+            text = loc.s("secrets.vault.passphrase.strength.weak")
+            color = DevTypeTheme.statusOrange
+        case .fair:
+            text = loc.s("secrets.vault.passphrase.strength.fair")
+            color = DevTypeTheme.textSecondary
+        case .strong:
+            text = loc.s("secrets.vault.passphrase.strength.strong")
+            color = DevTypeTheme.statusGreen
+        }
+        strengthLabel.stringValue = text
+        strengthLabel.textColor = color
+        strengthLabel.isHidden = text.isEmpty
     }
 
     private static func ownsFirstResponder(_ view: NSView, in window: NSWindow) -> Bool {
@@ -492,6 +611,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         }
 
         let passphrase = passphraseField.stringValue
+        setRevealed(false, announce: false)
         clearPassphraseBuffers()
         onSubmit(passphrase, self)
     }

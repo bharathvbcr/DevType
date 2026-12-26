@@ -422,9 +422,51 @@ public final class SecretSyncCoordinator {
         }
     }
 
+    /// Re-encrypts the unlocked sync vault under `newPassphrase` on the sync queue, so no push or
+    /// pull runs beside it. On failure the vault keeps its old passphrase.
+    public func changePassphrase(
+        in packageURL: URL,
+        newPassphrase: String,
+        secretStore: SecretStore? = nil,
+        iterations: Int? = nil,
+        completion: @escaping (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void
+    ) {
+        let resolvedIterations = iterations ?? self.iterations
+        cancelPendingDebouncedPush()
+        syncQueue.async { [weak self] in
+            guard let self else { return }
+            self.publishState(.syncing)
+            let tombstones = self.tombstoneStore.tombstones(for: packageURL)
+            let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
+                try SecretSyncVault.changePassphrase(
+                    in: packageURL,
+                    newPassphrase: newPassphrase,
+                    snippetStore: self.store,
+                    secretStore: secretStore,
+                    iterations: resolvedIterations,
+                    now: self.nowProvider(),
+                    additionalTombstones: tombstones
+                )
+            }
+            switch outcome {
+            case .success:
+                self.refreshBaselineFromStore(for: packageURL)
+                self.publishState(.idle)
+            case .failure(let error):
+                self.publishState(.error(error as? SecretSyncVault.SyncError))
+            }
+            DispatchQueue.main.async {
+                completion(outcome)
+            }
+        }
+    }
+
+    /// With `refusingUnseenChanges`, fails with `.unseenVaultChanges` and keeps a vault that
+    /// another Mac changed since this one last read it.
     public func disableSync(
         in packageURL: URL,
         secretStore: SecretStore? = nil,
+        refusingUnseenChanges: Bool = false,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
@@ -433,11 +475,19 @@ public final class SecretSyncCoordinator {
             guard let self else { return }
             self.publishState(.syncing)
             let outcome = Result<Void, Error> {
-                try SecretSyncVault.disableSync(in: packageURL, secretStore: resolvedSecretStore)
+                try SecretSyncVault.disableSync(
+                    in: packageURL,
+                    secretStore: resolvedSecretStore,
+                    refusingUnseenChanges: refusingUnseenChanges
+                )
             }
             switch outcome {
             case .success:
                 self.tombstoneStore.clearTombstones(for: packageURL)
+                SecretBackupPreferences(defaults: self.store.deviceDefaults).forgetSyncedCopy(in: packageURL)
+                self.publishState(.idle)
+            case .failure(SecretSyncVault.SyncError.unseenVaultChanges):
+                // Not a sync failure: nothing was touched, and the caller asks the user again.
                 self.publishState(.idle)
             case .failure(let error):
                 self.publishState(.error(error as? SecretSyncVault.SyncError))

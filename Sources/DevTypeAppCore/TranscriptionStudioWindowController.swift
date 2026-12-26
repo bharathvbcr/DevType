@@ -433,10 +433,10 @@ private final class TranscriptSegmentCellView: NSTableCellView, NSTextFieldDeleg
         addSubview(timestampLabel)
         addSubview(bodyField)
 
+        timestampLabel.dtBindWidth(base: 58)
         NSLayoutConstraint.activate([
             timestampLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             timestampLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            timestampLabel.widthAnchor.constraint(equalToConstant: 58),
 
             bodyField.topAnchor.constraint(equalTo: topAnchor, constant: 7),
             bodyField.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),

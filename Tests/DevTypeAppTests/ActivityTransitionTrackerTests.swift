@@ -34,6 +34,59 @@ final class ActivityTransitionTrackerTests: XCTestCase {
         )
     }
 
+    func testExpansionLossIsReportedOnceAndRestoredOnlyAfterIt() {
+        var tracker = ActivityTransitionTracker()
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        let healthyStatus = status(snapshot: healthy, tapRunning: true)
+        let deniedStatus = status(snapshot: denied, tapRunning: false)
+
+        XCTAssertNil(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true))
+        XCTAssertEqual(
+            tracker.expansionLoss(for: deniedStatus, isSetupComplete: true),
+            .lost([.inputMonitoring])
+        )
+        XCTAssertNil(tracker.expansionLoss(for: deniedStatus, isSetupComplete: true))
+        XCTAssertEqual(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true), .restored)
+        XCTAssertNil(tracker.expansionLoss(for: healthyStatus, isSetupComplete: true))
+    }
+
+    func testExpansionIsNotReportedRestoredUntilTheTapRuns() {
+        var tracker = ActivityTransitionTracker()
+        let denied = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: true)
+        let running = status(snapshot: healthy, tapRunning: true)
+        let grantedButStopped = status(snapshot: healthy, tapRunning: false)
+
+        XCTAssertNil(tracker.expansionLoss(for: running, isSetupComplete: true))
+        XCTAssertEqual(
+            tracker.expansionLoss(for: status(snapshot: denied, tapRunning: false), isSetupComplete: true),
+            .lost([.accessibility])
+        )
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertEqual(tracker.expansionLoss(for: running, isSetupComplete: true), .restored)
+        // Pausing and resuming later is not a loss of permission.
+        XCTAssertNil(tracker.expansionLoss(for: grantedButStopped, isSetupComplete: true))
+        XCTAssertNil(tracker.expansionLoss(for: running, isSetupComplete: true))
+    }
+
+    func testExpansionLossIgnoresLaunchUnfinishedSetupAndPostEvents() {
+        let none = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let noPostEvents = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        var launch = ActivityTransitionTracker()
+        XCTAssertNil(launch.expansionLoss(for: status(snapshot: none, tapRunning: false), isSetupComplete: true))
+        XCTAssertNil(
+            launch.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: true),
+            "Nothing was reported lost, so nothing came back"
+        )
+        XCTAssertNil(launch.expansionLoss(for: status(snapshot: noPostEvents, tapRunning: true), isSetupComplete: true))
+
+        var unfinished = ActivityTransitionTracker()
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: false))
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: none, tapRunning: false), isSetupComplete: false))
+        XCTAssertNil(unfinished.expansionLoss(for: status(snapshot: healthy, tapRunning: true), isSetupComplete: true))
+    }
+
     func testInjectFailureIsEdgeTriggeredAndRearmsAfterSuccess() {
         var tracker = ActivityTransitionTracker()
         _ = tracker.signals(for: status(snapshot: healthy, tapRunning: true))

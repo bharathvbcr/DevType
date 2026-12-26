@@ -380,6 +380,11 @@ enum InlineSearchPanel {
                     sourceApp: sourceApp,
                     sourceAppActivator: sourceAppActivatorForTesting
                 )
+            },
+            onOpenSecrets: { beginAdding in
+                close()
+                guard let delegate = NSApp.delegate as? AppDelegate else { return }
+                delegate.openSecretManager(beginAdding: beginAdding)
             }
         )
         panel.contentView = controller.view
@@ -873,6 +878,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private let pasteboardBroker: PasteboardBroker
     private let onPick: (InlineSearchPanel.Pick) -> Void
     private let onCancel: () -> Void
+    /// Leaves the palette for the Secrets window; `true` also starts a new secret there.
+    private let onOpenSecrets: ((Bool) -> Void)?
 
     private var groups: [SnippetGroup] = []
     /// `SnippetStore.libraryRevision` identifying `groups` — set only when `groups` *is* the
@@ -913,7 +920,17 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private lazy var actionPopover = PaletteActionPopoverView { [weak self] action in
         self?.commitSnippetAction(action)
     }
+
     private let emptyState = NSView()
+    /// The way out of a secrets palette with nothing to copy.
+    private lazy var emptyActionButton = CapsuleButton(
+        title: loc.s("secrets.search.empty.add"),
+        symbol: "key.fill",
+        style: .secondary,
+        target: self,
+        action: #selector(runEmptyAction)
+    )
+    private var emptyAction = EmptyAction.none
     private var scrollView = NSScrollView()
     let previewPane = PalettePreviewPaneView()
     private let previewDivider = DevTypeTheme.makeHairline(axis: .vertical)
@@ -934,7 +951,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         pasteboardBroker: PasteboardBroker = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (InlineSearchPanel.Pick) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onOpenSecrets: ((Bool) -> Void)? = nil
     ) {
         self.store = store
         self.loc = loc
@@ -946,6 +964,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         self.pasteboardBroker = pasteboardBroker
         self.onPick = onPick
         self.onCancel = onCancel
+        self.onOpenSecrets = onOpenSecrets
         super.init(announcementCoordinator: announcementCoordinator)
     }
 
@@ -1242,13 +1261,17 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("search.empty.subtitle"),
             style: .caption2,
-            color: DevTypeTheme.textTertiary
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
         )
+        subtitle.alignment = .center
         subtitle.translatesAutoresizingMaskIntoConstraints = false
         emptyTitleLabel = title
         emptySubtitleLabel = subtitle
 
-        let stack = NSStackView(views: [icon, title, subtitle])
+        emptyActionButton.identifier = NSUserInterfaceItemIdentifier("inlineSearch.emptyAction")
+        emptyActionButton.isHidden = true
+        let stack = NSStackView(views: [icon, title, subtitle, emptyActionButton])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 8
@@ -1259,6 +1282,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: emptyState.centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: emptyState.centerYAnchor),
+            subtitle.widthAnchor.constraint(lessThanOrEqualTo: emptyState.widthAnchor, constant: -48),
             emptyState.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
             emptyState.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
             emptyState.topAnchor.constraint(equalTo: scrollView.topAnchor),
@@ -1363,6 +1387,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
             : []
         return [
             [searchField],
+            [emptyActionButton],
             tableSection,
             previewSpeechControls,
             previewSection,
@@ -1480,6 +1505,32 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
 
     private var emptyTitleLabel: NSTextField?
     private var emptySubtitleLabel: NSTextField?
+    var emptyTitleForTesting: String? { emptyState.isHidden ? nil : emptyTitleLabel?.stringValue }
+    var emptyActionButtonForTesting: NSButton { emptyActionButton }
+
+    private enum EmptyAction {
+        case none
+        case addSecret
+        case manageSecrets
+    }
+
+    private func applyEmptyAction(_ action: EmptyAction) {
+        let offered = onOpenSecrets == nil ? EmptyAction.none : action
+        emptyAction = offered
+        switch offered {
+        case .none: break
+        case .addSecret: emptyActionButton.title = loc.s("secrets.search.empty.add")
+        case .manageSecrets: emptyActionButton.title = loc.s("prefs.secrets.manage")
+        }
+        setViewVisibility(emptyActionButton, isHidden: offered == .none)
+    }
+
+    @objc private func runEmptyAction() {
+        let action = emptyAction
+        guard action != .none, !didFinish else { return }
+        onOpenSecrets?(action == .addSecret)
+    }
+
     private var hasLoadedInitialHits = false
 
     var displayedRowsForTesting: [PaletteListRow] { rows }
@@ -1551,6 +1602,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         // P12: `flatMap(\.snippets).count` allocated the whole flattened library — 50 µs at
         // 2,000 snippets, on every keystroke — to produce one integer.
         let totalSnippets = groups.reduce(0) { $0 + $1.snippets.count }
+        var offeredAction = EmptyAction.none
         if let issue {
             emptyTitleLabel?.stringValue = loc.s("search.issue.title")
             emptySubtitleLabel?.stringValue = issue.message(loc: loc)
@@ -1558,13 +1610,23 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
             // In this mode `groups` is already narrowed to secrets, so an empty library and an
             // unmatched query are distinguishable — and they need different answers. The generic
             // palette wording talked about snippets, which is not what the user came here for.
-            let hasAny = totalSnippets > 0
-            emptyTitleLabel?.stringValue = loc.s(hasAny ? "secrets.empty.noMatch.title" : "secrets.empty.title")
-            emptySubtitleLabel?.stringValue = loc.s(hasAny ? "secrets.empty.noMatch.subtitle" : "secrets.empty.subtitle")
+            let prefix: String
+            if totalSnippets == 0 {
+                prefix = "secrets.search.empty"
+                offeredAction = .addSecret
+            } else if groups.allSatisfy({ $0.snippets.allSatisfy { !$0.enabled } }) {
+                prefix = "secrets.search.disabled"
+                offeredAction = .manageSecrets
+            } else {
+                prefix = "secrets.empty.noMatch"
+            }
+            emptyTitleLabel?.stringValue = loc.s("\(prefix).title")
+            emptySubtitleLabel?.stringValue = loc.s("\(prefix).subtitle")
         } else {
             emptyTitleLabel?.stringValue = loc.s("search.empty.title")
             emptySubtitleLabel?.stringValue = loc.s("search.empty.subtitle")
         }
+        applyEmptyAction(selectableCount == 0 ? offeredAction : .none)
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
         updateFooterActionsVisibility()
         updatePreviewPane()
@@ -1884,7 +1946,11 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     }
 
     @objc func expandSelected() {
-        guard let pick = pick(at: selection) else { return }
+        guard let pick = pick(at: selection) else {
+            // Return with nothing to pick takes the one step on offer, if there is one.
+            runEmptyAction()
+            return
+        }
         commit(pick)
     }
 

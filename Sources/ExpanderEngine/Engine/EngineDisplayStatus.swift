@@ -98,7 +98,7 @@ public enum EngineDisplayStatus: Equatable {
 
     /// Guidance when Listen + AX are granted but the tap still will not start.
     public static let tapFailedRecoveryGuidance = """
-    Tap Failed: Input Monitoring and Accessibility look granted but the event tap did not start. Quit any other DevType copies, then re-open \(ProcessIdentity.preferredInstalledAppPath) (or \(ProcessIdentity.developmentAppPathHint) while developing) so TCC matches this identity. If Settings toggles look ON for an older binary, run Scripts/reset-tcc.sh and Request again.
+    Tap Failed: Input Monitoring and Accessibility look granted but the event tap did not start. Quit any other DevType copies, then re-open \(ProcessIdentity.preferredInstalledAppPath) (or \(ProcessIdentity.developmentAppPathHint) while developing) so TCC matches this identity. If Settings toggles look ON for an older binary, use Reset Permissions… in Permission Recovery (⌘⇧P) and Request again.
     """
 
     /// Active when Listen + AX allow a running tap, user has not paused, and Secure Input is off.

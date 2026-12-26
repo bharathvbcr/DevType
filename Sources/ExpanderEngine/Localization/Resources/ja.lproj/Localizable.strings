@@ -118,7 +118,7 @@
 "alert.import.saveFailed.remote" = "インポートを保存する前に、別の場所でスニペットライブラリが変更されました。ライブラリを再読み込みして変更を確認し、もう一度インポートしてください。";
 "alert.import.saveFailed.schema" = "このスニペットライブラリは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
 "alert.import.saveFailed.generic" = "更新したスニペットライブラリを書き込めませんでした。空き容量とライブラリへのアクセスを確認し、再試行してください。既存のライブラリは置き換えられていません。";
-"alert.tapFailed.title" = "イベントタップに失敗しました";
+"alert.tapFailed.title" = "DevType がトリガーを検知できません";
 "alert.tapFailed.openRecovery" = "権限の復旧を開く";
 "alert.textExpander.title" = "TextExpander を検出";
 "alert.espanso.title" = "Espanso を検出";

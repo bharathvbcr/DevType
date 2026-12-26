@@ -117,7 +117,7 @@ final class DiagnosticReportTests: XCTestCase {
             gateSnapshot: refuseGate,
             frontmostAppName: "Notes",
             frontmostBundleID: "com.apple.Notes",
-            frontmostPID: 4321,
+            frontmostPID: 4_321,
             axErrorRawValue: AXError.cannotComplete.rawValue
         )
         let context = DiagnosticReport.Context(
@@ -135,7 +135,7 @@ final class DiagnosticReportTests: XCTestCase {
             lastInjectOutcome: "refused — AX focus query timed out — expand blocked (fail-closed)",
             frontmostAppName: "Messages",
             frontmostBundleID: "com.apple.MobileSMS",
-            frontmostPID: 1234,
+            frontmostPID: 1_234,
             mutedApps: [],
             expandGate: gate,
             expandGateAtLastRefuse: refuse,
@@ -144,7 +144,7 @@ final class DiagnosticReportTests: XCTestCase {
             appVersion: "1.0.0 (1)",
             voiceTerminalLines: [
                 "(voice terminal retention — observed=1; retained=1/64)",
-                "2026-09-03T00:00:00Z outcome=failed code=endpointUnreachable stage=recognition provider=whisperCpp locality=localNetwork recoverability=retryAfterDelay",
+                "2026-09-03T00:00:00Z outcome=failed code=endpointUnreachable stage=recognition provider=whisperCpp locality=localNetwork recoverability=retryAfterDelay"
             ],
             voicePermissions: DiagnosticReport.VoicePermissionContext(
                 microphone: .denied,
@@ -172,6 +172,13 @@ final class DiagnosticReportTests: XCTestCase {
             "-- Library recovery --\nConflict recovery folders retained: 4; library backups: not yet counted"
         ))
         XCTAssertTrue(header.contains("Backspace expansion undo: unavailable"))
+        XCTAssertTrue(header.contains("Open at Login: not captured"))
+        var loginContext = context
+        loginContext.openAtLogin = .requiresApproval
+        XCTAssertTrue(
+            DiagnosticReport.formatHeader(loginContext)
+                .contains("Open at Login: requires approval in System Settings")
+        )
         var undoContext = context
         undoContext.expansionUndoEnabled = false
         XCTAssertTrue(DiagnosticReport.formatHeader(undoContext).contains("Backspace expansion undo: disabled"))
@@ -279,7 +286,7 @@ final class DiagnosticReportTests: XCTestCase {
             lastInjectOutcome: "refused — \(reason)",
             frontmostAppName: "Claude",
             frontmostBundleID: "com.anthropic.claudefordesktop",
-            frontmostPID: 15426,
+            frontmostPID: 15_426,
             mutedApps: [],
             expandGate: gate,
             expandGateAtLastRefuse: PermissionCoordinator.InjectRefuseProvenance(
@@ -287,7 +294,7 @@ final class DiagnosticReportTests: XCTestCase {
                 reason: reason,
                 frontmostAppName: "Claude",
                 frontmostBundleID: "com.anthropic.claudefordesktop",
-                frontmostPID: 15426,
+                frontmostPID: 15_426,
                 targetMismatch: targetMismatch
             ),
             siblingPaths: [],

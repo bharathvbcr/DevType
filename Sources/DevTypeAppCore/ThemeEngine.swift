@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import ObjectiveC
 
 // MARK: - Semantic Typography
@@ -78,11 +79,13 @@ struct ThemeSnapshot: Equatable, Sendable {
         self.differentiateWithoutColor = differentiateWithoutColor
     }
 
-    /// Captures the live macOS display preferences and Dynamic Type scale.
+    /// Captures the live macOS display preferences and text size, with DevType's own
+    /// accessibility preferences layered on top.
     static func currentFromSystem() -> ThemeSnapshot {
         let preferredBody = NSFont.preferredFont(forTextStyle: .body).pointSize
         let systemScale = preferredBody > 0 ? preferredBody / defaultBodyPointSize : 1.0
-        let scale = DevTypeAccessibility.textScaleOverride ?? systemScale
+        let chosenScale = AccessibilityDisplayPreferences.textScale.map { CGFloat($0) }
+        let scale = DevTypeAccessibility.textScaleOverride ?? chosenScale ?? systemScale
         return ThemeSnapshot(
             textScale: scale,
             increaseContrast: DevTypeAccessibility.increaseContrast,
@@ -181,6 +184,7 @@ final class ThemeEngine {
     private var simulatedSnapshot: ThemeSnapshot?
     private var subscribers: [WeakSubscriber] = []
     private var workspaceObserver: NSObjectProtocol?
+    private var preferenceObserver: NSObjectProtocol?
     private var coalescePending = false
 
     /// True between a display-options notification and the coalesced refresh that answers it.
@@ -197,6 +201,21 @@ final class ThemeEngine {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.scheduleCoalescedRefresh()
+            }
+        }
+        // DevType's own text size and display switches. Applied at once, not coalesced: the user
+        // is looking at the control they just changed.
+        preferenceObserver = NotificationCenter.default.addObserver(
+            forName: AccessibilityDisplayPreferences.displayDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.refreshFromSystem() }
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated { self?.refreshFromSystem() }
+                }
             }
         }
     }
@@ -623,6 +642,7 @@ private var dtTableRowHeightBindingKey: UInt8 = 0
 private var dtHeightBindingKey: UInt8 = 0
 private var dtWidthBindingKey: UInt8 = 0
 private var dtMinWidthBindingKey: UInt8 = 0
+private var dtMaxWidthBindingKey: UInt8 = 0
 private var dtProgressBindingKey: UInt8 = 0
 
 @MainActor
@@ -851,6 +871,22 @@ extension NSView {
             constraint.isActive = true
             let binding = ScaledConstraintThemeBinding(constraint: constraint, base: base)
             objc_setAssociatedObject(self, &dtMinWidthBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            ThemeEngine.shared.register(binding)
+            return constraint
+        }
+    }
+
+    /// Activates a maximum width constraint of `base` points at 1.0× that scales live with
+    /// `ThemeSnapshot.textScale`, for wrapping text whose line limit was chosen at 1.0×.
+    @discardableResult
+    func dtBindMaxWidth(base: CGFloat) -> NSLayoutConstraint {
+        MainActor.assumeIsolated {
+            let constraint = widthAnchor.constraint(
+                lessThanOrEqualToConstant: ThemeEngine.shared.snapshot.scaled(base)
+            )
+            constraint.isActive = true
+            let binding = ScaledConstraintThemeBinding(constraint: constraint, base: base)
+            objc_setAssociatedObject(self, &dtMaxWidthBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             ThemeEngine.shared.register(binding)
             return constraint
         }

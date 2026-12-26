@@ -31,12 +31,14 @@ public enum DevTypeURLCommand: Equatable, Sendable {
 public enum DevTypePreferencesTab: String, Equatable, Sendable, CaseIterable {
     case home
     case general
+    case permissions
     case snippets
     case stats
     case hotkeys
     case voice
     case ai
     case advanced
+    case accessibility
 }
 
 public enum DevTypeURLParseFailure: Equatable, Sendable {
@@ -61,7 +63,7 @@ public enum DevTypeURLParser {
     /// Raw URL cap, applied before any parse. A body at the replacement limit plus a
     /// short scheme and query still fits; anything past that is refused whole.
     public static var maxRawURLCharacters: Int {
-        SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 4096
+        SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 4_096
     }
 
     /// One percent-decode, the one `URLComponents.queryItems` already performed.
@@ -189,7 +191,7 @@ public enum DevTypeURLCopyAudit {
         case needsConfirm = "needs-confirm"
         case refusedSecret = "refused-secret"
         case notFound = "not-found"
-        case ambiguous = "ambiguous"
+        case ambiguous
     }
 
     public static func line(result: Result, originBundleIdentifier: String?) -> String {

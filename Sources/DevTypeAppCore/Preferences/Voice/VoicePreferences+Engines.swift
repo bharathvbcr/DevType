@@ -42,6 +42,8 @@ extension VoicePreferencesViewController {
         let speechModelsInventory = makeVoiceRecognitionModelInventory()
 
         let appleAssetRow = makeAppleSpeechAssetRow()
+        let whisperRow = makeWhisperModelManagerRow()
+        whisperConfigContainer = whisperRow
 
         let speechModelsHint = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.speechModels.hint"),
@@ -61,6 +63,7 @@ extension VoicePreferencesViewController {
             appleAssetRow,
             speechModelsHint,
             DevTypeTheme.makeHairline(),
+            whisperRow,
             geminiConfigContainer,
             localLLMConfigContainer
         ]
@@ -71,6 +74,9 @@ extension VoicePreferencesViewController {
     @objc private func voiceModelPopupChanged(_ sender: NSPopUpButton) {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let engine = TranscriptionEngine(rawValue: raw) else { return }
+        if engine == .whisperLocal {
+            storeInitialWhisperModelIfNeeded()
+        }
         VoicePreferences.transcriptionEngine = engine
         reload()
     }
@@ -133,20 +139,20 @@ extension VoicePreferencesViewController {
     func voiceEngineStatus(
         for engine: TranscriptionEngine,
         speechAuthorization: SpeechAuthorization.Status = SpeechAuthorization.status(),
-        geminiState: GeminiAPIKeyStore.ReadState? = nil
+        geminiCredential: GeminiCredentialDisplayState? = nil
     ) -> (text: String, color: NSColor, detail: String?) {
         switch engine {
         case .gemini:
-            switch geminiState ?? GeminiAPIKeyStore.readState() {
+            switch geminiCredential ?? self.geminiCredential {
             case .unavailable:
                 return (
                     loc.s("prefs.voice.keychain.unavailable.pill"),
                     DevTypeTheme.accentBright,
                     loc.s("prefs.voice.keychain.unavailable.message")
                 )
-            case .missing, .available(""):
+            case .missing:
                 return (loc.s("prefs.voice.speechModels.status.needsKey"), DevTypeTheme.statusOrange, nil)
-            case .available:
+            case .configured:
                 break
             }
             return VoicePreferences.hasCloudAudioConsent
@@ -169,6 +175,14 @@ extension VoicePreferencesViewController {
             case .ready: color = DevTypeTheme.statusGreen
             case .attention: color = DevTypeTheme.statusOrange
             }
+            // The model may be downloaded and verified and still be the wrong one for the language.
+            if state.tintRole == .ready, whisperLanguageFit == .englishOnlyForOtherLanguage {
+                return (
+                    loc.s("prefs.voice.speechModels.status.englishOnly"),
+                    DevTypeTheme.statusOrange,
+                    whisperLanguageNoticeText
+                )
+            }
             let detail = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
             return (loc.s(state.engineStatusKey), color, detail)
 
@@ -187,7 +201,7 @@ extension VoicePreferencesViewController {
             let statusKey = state == .ready
                 ? resolvedAppleSpeechStatusKey(default: state.statusKey)
                 : state.statusKey
-            return (loc.s(statusKey), color, nil)
+            return (loc.s(statusKey), color, state == .onDeviceUnavailable ? onDeviceUnavailableDetail : nil)
 
         case .appleSpeech:
             let state = AppleSpeechReadinessDisplayState.resolve(
@@ -203,15 +217,18 @@ extension VoicePreferencesViewController {
             let statusKey = state == .ready
                 ? resolvedAppleSpeechStatusKey(default: state.statusKey)
                 : state.statusKey
-            return (loc.s(statusKey), color, nil)
+            return (loc.s(statusKey), color, state == .onDeviceUnavailable ? onDeviceUnavailableDetail : nil)
         }
+    }
+
+    private var onDeviceUnavailableDetail: String {
+        loc.s("prefs.voice.speechModels.detail.onDeviceUnavailable", dictationLanguageDisplayName)
     }
 
     private static func sourceKey(for engine: TranscriptionEngine) -> String {
         switch engine {
         case .gemini: return "prefs.voice.speechModels.source.cloud"
-        case .whisperLocal: return "prefs.voice.speechModels.source.local"
-        case .localLLM, .appleSpeech: return "prefs.voice.speechModels.source.system"
+        case .whisperLocal, .localLLM, .appleSpeech: return "prefs.voice.speechModels.source.system"
         }
     }
 }

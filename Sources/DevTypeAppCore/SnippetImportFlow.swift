@@ -102,6 +102,7 @@ struct SnippetTagSuggestionMerge {
 }
 
 // MARK: - §4.8 / §1.10 (UI half) — one import flow instead of two
+
 //
 // The open panel, the format hint, the "Import Complete" alert, and the failure
 // alert were duplicated between `AppDelegate.importSnippets(_:)` (:534-574) and
@@ -330,7 +331,7 @@ enum SnippetImportFlow {
     /// the preview: the selected package sidecars (`muted-apps.json`, `preferences.json`,
     /// `injection-policies.json`) and the Espanso app rules approved for a global mute. A
     /// refused save changes none of them.
-    internal static func commitPlan(
+    static func commitPlan(
         _ remediatedPlan: SnippetImporter.ImportPlan,
         mode: SnippetStore.ImportMode,
         store: SnippetStore,
@@ -496,7 +497,7 @@ enum SnippetImportFlow {
         }
     }
 
-    internal typealias ImportOutcome = Result<
+    typealias ImportOutcome = Result<
         (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
         Error
     >
@@ -520,6 +521,27 @@ enum SnippetImportFlow {
         SnippetImportPreviewSheet.presentExportReportPanel(for: result, from: window, loc: loc)
     }
 
+    #if DEBUG
+    static var addSecretsOverride: (() -> Void)?
+    #endif
+
+    private static func addSkippedSecrets() {
+        #if DEBUG
+        if let addSecretsOverride {
+            addSecretsOverride()
+            return
+        }
+        #endif
+        (NSApp.delegate as? AppDelegate)?.openSecretManager(beginAdding: true)
+    }
+
+    private static func skippedSecrets(in notes: [SnippetImporter.ImportNote]) -> Bool {
+        notes.contains { note in
+            if case .secretSnippetSkipped(let count) = note { return count > 0 }
+            return false
+        }
+    }
+
     private static func runTagImportedLibrary(window: NSWindow?, loc: LocalizationManager) {
         #if DEBUG
         if let tagImportedLibraryOverride {
@@ -530,7 +552,7 @@ enum SnippetImportFlow {
         tagImportedLibrary(window: window, loc: loc)
     }
 
-    internal static func report(
+    static func report(
         _ outcome: ImportOutcome,
         window: NSWindow?,
         loc: LocalizationManager,
@@ -599,7 +621,36 @@ enum SnippetImportFlow {
             let offerTagging = isTagSuggesterActive && eligible > 0
             let hasDiagnostics = !result.diagnostics.isEmpty
 
-            if offerTagging, hasDiagnostics {
+            if skippedSecrets(in: result.notes) {
+                // Secrets are never imported, so finishing the move means adding them by hand.
+                // Offered next to whatever else this summary offers; the alert allows four.
+                var actions: [(title: String, run: () -> Void)] = [
+                    (loc.s("import.summary.addSecrets"), addSkippedSecrets)
+                ]
+                if offerTagging {
+                    body += "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible)
+                    actions.append((
+                        loc.s("alert.import.tagOffer.confirm"),
+                        { runTagImportedLibrary(window: window, loc: loc) }
+                    ))
+                }
+                if hasDiagnostics {
+                    actions.append((
+                        loc.s("import.preview.exportReport"),
+                        { exportMigrationReport(for: result, window: window, loc: loc) }
+                    ))
+                }
+                DevTypeAlert.present(
+                    title: loc.s("alert.import.title"),
+                    message: body,
+                    style: .informational,
+                    buttons: actions.map(\.title) + [loc.s("common.notNow")],
+                    window: window
+                ) { index in
+                    guard actions.indices.contains(index) else { return }
+                    actions[index].run()
+                }
+            } else if offerTagging, hasDiagnostics {
                 DevTypeAlert.present(
                     title: loc.s("alert.import.title"),
                     message: body + "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible),

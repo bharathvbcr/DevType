@@ -245,7 +245,6 @@ final class AccessiblePermissionComponentsTests: XCTestCase {
 
         let labels: [AutoWrappingLabel] = [
             controller.summaryLabelForTesting,
-            controller.livePreflightLabelForTesting,
             controller.guidanceLabelForTesting
         ]
 
@@ -326,7 +325,7 @@ final class AccessiblePermissionComponentsTests: XCTestCase {
         controller.view.layoutSubtreeIfNeeded()
 
         let actionRow = try XCTUnwrap(controller.actionRowForTesting)
-        XCTAssertEqual(actionRow.arrangedButtons.count, 3)
+        XCTAssertEqual(actionRow.arrangedButtons.filter { !$0.isHidden }.count, 3)
         XCTAssertTrue(actionRow.isWrapped)
         XCTAssertGreaterThan(actionRow.rowCountForTesting, 1)
     }

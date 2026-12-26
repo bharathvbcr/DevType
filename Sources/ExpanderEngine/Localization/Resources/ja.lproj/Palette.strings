@@ -370,3 +370,7 @@
 "conflictPicker.hint.close" = "キャンセル";
 "conflictPicker.row.accessibilityLabel" = "候補 %d: %@";
 "conflictPicker.row.accessibilityLabelNoNumber" = "%@";
+"palette.nav.secrets" = "シークレットを管理";
+"palette.nav.secrets.detail" = "保存したパスワード、トークン、キーを開く";
+"palette.command.createSecret" = "シークレットを追加";
+"palette.command.createSecret.detail" = "パスワード、トークン、キーを保管庫に保存";

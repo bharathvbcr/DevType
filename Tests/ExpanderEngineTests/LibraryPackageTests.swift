@@ -514,6 +514,47 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(legacyFireCount, 6)
     }
 
+    /// What DevType speaks follows the user to another Mac; how it looks depends on that Mac's display.
+    func testSpokenFeedbackPreferencesSyncWhileDisplayPreferencesStayOnTheDevice() throws {
+        let speechKeys: Set<String> = [
+            VoiceOverFeedbackVerbosity.defaultsKey,
+            AccessibilityDisplayPreferences.messageSpeechKey
+        ]
+        XCTAssertTrue(speechKeys.isSubset(of: SyncedPreferencesStore.portableDefaultsKeys))
+        XCTAssertTrue(
+            SyncedPreferencesStore.portableDefaultsKeys.isDisjoint(with: SyncedPreferencesStore.excludedDeviceLocalKeys)
+        )
+        for key in [
+            AccessibilityDisplayPreferences.textScaleKey,
+            AccessibilityDisplayPreferences.increaseContrastKey,
+            AccessibilityDisplayPreferences.messageDurationKey
+        ] {
+            XCTAssertTrue(SyncedPreferencesStore.excludedDeviceLocalKeys.contains(key), key)
+        }
+
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("spoken-feedback"))
+        XCTAssertNil(store.currentSnapshot().messageSpeechRawValue, "An untouched setting is not exported")
+        var changes: [SyncedPreferencesChange] = []
+        store.addChangeListener { changes.append($0) }
+
+        let incoming = try SyncedPreferencesStore.decodeSnapshot(from: SyncedPreferencesStore.encodeSnapshot(
+            SyncedPreferencesSnapshot(
+                voiceOverFeedbackRawValue: VoiceOverFeedbackVerbosity.errorsAndUndoOnly.rawValue,
+                messageSpeechRawValue: MessageSpeechPreference.warningsAndErrors.rawValue
+            )
+        ))
+        store.applySnapshot(incoming)
+        XCTAssertEqual(changes.last?.changedKeys, speechKeys)
+        XCTAssertEqual(store.currentSnapshot().voiceOverFeedbackRawValue, "errorsAndUndoOnly")
+        XCTAssertEqual(store.currentSnapshot().messageSpeechRawValue, "warningsAndErrors")
+
+        // A value from a newer version, or a snapshot from an older one, leaves the choice alone.
+        store.applySnapshot(SyncedPreferencesSnapshot(voiceOverFeedbackRawValue: "x", messageSpeechRawValue: "y"))
+        store.applySnapshot(SyncedPreferencesSnapshot())
+        XCTAssertEqual(defaults.string(forKey: VoiceOverFeedbackVerbosity.defaultsKey), "errorsAndUndoOnly")
+        XCTAssertEqual(defaults.string(forKey: AccessibilityDisplayPreferences.messageSpeechKey), "warningsAndErrors")
+    }
+
     func testSyncedPreferencesStoreExcludesLocalVoiceOverrideFromExportAndImport() throws {
         XCTAssertTrue(
             SyncedPreferencesStore.excludedDeviceLocalKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)

@@ -7,6 +7,7 @@ enum PermissionRecoveryGuidancePolicy {
     enum State: Equatable, CaseIterable, Sendable {
         case fullyCapable
         case degradedInject
+        case paused
         case tapCreateFailed
         case skippedInputMonitoring
         case missingCapabilities
@@ -35,6 +36,35 @@ enum PermissionRecoveryGuidancePolicy {
         let relaunchEmphasis: RelaunchEmphasis
         let relaunchTitle: String
         let troubleshootingBlocks: [String]
+        /// Permissions the reset button clears. Empty hides the button.
+        let resetKinds: Set<PermissionKind>
+        /// The button waits inside the troubleshooting disclosure where a plain Request is still
+        /// the right first step, so a new user is not steered to a reset.
+        let resetRequiresDisclosure: Bool
+    }
+
+    /// Only denied permissions are reset, so working grants survive. The exception is a tap that
+    /// failed although both of its grants read as allowed: those two records are the suspects.
+    /// Microphone and Speech Recognition are never included, because macOS may terminate a running
+    /// app when it revokes them.
+    static func resetKinds(for state: State, snapshot: PermissionSnapshot) -> Set<PermissionKind> {
+        switch state {
+        case .fullyCapable, .degradedInject, .paused:
+            return []
+        case .tapCreateFailed:
+            return [.inputMonitoring, .accessibility]
+        case .skippedInputMonitoring, .missingCapabilities, .postRequestRelaunchRecommended,
+             .identityOrResetMismatch:
+            return deniedCoreKinds(in: snapshot)
+        }
+    }
+
+    static func deniedCoreKinds(in snapshot: PermissionSnapshot) -> Set<PermissionKind> {
+        var kinds: Set<PermissionKind> = []
+        if !snapshot.canUseAX { kinds.insert(.accessibility) }
+        if !snapshot.canListenTap { kinds.insert(.inputMonitoring) }
+        if !snapshot.canPostEvents { kinds.insert(.postEvent) }
+        return kinds
     }
 
     /// Resolves the mutually exclusive recovery state from capability, relaunch, and identity flags.
@@ -43,9 +73,14 @@ enum PermissionRecoveryGuidancePolicy {
         status: PermissionCoordinator.Status,
         identityChanged: Bool,
         accessibilityReset: Bool,
-        onboardingPosture: OnboardingPosture? = nil
+        onboardingPosture: OnboardingPosture? = nil,
+        isEngineEnabled: Bool = true
     ) -> State {
         _ = onboardingPosture
+        // A paused engine has no tap by design. Ask before anything reads a missing tap as a fault.
+        if snapshot.canListenTap && snapshot.canUseAX && !isEngineEnabled {
+            return .paused
+        }
         if snapshot.canListenTap && status.tapRunning && snapshot.isFullyCapable {
             return .fullyCapable
         }
@@ -68,12 +103,13 @@ enum PermissionRecoveryGuidancePolicy {
     }
 
     /// Resolves full Permission Recovery presentation copy, semantic tones, relaunch emphasis, and
-    /// collapsed troubleshooting blocks without referencing any AppKit views.
+    /// collapsed troubleshooting blocks without referencing any AppKit views. `secureInputLabel` is
+    /// set while Secure Input holds expansion back, which a "ready" summary must not hide.
     static func resolve(
         snapshot: PermissionSnapshot,
         status: PermissionCoordinator.Status,
-        engineLabel: String,
-        bundleID: String,
+        secureInputLabel: String? = nil,
+        isEngineEnabled: Bool = true,
         appPath: String,
         executablePath: String,
         cdHash: String?,
@@ -92,9 +128,10 @@ enum PermissionRecoveryGuidancePolicy {
             status: status,
             identityChanged: identityChanged,
             accessibilityReset: accessibilityReset,
-            onboardingPosture: onboardingPosture
+            onboardingPosture: onboardingPosture,
+            isEngineEnabled: isEngineEnabled
         )
-        let tapWord = status.tapRunning ? loc.s("recovery.tap.running") : loc.s("recovery.tap.notRunning")
+        let secureInputSuffix = secureInputLabel.map { " · " + $0 } ?? ""
 
         var summaryText: String
         var summaryTone: Tone
@@ -105,23 +142,34 @@ enum PermissionRecoveryGuidancePolicy {
 
         switch state {
         case .fullyCapable:
-            summaryText = loc.s("recovery.summary.allGood", engineLabel)
+            summaryText = loc.s("recovery.summary.allGood") + secureInputSuffix
             summaryTone = .positive
-            guidanceText = loc.s("recovery.guidance.allGood", bundleID)
+            guidanceText = loc.s("recovery.guidance.allGood")
             guidanceTone = .positive
             relaunchEmphasis = .secondary
             troubleshootingBlocks = []
 
         case .degradedInject:
-            summaryText = loc.s("recovery.summary.degraded", engineLabel)
+            summaryText = loc.s("recovery.summary.degraded") + secureInputSuffix
             summaryTone = .warning
             guidanceText = permissionCopy.degradedInjectTooltip(snapshot: snapshot)
             guidanceTone = .warning
             relaunchEmphasis = .secondary
             troubleshootingBlocks = []
 
+        case .paused:
+            summaryText = loc.s("recovery.summary.paused")
+            summaryTone = .secondary
+            guidanceText = loc.s("recovery.guidance.paused")
+            if snapshot.isDegradedInject {
+                guidanceText += "\n" + loc.s("home.insertionLimited.message")
+            }
+            guidanceTone = .secondary
+            relaunchEmphasis = .secondary
+            troubleshootingBlocks = []
+
         case .tapCreateFailed:
-            summaryText = loc.s("recovery.summary.tapCreateFailed", engineLabel)
+            summaryText = loc.s("recovery.summary.tapCreateFailed")
             summaryTone = .warning
             guidanceText = permissionCopy.tapCreateFailedDespiteListenGuidance
             guidanceTone = .warning
@@ -131,18 +179,14 @@ enum PermissionRecoveryGuidancePolicy {
         case .identityOrResetMismatch:
             summaryText = missingSummary(
                 snapshot: snapshot,
-                tapWord: tapWord,
-                engineLabel: engineLabel,
                 accessibilityReset: accessibilityReset,
                 identityChanged: identityChanged,
                 permissionCopy: permissionCopy,
                 loc: loc
             )
             summaryTone = .accent
-            guidanceText = permissionCopy.binaryChangedGuidance(
-                appPath: appPath,
-                cdHash: cdHash
-            )
+            // The code hash is on the Diagnostics tab; nobody can act on it here.
+            guidanceText = permissionCopy.binaryChangedGuidance(appPath: appPath, cdHash: nil)
             guidanceTone = .warning
             relaunchEmphasis = .primary
             troubleshootingBlocks = []
@@ -150,8 +194,6 @@ enum PermissionRecoveryGuidancePolicy {
         case .postRequestRelaunchRecommended:
             summaryText = missingSummary(
                 snapshot: snapshot,
-                tapWord: tapWord,
-                engineLabel: engineLabel,
                 accessibilityReset: false,
                 identityChanged: false,
                 permissionCopy: permissionCopy,
@@ -170,7 +212,7 @@ enum PermissionRecoveryGuidancePolicy {
             )
 
         case .skippedInputMonitoring:
-            summaryText = loc.s("recovery.summary.skippedInputMonitoring", engineLabel)
+            summaryText = loc.s("recovery.summary.skippedInputMonitoring")
             summaryTone = .accent
             guidanceText = loc.s("recovery.guidance.skippedInputMonitoring")
             guidanceTone = .secondary
@@ -184,8 +226,6 @@ enum PermissionRecoveryGuidancePolicy {
         case .missingCapabilities:
             summaryText = missingSummary(
                 snapshot: snapshot,
-                tapWord: tapWord,
-                engineLabel: engineLabel,
                 accessibilityReset: false,
                 identityChanged: false,
                 permissionCopy: permissionCopy,
@@ -210,8 +250,8 @@ enum PermissionRecoveryGuidancePolicy {
             guidanceTone = .warning
         }
 
-        // Failed inject outcomes bump urgency (not a quiet Active).
-        if let outcome = status.lastInjectOutcome {
+        // Failed inject outcomes bump urgency (not a quiet Active). While paused, resuming comes first.
+        if state != .paused, let outcome = status.lastInjectOutcome {
             switch outcome {
             case .succeeded, .degradedAXOnly:
                 break
@@ -222,7 +262,7 @@ enum PermissionRecoveryGuidancePolicy {
             case .refused(let reason):
                 summaryTone = .accent
                 if snapshot.canListenTap && status.tapRunning {
-                    summaryText = loc.s("recovery.inject.refusedSummary", engineLabel)
+                    summaryText = loc.s("recovery.inject.refusedSummary")
                     guidanceText = guidanceForInjectRefuse(
                         kind: refusalKindResolver(reason),
                         reason: reason,
@@ -232,11 +272,7 @@ enum PermissionRecoveryGuidancePolicy {
                     guidanceTone = .warning
                 }
             case .failedSilent:
-                summaryText = loc.s(
-                    "recovery.inject.failedSummary",
-                    tapWord,
-                    engineLabel
-                )
+                summaryText = loc.s("recovery.inject.failedSummary")
                 summaryTone = .accent
                 guidanceText = loc.s("recovery.inject.failedGuidance")
                 guidanceTone = .warning
@@ -255,7 +291,9 @@ enum PermissionRecoveryGuidancePolicy {
             guidanceTone: guidanceTone,
             relaunchEmphasis: relaunchEmphasis,
             relaunchTitle: relaunchTitle,
-            troubleshootingBlocks: troubleshootingBlocks
+            troubleshootingBlocks: troubleshootingBlocks,
+            resetKinds: resetKinds(for: state, snapshot: snapshot),
+            resetRequiresDisclosure: state == .missingCapabilities || state == .skippedInputMonitoring
         )
     }
 
@@ -275,22 +313,12 @@ enum PermissionRecoveryGuidancePolicy {
 
     private static func missingSummary(
         snapshot: PermissionSnapshot,
-        tapWord: String,
-        engineLabel: String,
         accessibilityReset: Bool,
         identityChanged: Bool,
         permissionCopy: PermissionCopy.Localized,
         loc: LocalizationManager
     ) -> String {
-        var summary = loc.s(
-            "recovery.summary.missing",
-            permissionCopy.missingCapabilitiesSummary(snapshot),
-            tapWord,
-            engineLabel
-        )
-        if snapshot.blocksDefaultEventTap {
-            summary += loc.s("recovery.suffix.listenAXRequired")
-        }
+        var summary = loc.s("recovery.summary.missing", permissionCopy.missingRequiredNames(snapshot))
         if accessibilityReset {
             summary += loc.s("recovery.suffix.axReset")
         }

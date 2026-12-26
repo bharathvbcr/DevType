@@ -180,8 +180,21 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
 
     // MARK: - Requirement 2: VaultRecoverySheet & SecretProtectionPopoverController
 
+    /// Repair is offered only while the probe reports something to authorize, so the store has to
+    /// keep saying so.
+    private final class UnauthorizedKeyBacking: SecretBackingStore {
+        func set(_ value: String, account: String) -> OSStatus { errSecSuccess }
+        func value(account: String) -> String? { nil }
+        func contains(account: String) -> Bool { false }
+        func delete(account: String) -> OSStatus { errSecSuccess }
+        func accounts() -> Set<String> { [] }
+        func probeVaultHealth() -> VaultHealthSnapshot {
+            VaultHealthSnapshot(vaultKeyACLMismatch: true, totalAccountsNeedingAuthorization: 1)
+        }
+    }
+
     func testVaultRecoverySheetReactsToRepairButtonDisableRescuesFocusAndDetachesObservers() throws {
-        let store = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SecretStore(backing: UnauthorizedKeyBacking())
         let probeQueue = DispatchQueue(label: "devtype.tests.vaultRecoveryProbe")
         let monitor = VaultHealthMonitor(store: store, probeQueue: probeQueue)
         monitor.applySnapshotForTesting(

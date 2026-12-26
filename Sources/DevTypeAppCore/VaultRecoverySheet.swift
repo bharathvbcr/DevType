@@ -220,7 +220,12 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
     private let monitor: VaultHealthMonitor
     private let store: SecretStore
     private let loc: LocalizationManager
+    private let vaultCoordinator: SecretVaultOperationCoordinator
+    private let unlockKeychain: VaultRecoverySheet.KeychainUnlocker
     private let onDismiss: () -> Void
+    /// Starts Restore or Reset. The presenter closes this sheet first, because both flows put
+    /// panels of their own on the same window.
+    private let onStartVaultOperation: ((VaultRecoverySheet.VaultOperation) -> Void)?
     private let revealInFinder: (URL) -> Void
     private let copyToPasteboard: (String) -> Bool
 
@@ -252,7 +257,10 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         return formatter
     }()
 
+    private var unlockButton: CapsuleButton?
     private var repairButton: CapsuleButton?
+    private var restoreButton: CapsuleButton?
+    private var resetButton: CapsuleButton?
     private var refreshButton: CapsuleButton?
     private var copyDiagnosticsButton: CapsuleButton?
     private var revealButton: CapsuleButton?
@@ -264,6 +272,7 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
     private var observerToken: UUID?
     private var archives: [QuarantinedVaultArchive] = []
     private var isRepairRunning = false
+    private var isUnlockRunning = false
 
     var quarantinedArchivesForTesting: [QuarantinedVaultArchive] { archives }
     var isRepairInFlightForTesting: Bool { isRepairRunning }
@@ -271,30 +280,58 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
     var feedbackTextForTesting: String { feedbackLabel.stringValue }
     var archiveTableForTesting: NSTableView { archiveTable }
     var repairActionRowForTesting: WrappingActionRowView? { repairRowView }
+    var statusTextForTesting: String { statusBadge.text }
+    var unlockButtonForTesting: NSButton? { unlockButton }
     var repairButtonForTesting: NSButton? { repairButton }
+    var restoreButtonForTesting: NSButton? { restoreButton }
+    var resetButtonForTesting: NSButton? { resetButton }
     var doneButtonForTesting: NSButton? { doneButton }
     var focusManagerForTesting: WindowFocusManager { focusManager }
 
     override var keyViewLoopSections: [[NSView]] {
-        let issuesSection: [NSView] = [repairButton, refreshButton, copyDiagnosticsButton].compactMap { $0 }
+        let issuesSection: [NSView] = [
+            unlockButton,
+            repairButton,
+            restoreButton,
+            resetButton,
+            refreshButton,
+            copyDiagnosticsButton
+        ].compactMap { $0 }
         let archiveSection: [NSView] = [archiveTable] + [revealButton, removeButton].compactMap { $0 }
         let footerSection: [NSView] = [doneButton].compactMap { $0 }
         return [issuesSection, archiveSection, footerSection]
     }
 
     override var preferredInitialFocusView: NSView? {
-        repairButton
+        switch availableActions.primary {
+        case .unlockKeychain: return unlockButton
+        case .repair: return repairButton
+        case .restore: return restoreButton
+        case .review: return archiveTable
+        // Reset is never the first thing Return lands on.
+        case .reset, nil: return refreshButton
+        }
+    }
+
+    private var availableActions: (primary: VaultRecoveryActions.Action?, secondary: [VaultRecoveryActions.Action]) {
+        VaultRecoveryActions.actions(
+            for: monitor.condition,
+            keychainLocked: monitor.snapshot.keychainLocked
+        )
     }
 
     init(
         monitor: VaultHealthMonitor = .shared,
         store: SecretStore = .shared,
         loc: LocalizationManager = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         revealInFinder: @escaping (URL) -> Void = { url in
             NSWorkspace.shared.activateFileViewerSelecting([url])
         },
         copyToPasteboard: @escaping (String) -> Bool = { DiagnosticReport.copyToPasteboard($0) },
+        unlockKeychain: @escaping VaultRecoverySheet.KeychainUnlocker = VaultRecoverySheet.unlockThroughAppDelegate,
+        onStartVaultOperation: ((VaultRecoverySheet.VaultOperation) -> Void)? = nil,
         onDismiss: @escaping () -> Void = {}
     ) {
         self.monitor = monitor
@@ -302,6 +339,9 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         self.loc = loc
         self.revealInFinder = revealInFinder
         self.copyToPasteboard = copyToPasteboard
+        self.vaultCoordinator = vaultCoordinator
+        self.unlockKeychain = unlockKeychain
+        self.onStartVaultOperation = onStartVaultOperation
         self.onDismiss = onDismiss
         super.init(announcementCoordinator: announcementCoordinator)
     }
@@ -375,6 +415,36 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         repairSpinner.translatesAutoresizingMaskIntoConstraints = false
         repairSpinner.setAccessibilityLabel(loc.s("prefs.advanced.secretRepair.running"))
 
+        let unlockBtn = CapsuleButton(
+            title: loc.s("vault.recovery.unlockKeychain"),
+            symbol: "lock.open",
+            style: .primary,
+            target: self,
+            action: #selector(unlockKeychainTapped)
+        )
+        unlockBtn.identifier = .init("vault.recovery.unlockKeychain")
+        unlockButton = unlockBtn
+
+        let restoreBtn = CapsuleButton(
+            title: loc.s("secrets.vault.restore"),
+            symbol: "square.and.arrow.down",
+            style: .primary,
+            target: self,
+            action: #selector(restoreVaultTapped)
+        )
+        restoreBtn.identifier = .init("vault.recovery.restore")
+        restoreButton = restoreBtn
+
+        let resetBtn = CapsuleButton(
+            title: loc.s("secrets.vault.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .destructive,
+            target: self,
+            action: #selector(resetVaultTapped)
+        )
+        resetBtn.identifier = .init("vault.recovery.reset")
+        resetButton = resetBtn
+
         let repairBtn = CapsuleButton(
             title: loc.s("vault.recovery.repairKeychain"),
             symbol: "wrench.and.screwdriver",
@@ -403,7 +473,15 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         copyDiagnosticsButton = copyDiagBtn
 
         let repairRow = WrappingActionRowView(
-            arrangedSubviews: [repairBtn, refreshBtn, copyDiagBtn, repairSpinner],
+            arrangedSubviews: [
+                unlockBtn,
+                repairBtn,
+                restoreBtn,
+                resetBtn,
+                refreshBtn,
+                copyDiagBtn,
+                repairSpinner
+            ],
             horizontalSpacing: 8,
             verticalSpacing: 8
         )
@@ -588,7 +666,10 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
         let snapshot = monitor.snapshot
         let condition = monitor.condition
 
-        if let condition {
+        if snapshot.keychainLocked {
+            // The lock hides the vault key, so "Healthy" would only mean "could not look".
+            statusBadge.update(text: loc.s("vault.status.locked"), tint: DevTypeTheme.statusOrange)
+        } else if let condition {
             let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
             statusBadge.update(
                 text: loc.s(condition.isBlocking ? "vault.status.needsAttention" : "vault.status.warning"),
@@ -642,9 +723,24 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
     }
 
     private func refreshActionButtons() {
-        if let repairButton {
-            setControlEnabled(repairButton, isEnabled: !isRepairRunning)
+        let actions = availableActions
+        let offered = [actions.primary].compactMap { $0 } + actions.secondary
+        // Old secrets can still need authorization while the archive has a problem of its own.
+        let canAuthorize = !monitor.snapshot.keychainLocked
+            && monitor.snapshot.totalAccountsNeedingAuthorization > 0
+        let idle = !isRepairRunning && !isUnlockRunning
+        let buttons: [(button: CapsuleButton?, isOffered: Bool)] = [
+            (unlockButton, offered.contains(.unlockKeychain)),
+            (repairButton, offered.contains(.repair) || canAuthorize || isRepairRunning),
+            (restoreButton, offered.contains(.restore)),
+            (resetButton, offered.contains(.reset))
+        ]
+        for (button, isOffered) in buttons {
+            guard let button else { continue }
+            setViewVisibility(button, isHidden: !isOffered)
+            setControlEnabled(button, isEnabled: idle)
         }
+        repairRowView?.invalidateWrappedLayout()
         if let refreshButton {
             setControlEnabled(refreshButton, isEnabled: !isRepairRunning)
         }
@@ -672,6 +768,49 @@ final class VaultRecoveryViewController: AccessiblePanelController, NSTableViewD
     }
 
     // MARK: - Actions
+
+    @objc func unlockKeychainTapped() {
+        guard !isUnlockRunning, !isRepairRunning else { return }
+        isUnlockRunning = true
+        refreshActionButtons()
+        unlockKeychain { [weak self] outcome in
+            guard let self else { return }
+            self.isUnlockRunning = false
+            switch outcome {
+            case .recovered:
+                self.showFeedback(self.loc.s("vault.recovery.unlocked"))
+            case .failed:
+                self.showFeedback(self.loc.s("secret.keychainLocked.stillLocked"), isError: true)
+            case .cancelled:
+                break
+            }
+            self.refreshActionButtons()
+            self.monitor.refresh()
+        }
+    }
+
+    @objc func restoreVaultTapped() {
+        startVaultOperation(.restore)
+    }
+
+    @objc func resetVaultTapped() {
+        startVaultOperation(.reset)
+    }
+
+    private func startVaultOperation(_ operation: VaultRecoverySheet.VaultOperation) {
+        guard !isRepairRunning, !isUnlockRunning else { return }
+        // Checked before the sheet closes: a second vault operation would be refused, and the
+        // user would be left with neither the sheet nor the flow.
+        guard !vaultCoordinator.isBusy else {
+            showFeedback(vaultCoordinator.state.accessibilityStatus.spinnerLabel(loc: loc), isError: true)
+            return
+        }
+        if let onStartVaultOperation {
+            onStartVaultOperation(operation)
+        } else {
+            VaultRecoverySheet.start(operation, from: view.window, coordinator: vaultCoordinator, monitor: monitor)
+        }
+    }
 
     @objc func repairKeychainTapped() {
         guard !isRepairRunning else { return }
@@ -828,7 +967,51 @@ enum VaultRecoverySheet {
         respectsIMEMarkedText: true
     )
 
+    enum VaultOperation: Equatable {
+        case restore
+        case reset
+    }
+
+    typealias KeychainUnlocker = (
+        _ completion: @escaping (SecretAccessCoordinator.RecoveryOutcome) -> Void
+    ) -> Void
+
+    /// The app has one keychain unlock prompt, in `AppDelegate`; this sheet only opens it.
+    static let unlockThroughAppDelegate: KeychainUnlocker = { completion in
+        guard let delegate = NSApp.delegate as? AppDelegate else {
+            completion(.failed)
+            return
+        }
+        delegate.offerKeychainUnlock(completion: completion)
+    }
+
     static var isOpen: Bool { presenter.isOpen }
+
+    /// Runs Restore or Reset from `window` and probes the vault again once it ends, however it
+    /// ends, so the next look at Vault Recovery is not the old answer.
+    static func start(
+        _ operation: VaultOperation,
+        from window: NSWindow?,
+        coordinator: SecretVaultOperationCoordinator,
+        monitor: VaultHealthMonitor
+    ) {
+        let started: Bool
+        switch operation {
+        case .restore: started = coordinator.beginRestore(from: window)
+        case .reset: started = coordinator.beginReset(from: window)
+        }
+        guard started, coordinator.isBusy else {
+            monitor.refresh()
+            return
+        }
+        var token: UUID?
+        token = coordinator.addStateObserver { state in
+            guard state == .idle, let finished = token else { return }
+            token = nil
+            coordinator.removeStateObserver(finished)
+            monitor.refresh()
+        }
+    }
 
     static func dismiss(afterDismiss: (() -> Void)? = nil) {
         presenter.dismiss(afterDismiss: afterDismiss)
@@ -842,7 +1025,9 @@ enum VaultRecoverySheet {
         from host: NSWindow?,
         monitor: VaultHealthMonitor = .shared,
         store: SecretStore = .shared,
-        loc: LocalizationManager = .shared
+        loc: LocalizationManager = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator = .shared,
+        unlockKeychain: @escaping KeychainUnlocker = unlockThroughAppDelegate
     ) -> NSWindowController? {
         if let host, host.attachedSheet == nil {
             if presenter.isOpen { return nil }
@@ -861,10 +1046,16 @@ enum VaultRecoverySheet {
             let controller = VaultRecoveryViewController(
                 monitor: monitor,
                 store: store,
-                loc: loc
-            ) {
-                presenter.dismiss()
-            }
+                loc: loc,
+                vaultCoordinator: vaultCoordinator,
+                unlockKeychain: unlockKeychain,
+                onStartVaultOperation: { [weak host] operation in
+                    presenter.dismiss {
+                        start(operation, from: host, coordinator: vaultCoordinator, monitor: monitor)
+                    }
+                },
+                onDismiss: { presenter.dismiss() }
+            )
             panel.contentViewController = controller
             panel.cancelHandler = { [weak controller] in
                 controller?.doneTapped()
@@ -900,10 +1091,11 @@ enum VaultRecoverySheet {
         let controller = VaultRecoveryViewController(
             monitor: monitor,
             store: store,
-            loc: loc
-        ) { [weak panel] in
-            panel?.close()
-        }
+            loc: loc,
+            vaultCoordinator: vaultCoordinator,
+            unlockKeychain: unlockKeychain,
+            onDismiss: { [weak panel] in panel?.close() }
+        )
         panel.contentViewController = controller
         panel.cancelHandler = { [weak controller] in
             controller?.doneTapped()

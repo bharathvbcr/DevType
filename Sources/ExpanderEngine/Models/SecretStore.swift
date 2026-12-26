@@ -519,12 +519,14 @@ extension SecretBackingStore {
         guard shouldDelete() else { return nil }
         return delete(account: account)
     }
+
     /// Stores without a legacy tier (the in-memory test double) have nothing to migrate.
     public func legacyAccountsPendingMigration() -> [String] { [] }
     public func accountsNeedingAuthorization() -> [String] { [] }
     public func migrateLegacy(allowInteraction: Bool) -> SecretMigrationSummary {
         SecretMigrationSummary()
     }
+
     /// An in-memory store has no lock to be behind.
     public func keychainLocked() -> Bool { false }
     public func requestKeychainUnlock() -> Bool { true }
@@ -541,6 +543,7 @@ extension SecretBackingStore {
             isSyncEnabled: false
         )
     }
+
     public func enableVaultSync() -> VaultSyncMigrationResult { .unavailable(.unavailableUnprovisioned) }
     public func disableVaultSync() -> Bool { true }
     public func probeVaultHealth() -> VaultHealthSnapshot {
@@ -556,6 +559,7 @@ extension SecretBackingStore {
             keyEpoch: vaultHealth()
         )
     }
+
     public func quarantinedArchives() -> [QuarantinedVaultArchive] { [] }
     public func deleteQuarantinedArchive(named fileName: String) -> Bool { false }
     public func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID { UUID() }
@@ -1119,7 +1123,7 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
     private func baseQuery(service: String, account: String?) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: service
         ]
         if let account { query[kSecAttrAccount as String] = account }
         return query
@@ -1175,7 +1179,7 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
         let update: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrDescription as String: KeychainPartitionPolicy.liveDescription,
-            kSecAttrComment as String: KeychainPartitionPolicy.healComment,
+            kSecAttrComment as String: KeychainPartitionPolicy.healComment
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if updateStatus != errSecItemNotFound { return updateStatus }
@@ -1199,7 +1203,7 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
 
         let tomb: [String: Any] = [
             kSecValueData as String: Data(KeychainPartitionPolicy.tombstoneValue.utf8),
-            kSecAttrDescription as String: KeychainPartitionPolicy.tombstoneDescription,
+            kSecAttrDescription as String: KeychainPartitionPolicy.tombstoneDescription
         ]
         let tombStatus = SecItemUpdate(
             baseQuery(service: service, account: account) as CFDictionary,
@@ -1766,7 +1770,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     ) {
         self.fileURL = fileURL
             ?? SnippetStore.defaultLocalSupportDirectory
-                .appendingPathComponent(Self.archiveFileName)
+            .appendingPathComponent(Self.archiveFileName)
         self.tier = tier ?? Self.defaultTier(diagnostics: diagnostics)
         self.syncBacking = syncBacking ?? DataProtectionKeychainVaultKeyBacking()
         self.defaults = defaults
@@ -1803,7 +1807,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         }
     }
 
-    static let maximumArchiveBytes = 64 * 1024 * 1024
+    static let maximumArchiveBytes = 64 * 1_024 * 1_024
     static let maximumQuarantinedArchives = 32
 
     private func loadArchive() -> Archive {
@@ -2134,11 +2138,11 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         syncTombstones: String? = nil
     ) -> Bool {
         guard let data = EncryptedSecretArchive.encodeDocument(
-                EncryptedSecretArchive.Document(
-                    keyFingerprint: keyFingerprint,
-                    entries: entries,
-                    syncTombstones: syncTombstones
-                )
+                  EncryptedSecretArchive.Document(
+                      keyFingerprint: keyFingerprint,
+                      entries: entries,
+                      syncTombstones: syncTombstones
+                  )
               ),
               data.count <= Self.maximumArchiveBytes else { return false }
         let directory = fileURL.deletingLastPathComponent()
@@ -2249,7 +2253,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         }
         var found: [QuarantinedVaultArchive] = []
         for case let url as URL in enumerator
-        where prefixes.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
+            where prefixes.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
             let values = try? url.resourceValues(
                 forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
             )
@@ -3067,7 +3071,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             } else {
                 guard let blob = EncryptedSecretArchive.sealSyncTombstones(updated, key: key),
                       EncryptedSecretArchive.openSyncTombstones(blob, key: key)?.mapValues({ Set($0.keys) })
-                        == updated.mapValues({ Set($0.keys) }) else {
+                      == updated.mapValues({ Set($0.keys) }) else {
                     diagnostics.note("sync tombstone seal failed")
                     return false
                 }
@@ -3343,6 +3347,105 @@ public enum SecretPreferences {
 
     public static func setICloudVaultSyncEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
         defaults.set(enabled, forKey: iCloudVaultSyncKey)
+    }
+
+    public static let clipboardClearSecondsKey = "devtype.secrets.clipboardClearSeconds"
+    public static let asksEveryTimeKey = "devtype.secrets.asksEveryTime"
+
+    /// How long a copied secret may stay on the clipboard, in the order the UI lists them.
+    public static let allowedClipboardClearSeconds = [15, 30, 60, 90, 180]
+    public static let defaultClipboardClearSeconds = Int(SecretClipboard.defaultClearAfter)
+
+    /// Seconds before a copied secret is cleared. Anything not offered in the UI reads as the
+    /// default, so a hand-edited value cannot leave a password on the clipboard for a day.
+    public static func clipboardClearSeconds(defaults: UserDefaults = .standard) -> Int {
+        let stored = defaults.integer(forKey: clipboardClearSecondsKey)
+        return allowedClipboardClearSeconds.contains(stored) ? stored : defaultClipboardClearSeconds
+    }
+
+    /// Persistence primitive; see `setRequireBiometry` for why it is not `public`.
+    static func setClipboardClearSeconds(_ seconds: Int, defaults: UserDefaults = .standard) {
+        guard allowedClipboardClearSeconds.contains(seconds) else { return }
+        defaults.set(seconds, forKey: clipboardClearSecondsKey)
+    }
+
+    /// Whether every secret read prompts, instead of one check covering `BiometricGate.reuseWindow`.
+    public static func asksEveryTime(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: asksEveryTimeKey)
+    }
+
+    /// Persistence primitive; see `setRequireBiometry` for why it is not `public`.
+    static func setAsksEveryTime(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: asksEveryTimeKey)
+    }
+
+    /// Change how long a copied secret stays on the clipboard. Shortening applies at once;
+    /// lengthening leaves a password exposed for longer, so it has to satisfy the gate first.
+    ///
+    /// `completion` runs on the main queue. Read the preference back for the value in force.
+    public static func requestClipboardClearSeconds(
+        _ seconds: Int,
+        defaults: UserDefaults = .standard,
+        gate: BiometricGate = .shared,
+        reason: String? = nil,
+        completion: @escaping (BiometricGate.Outcome) -> Void
+    ) {
+        requestSettingChange(
+            weakens: seconds > clipboardClearSeconds(defaults: defaults),
+            defaults: defaults,
+            gate: gate,
+            reason: reason,
+            apply: { setClipboardClearSeconds(seconds, defaults: defaults) },
+            completion: completion
+        )
+    }
+
+    /// Turn "ask every time" on (at once) or off (after a fresh check).
+    ///
+    /// `completion` runs on the main queue. Read the preference back for the value in force.
+    public static func requestAsksEveryTime(
+        _ enabled: Bool,
+        defaults: UserDefaults = .standard,
+        gate: BiometricGate = .shared,
+        reason: String? = nil,
+        completion: @escaping (BiometricGate.Outcome) -> Void
+    ) {
+        requestSettingChange(
+            weakens: asksEveryTime(defaults: defaults) && !enabled,
+            defaults: defaults,
+            gate: gate,
+            reason: reason,
+            apply: {
+                setAsksEveryTime(enabled, defaults: defaults)
+                // The standing check was made under the other rule; the next read asks afresh.
+                gate.invalidate()
+            },
+            completion: completion
+        )
+    }
+
+    /// Same rule as `requestRequireBiometry`: a change that weakens protection never rides a
+    /// check from up to 30 seconds ago. When reads are not gated at all, there is nothing for the
+    /// prompt to defend, so the change goes straight through.
+    private static func requestSettingChange(
+        weakens: Bool,
+        defaults: UserDefaults,
+        gate: BiometricGate,
+        reason: String?,
+        apply: @escaping () -> Void,
+        completion: @escaping (BiometricGate.Outcome) -> Void
+    ) {
+        guard weakens, requireBiometry(defaults: defaults, availability: gate.availability()) else {
+            apply()
+            return completion(.authorized)
+        }
+        gate.invalidate()
+        gate.authorize(
+            reason: reason ?? LocalizationManager.shared.s("secret.auth.relaxReason")
+        ) { outcome in
+            if outcome == .authorized { apply() }
+            completion(outcome)
+        }
     }
 
     /// Ask for Touch ID (or the login password) before revealing a secret.

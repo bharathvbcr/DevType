@@ -11,6 +11,7 @@ final class PermissionRelaunchState: @unchecked Sendable {
     private let lock = UnfairLock()
     private var accessibilityRequestStillDenied = false
     private var inputMonitoringRequestStillDenied = false
+    private var stillDeniedAfterSettings: Set<PermissionKind> = []
 
     func noteRequestResult(for kind: PermissionKind, preflightGranted: Bool) {
         lock.withLock {
@@ -25,17 +26,39 @@ final class PermissionRelaunchState: @unchecked Sendable {
         }
     }
 
+    /// A first request always reads denied until the user turns on the switch, so a denial alone
+    /// says nothing about a stale record. Coming back from System Settings still denied does, but
+    /// only once a request was denied: looking around in the list beforehand proves nothing.
+    func noteStillDeniedAfterSettings(_ kinds: Set<PermissionKind>) {
+        lock.withLock {
+            if accessibilityRequestStillDenied, kinds.contains(.accessibility) {
+                stillDeniedAfterSettings.insert(.accessibility)
+            }
+            if inputMonitoringRequestStillDenied, kinds.contains(.inputMonitoring) {
+                stillDeniedAfterSettings.insert(.inputMonitoring)
+            }
+        }
+    }
+
     func observe(_ snapshot: PermissionSnapshot) {
         lock.withLock {
-            if snapshot.canUseAX { accessibilityRequestStillDenied = false }
-            if snapshot.canListenTap { inputMonitoringRequestStillDenied = false }
+            if snapshot.canUseAX {
+                accessibilityRequestStillDenied = false
+                stillDeniedAfterSettings.remove(.accessibility)
+            }
+            if snapshot.canListenTap {
+                inputMonitoringRequestStillDenied = false
+                stillDeniedAfterSettings.remove(.inputMonitoring)
+            }
         }
     }
 
     func recommendsRelaunch(for snapshot: PermissionSnapshot) -> Bool {
         lock.withLock {
-            (accessibilityRequestStillDenied && !snapshot.canUseAX)
-                || (inputMonitoringRequestStillDenied && !snapshot.canListenTap)
+            (accessibilityRequestStillDenied && !snapshot.canUseAX
+                && stillDeniedAfterSettings.contains(.accessibility))
+                || (inputMonitoringRequestStillDenied && !snapshot.canListenTap
+                    && stillDeniedAfterSettings.contains(.inputMonitoring))
         }
     }
 }
@@ -660,6 +683,17 @@ public final class PermissionCoordinator {
             )
         }
         return status
+    }
+
+    /// Call when the user returns from the System Settings list of `kinds` and they still read as
+    /// denied. Together with a denied request this is what makes a relaunch worth recommending; the
+    /// next `refresh` reports it.
+    public func noteStillDeniedAfterSettings(_ kinds: Set<PermissionKind>) {
+        guard !kinds.isEmpty else { return }
+        DevTypeLog.permission.notice(
+            "[Permission] still denied after a System Settings visit count=\(kinds.count, privacy: .public)"
+        )
+        relaunchState.noteStillDeniedAfterSettings(kinds)
     }
 
     /// Call after Request Accessibility when preflight is still false (user may need relaunch).

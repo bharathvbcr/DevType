@@ -1702,6 +1702,10 @@ extension SnippetStore {
                 injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             }
             if migratePackageSidecars {
+                if migratedSecretSyncVault, let previousPackageURL {
+                    SecretBackupPreferences(defaults: deviceDefaults)
+                        .moveSyncedCopy(from: previousPackageURL, to: packageURL)
+                }
                 if migratedSecretSyncVault && !didTransferUnlockedSecretSyncVault {
                     SecretSyncVault.lock(packageURL: packageURL)
                     if let previousPackageURL,

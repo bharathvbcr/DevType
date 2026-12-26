@@ -999,13 +999,18 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
-        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
-        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
-        // link cleared; Tab goes from the sync details button straight to the banner action.
+        // The in-memory store reports key sharing unprovisioned, so the switch is hidden and left
+        // out of the Tab loop with its stale link cleared; Tab goes from the sync details button
+        // to the library sync button and then to the banner action.
         XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertTrue(manager.vaultSyncSwitchForTesting.isHidden)
         XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
+            manager.librarySyncButtonForTesting
+        )
+        XCTAssertEqual(
+            manager.librarySyncButtonForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
@@ -1153,7 +1158,11 @@ final class SecretManagementTests: XCTestCase {
         _ = emptyManager.view
         XCTAssertFalse(checklistStore.isSecretVaultConfigured)
         XCTAssertTrue(emptyManager.isSetupBannerVisibleForTesting)
-        XCTAssertTrue(emptyManager.enableProtectionButtonForTesting.isHidden)
+        // Setting a login password is offered but never required.
+        XCTAssertEqual(
+            emptyManager.enableProtectionButtonForTesting.title,
+            LocalizationManager.shared.s("secret.setupHint.openSettings")
+        )
         XCTAssertFalse(emptyManager.bannerAddSecretButtonForTesting.isHidden)
 
         let populatedManager = SecretManagerViewController(

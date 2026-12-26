@@ -158,10 +158,7 @@ extension VoicePreferencesViewController {
         voiceFnTipLabel.translatesAutoresizingMaskIntoConstraints = false
         voiceFnTipLabel.isHidden = true
 
-        // EventTap inactive fallback banner (shown only when EventTap is not running)
-        voiceEventTapBanner.stringValue = loc.s("prefs.voice.hotkey.eventTapInactive")
-        voiceEventTapBanner.translatesAutoresizingMaskIntoConstraints = false
-        voiceEventTapBanner.isHidden = true
+        voiceShortcutNoticeRow.onAction = { [weak self] in self?.performVoiceSetupAction($0) }
 
         stackInCard(hotkeyCard, views: [
             hotkeyHint,
@@ -170,7 +167,7 @@ extension VoicePreferencesViewController {
             quickPickRow,
             escHintLabel,
             voiceFnTipLabel,
-            voiceEventTapBanner
+            voiceShortcutNoticeRow
         ])
         refreshVoiceTriggerControls()
         return hotkeyCard
@@ -192,7 +189,22 @@ extension VoicePreferencesViewController {
         let activeModifier = HotkeyPreferences.voiceShortcut?.modifierOnly
         voiceQuickPickGroup?.select(activeModifier?.rawValue)
         voiceFnTipLabel.isHidden = activeModifier != .fn
-        voiceEventTapBanner.isHidden = EventTapEngine.shared.isTapRunning
+        voiceShortcutNoticeRow.present(
+            VoiceSetupPresentation.shortcutStep(for: setupEnvironment.shortcutState(), loc: loc),
+            loc: loc
+        )
+    }
+
+    /// The same switch as "Enable shortcuts" in the status menu, which is where it was turned off.
+    func turnOnKeyboardShortcuts() {
+        HotkeyPreferences.shortcutsDisabled = false
+        DevTypeLog.app.info("[App] keyboard shortcuts enabled from Voice preferences")
+        hotkeyManager?.registerAll()
+        syncVoiceEventTapTrigger()
+        // The menu shows both the switch and the key equivalents that work again.
+        (NSApp.delegate as? AppDelegate)?.rebuildMenu()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        reload()
     }
 
     @objc private func voiceActivationModeChanged() {

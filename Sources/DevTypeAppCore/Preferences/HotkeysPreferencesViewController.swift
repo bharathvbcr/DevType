@@ -8,6 +8,10 @@ import ExpanderEngine
 final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
+    /// Shows the Voice tab, which owns the dictation shortcut.
+    var onOpenVoiceTab: (() -> Void)?
+    private let voiceShortcutPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
+    private var changeVoiceShortcutButton: CapsuleButton?
     private var inlineRecorder: ShortcutRecorderView?
     private var speakSelectionRecorder: ShortcutRecorderView?
     private(set) var pauseResumeSpeechRecorder: ShortcutRecorderView?
@@ -425,6 +429,30 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(focusActivityHUDCard, views: [focusActivityHUDHint, focusHUDRecorderRow])
 
+        // Read-only: the Voice tab's recorder also accepts a single modifier key, which the
+        // recorders here do not, so the shortcut is shown but not edited in two places.
+        let voiceCard = makeCard(title: loc.s("prefs.hotkeys.voiceDictation"), symbol: "waveform.and.mic")
+        let voiceHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.voiceDictation.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        voiceHint.translatesAutoresizingMaskIntoConstraints = false
+        let changeVoiceButton = CapsuleButton(
+            title: loc.s("prefs.hotkeys.voiceDictation.change"),
+            symbol: "arrow.right.circle",
+            style: .secondary,
+            target: self,
+            action: #selector(openVoiceTab)
+        )
+        changeVoiceShortcutButton = changeVoiceButton
+        let voiceShortcutRow = NSStackView(views: [voiceShortcutPill, changeVoiceButton])
+        voiceShortcutRow.orientation = .horizontal
+        voiceShortcutRow.spacing = 10
+        voiceShortcutRow.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(voiceCard, views: [voiceHint, voiceShortcutRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -511,6 +539,7 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(editLastCard)
         stack.addArrangedSubview(cancelTaskCard)
         stack.addArrangedSubview(focusActivityHUDCard)
+        stack.addArrangedSubview(voiceCard)
         stack.addArrangedSubview(macroCard)
         pinWidth(
             of: [
@@ -524,13 +553,39 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
                 editLastCard,
                 cancelTaskCard,
                 focusActivityHUDCard,
+                voiceCard,
                 macroCard
             ],
             to: stack
         )
     }
 
+    override func didSelect() {
+        refreshVoiceShortcut()
+    }
+
+    private func refreshVoiceShortcut() {
+        let shortcut = HotkeyPreferences.voiceShortcut
+        let text = shortcut?.keyCaps.joined(separator: " ") ?? loc.s("shortcut.none")
+        voiceShortcutPill.update(
+            text: text,
+            tint: shortcut == nil ? DevTypeTheme.textTertiary : DevTypeTheme.accent
+        )
+        let current = loc.s("ax.hotkeys.voiceDictation.current", shortcut?.displayString ?? text)
+        changeVoiceShortcutButton?.setAccessibilityLabel(
+            "\(loc.s("prefs.hotkeys.voiceDictation.change")) \(current)"
+        )
+    }
+
+    @objc private func openVoiceTab() {
+        onOpenVoiceTab?()
+    }
+
+    var voiceShortcutPillForTesting: PillBadgeView { voiceShortcutPill }
+    var changeVoiceShortcutButtonForTesting: CapsuleButton? { changeVoiceShortcutButton }
+
     override func reload() {
+        refreshVoiceShortcut()
         let shortcut = HotkeyPreferences.inlineSearchShortcut
         inlineRecorder?.setShortcut(shortcut)
         speakSelectionRecorder?.setShortcut(HotkeyPreferences.speakSelectionShortcut)

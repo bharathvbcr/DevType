@@ -1,5 +1,84 @@
 import AppKit
 
+/// Remembers which control lost keyboard focus only because it was switched off for a moment, such
+/// as a Request button while macOS asks, and which control holds focus in its place.
+///
+/// Focus may go back only while the user has not acted in between: any key press or click in the
+/// window, and any other change of first responder, ends the claim for good. Moving away and
+/// returning to the stand-in counts as acting.
+final class ParkedFocus {
+    private struct WeakView {
+        weak var view: NSView?
+    }
+
+    private(set) weak var origin: NSView?
+    private(set) weak var standIn: NSView?
+    private weak var window: NSWindow?
+    private let following: [WeakView]
+    private var userActed = false
+    private var responderObservation: NSKeyValueObservation?
+    private var inputMonitor: Any?
+
+    /// Controls after `origin` in the order Tab visits them, for when `origin` does not come back.
+    var followingViews: [NSView] { following.compactMap(\.view) }
+
+    /// Call after `standIn` became first responder.
+    init(origin: NSView, standIn: NSView, following: [NSView], in window: NSWindow) {
+        self.origin = origin
+        self.standIn = standIn
+        self.window = window
+        self.following = following.map { WeakView(view: $0) }
+        responderObservation = window.observe(\.firstResponder, options: []) { [weak self] window, _ in
+            self?.firstResponderDidChange(in: window)
+        }
+        inputMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            if let self, let window = self.window, event.window === window {
+                self.noteUserInput()
+            }
+            return event
+        }
+    }
+
+    deinit {
+        responderObservation?.invalidate()
+        if let inputMonitor {
+            NSEvent.removeMonitor(inputMonitor)
+        }
+    }
+
+    func noteUserInput() {
+        userActed = true
+    }
+
+    /// Whether focus can wait on `view`. Not on a window's default button: in Setup that is Finish,
+    /// where the next press of Space would close the window.
+    static func canWait(on view: NSView, in window: NSWindow) -> Bool {
+        view.window === window
+            && KeyViewLoopCoordinator.isEligible(view)
+            && (view as? NSButton)?.keyEquivalent != "\r"
+    }
+
+    /// Whether focus is still where it was put. A stand-in that disappeared leaves the window
+    /// itself as first responder, which is not a choice the user made.
+    var isUnmoved: Bool {
+        guard !userActed, let window else { return false }
+        guard let focused = KeyViewLoopCoordinator.resolvedFocusedView(in: window),
+              focused !== window.contentView else {
+            return standIn.map { !KeyViewLoopCoordinator.isEligible($0) || $0.window !== window } ?? true
+        }
+        return focused === standIn
+    }
+
+    private func firstResponderDidChange(in window: NSWindow) {
+        guard let focused = KeyViewLoopCoordinator.resolvedFocusedView(in: window),
+              focused !== window.contentView,
+              focused !== standIn else { return }
+        userActed = true
+    }
+}
+
 /// Reactive keyboard focus and key-view loop manager for AppKit windows.
 ///
 /// Backed by `KeyViewLoopCoordinator` and `PreferencesPaneViewController.collectFocusableViews(in:)`,
@@ -10,6 +89,9 @@ import AppKit
 /// Transient table cell views (`NSTableRowView`, `NSTableCellView`, and subviews of `NSTableView`)
 /// and non-editable `NSTextField` labels are excluded from KVO observation so scrolling large lists
 /// or updating status copy never triggers unnecessary rebuilds.
+///
+/// A control that is disabled under the user's focus gets the focus back when it is enabled again,
+/// unless the user acted in the window meanwhile (`ParkedFocus`).
 ///
 /// All KVO observers and window notifications are detached automatically when views leave the
 /// hierarchy, when the host window closes (`NSWindow.willCloseNotification`), or on `deinit`.
@@ -33,8 +115,16 @@ final class WindowFocusManager {
 
     private var observedEntries: [ObjectIdentifier: ObservedEntry] = [:]
     private var windowCloseObserver: NSObjectProtocol?
+    private var sheetEndObserver: NSObjectProtocol?
     private var pendingRebuildWorkItem: DispatchWorkItem?
     private var isRebuildScheduled = false
+
+    /// Set while a control that was disabled under the user's focus may still get it back.
+    private(set) var parkedFocus: ParkedFocus?
+
+    /// The focused control that is being disabled. AppKit drops focus to the window as part of that
+    /// change, so by the time of the rebuild the window no longer says who had it.
+    private weak var focusedWhenDisabled: NSView?
 
     private(set) var rebuildCountForTesting = 0
 
@@ -110,6 +200,15 @@ final class WindowFocusManager {
             ) { [weak self] _ in
                 self?.detach()
             }
+            // Focus is not given back under a sheet, so the end of one is another chance.
+            sheetEndObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didEndSheetNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self, self.parkedFocus != nil else { return }
+                self.scheduleRebuild()
+            }
         }
 
         rebuildNow()
@@ -157,6 +256,12 @@ final class WindowFocusManager {
             NotificationCenter.default.removeObserver(windowCloseObserver)
             self.windowCloseObserver = nil
         }
+        if let sheetEndObserver {
+            NotificationCenter.default.removeObserver(sheetEndObserver)
+            self.sheetEndObserver = nil
+        }
+        parkedFocus = nil
+        focusedWhenDisabled = nil
 
         window = nil
         rootView = nil
@@ -203,7 +308,12 @@ final class WindowFocusManager {
             sections = []
         }
 
-        let previousActiveIDs = Set(coordinator.activeViews.map(ObjectIdentifier.init))
+        let previousActive = coordinator.activeViews
+        let previousActiveIDs = Set(previousActive.map(ObjectIdentifier.init))
+        let focusedBefore = takeFocusedViewBeforeRebuild()
+        if parkedFocus?.isUnmoved != true {
+            parkedFocus = nil
+        }
         let preferred = preferredInitialFirstResponderProvider?()
         let active = coordinator.update(
             sections: sections,
@@ -224,9 +334,11 @@ final class WindowFocusManager {
                 previousActiveIDs: previousActiveIDs,
                 preferred: preferred
             )
+            parkFocusIfRescued(from: focusedBefore, previousActive: previousActive, in: window)
         }
 
         onDidRebuild?(active)
+        returnParkedFocusIfPossible(activeViews: active)
 
         return active
     }
@@ -303,8 +415,18 @@ final class WindowFocusManager {
             if let control = desiredEnabled[id] {
                 entry.view = control
                 if entry.enabledObservation == nil {
-                    entry.enabledObservation = control.observe(\.isEnabled, options: [.old, .new]) { [weak self] _, change in
-                        guard change.oldValue != change.newValue else { return }
+                    entry.enabledObservation = control.observe(
+                        \.isEnabled,
+                        options: [.old, .new, .prior]
+                    ) { [weak self] control, change in
+                        if change.isPrior {
+                            self?.noteFocusBeforeChange(of: control)
+                            return
+                        }
+                        guard change.oldValue != change.newValue else {
+                            self?.forgetFocusBeforeChange(of: control)
+                            return
+                        }
                         self?.scheduleRebuild()
                     }
                 }
@@ -341,6 +463,94 @@ final class WindowFocusManager {
             return true
         }
         return false
+    }
+
+    // MARK: - Giving Focus Back
+
+    private func noteFocusBeforeChange(of control: NSControl) {
+        guard Thread.isMainThread, let window, control.isEnabled,
+              KeyViewLoopCoordinator.resolvedFocusedView(in: window) === control else { return }
+        focusedWhenDisabled = control
+    }
+
+    /// A control that was enabled and still is was never about to lose focus. Any other control
+    /// that is set to the value it already had says nothing about the one that was noted.
+    private func forgetFocusBeforeChange(of control: NSControl) {
+        guard focusedWhenDisabled === control, control.isEnabled else { return }
+        focusedWhenDisabled = nil
+    }
+
+    /// The control that has focus, or the one that just lost it to nobody by being disabled. When
+    /// another control has focus already, whoever moved it there has decided. One that is enabled
+    /// again by now never left the loop, so no rescue would follow: it gets focus back here.
+    private func takeFocusedViewBeforeRebuild() -> NSView? {
+        let disabled = focusedWhenDisabled
+        focusedWhenDisabled = nil
+        guard let window else { return nil }
+        let focused = KeyViewLoopCoordinator.resolvedFocusedView(in: window)
+        if let focused, focused !== window.contentView { return focused }
+        if let disabled, disabled.window === window, KeyViewLoopCoordinator.isEligible(disabled) {
+            window.makeFirstResponder(disabled)
+        }
+        return disabled ?? focused
+    }
+
+    /// Records a rescue that this rebuild made from a control that is only disabled. When an
+    /// earlier stand-in had to be left as well, the first control keeps its claim.
+    private func parkFocusIfRescued(from focusedBefore: NSView?, previousActive: [NSView], in window: NSWindow) {
+        guard let current = KeyViewLoopCoordinator.resolvedFocusedView(in: window),
+              current !== window.contentView else { return }
+        if let parked = parkedFocus {
+            guard current !== parked.standIn else { return }
+            parkedFocus = parked.origin.map {
+                ParkedFocus(origin: $0, standIn: current, following: parked.followingViews, in: window)
+            }
+            return
+        }
+        guard let origin = focusedBefore,
+              origin !== current,
+              origin.window === window,
+              !origin.isHiddenOrHasHiddenAncestor,
+              !KeyViewLoopCoordinator.isEligible(origin) else { return }
+        let index = previousActive.firstIndex { $0 === origin }
+        let following = index.map { Array(previousActive[($0 + 1)...]) } ?? []
+        var standIn = current
+        if !ParkedFocus.canWait(on: current, in: window),
+           let safer = following.first(where: { ParkedFocus.canWait(on: $0, in: window) }),
+           window.makeFirstResponder(safer) {
+            standIn = safer
+            onFocusRepaired?(safer)
+        }
+        parkedFocus = ParkedFocus(origin: origin, standIn: standIn, following: following, in: window)
+    }
+
+    /// Returns focus to the control it was taken from once that control works again. If the control
+    /// is gone, as a Request button is after a grant, the next one after it is the closest match.
+    private func returnParkedFocusIfPossible(activeViews: [NSView]) {
+        guard let window, let parked = parkedFocus else { return }
+        guard parked.isUnmoved, let origin = parked.origin else {
+            parkedFocus = nil
+            return
+        }
+        guard window.attachedSheet == nil else { return }
+
+        func canTakeFocus(_ view: NSView) -> Bool {
+            view.window === window
+                && KeyViewLoopCoordinator.isEligible(view)
+                && activeViews.contains { $0 === view }
+        }
+        let destination: NSView?
+        if canTakeFocus(origin) {
+            destination = origin
+        } else if origin.window === window, !origin.isHiddenOrHasHiddenAncestor {
+            return // Still switched off.
+        } else {
+            destination = parked.followingViews.first(where: canTakeFocus)
+        }
+        parkedFocus = nil
+        if let destination, destination !== parked.standIn {
+            window.makeFirstResponder(destination)
+        }
     }
 
     // MARK: - Focus Validity
