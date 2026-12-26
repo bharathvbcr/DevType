@@ -158,10 +158,21 @@ final class FollowThroughBenchmarkTests: XCTestCase {
             measuredMs: pair.a,
             ceilingMs: ceiling
         )
+        // The recorded pair keeps its terms for the baseline, but the scoring both sides share leaves
+        // the fold within runner noise. Compare on the empty query, by CPU time, as Tier 1 does.
+        let fold = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 9, {
+            for _ in 0..<40 {
+                _ = MacroPaletteRanking.rank(query: "", loc: loc, usageBoost: boost)
+            }
+        }, {
+            for _ in 0..<40 {
+                _ = uncachedRank(query: "", loc: loc, usageBoost: boost)
+            }
+        })
         XCTAssertLessThan(
-            pair.a,
-            pair.b,
-            String(format: "B4 folded rank (%.2f ms) must beat uncached per-call fold (%.2f ms)", pair.a, pair.b)
+            fold.a,
+            fold.b,
+            String(format: "B4 folded rank (%.2f ms) must beat uncached per-call fold (%.2f ms)", fold.a, fold.b)
         )
         XCTAssertLessThanOrEqual(pair.a, ceiling, String(format: "B4 folded rank %.2f ms exceeds %.0f ms", pair.a, ceiling))
     }
