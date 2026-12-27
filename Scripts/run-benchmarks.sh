@@ -136,22 +136,24 @@ DEVTYPE_BENCH=1 DEVTYPE_BENCH_ONLY=1 "${SWIFT_BIN}" test -c release -Xswiftc -en
 SWIFT_STATUS=${PIPESTATUS[0]}
 set -e
 
+# A timing ceiling breach fails its XCTest. When those are the only failures the report is still
+# written and this script exits 75, so run-benchmark-gate.py can evaluate every metric and retry the
+# failing ones. Any other failure, or a crash, keeps its own status and writes no report.
+CEILING_BREACHES=0
 if [[ "${SWIFT_STATUS}" -ne 0 ]]; then
   echo "error: release benchmark swift test exited with status ${SWIFT_STATUS}" >&2
-  # Exit 75 when every XCTest failure is a timing ceiling, so run-benchmark-gate.py can apply its
-  # bounded retry. Any other failure, or a crash with no failure line, keeps its own status.
   FAILURE_LINES="$(grep -E '\.swift:[0-9]+: error: ' "${LOG_FILE}" || true)"
-  if [[ "${SWIFT_STATUS}" -eq 1 && -n "${FAILURE_LINES}" ]] \
-    && ! grep -qE 'Fatal error|unexpected signal' "${LOG_FILE}" \
-    && ! grep -qvE '[0-9.]+ ms exceeds (baseline )?(ceiling )?[0-9.]+ ms' <<<"${FAILURE_LINES}"; then
-    exit 75
+  if [[ "${SWIFT_STATUS}" -ne 1 || -z "${FAILURE_LINES}" ]] \
+    || grep -qE 'Fatal error|unexpected signal' "${LOG_FILE}" \
+    || grep -qvE '[0-9.]+ ms exceeds (baseline )?(ceiling )?[0-9.]+ ms' <<<"${FAILURE_LINES}"; then
+    exit "${SWIFT_STATUS}"
   fi
-  exit "${SWIFT_STATUS}"
+  CEILING_BREACHES="$(wc -l <<<"${FAILURE_LINES}" | tr -d ' ')"
 fi
 
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" "${INCLUDE_AI_BENCHMARKS}" "${TIER}" <<'PY'
+python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" "${INCLUDE_AI_BENCHMARKS}" "${TIER}" "${CEILING_BREACHES}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -164,6 +166,7 @@ git_sha = sys.argv[3]
 custom_filter = sys.argv[4] == "1"
 include_ai_benchmarks = sys.argv[5] == "1"
 tier = sys.argv[6]
+ceiling_breaches = int(sys.argv[7])
 
 output = log_path.read_text(errors="replace")
 
@@ -174,14 +177,16 @@ skipped_case = re.search(r"Test Case '([^']+)' skipped", output)
 if skipped_case is not None:
     sys.exit(f"error: benchmark test was skipped: {skipped_case.group(1)}")
 
+expected_outcome = "failed" if ceiling_breaches else "passed"
 summary_matches = re.findall(
-    r"Test Suite 'Selected tests' passed[^\n]*\n\s*Executed ([0-9]+) tests?, with (?:([0-9]+) tests? skipped and )?([0-9]+) failures? \(([0-9]+) unexpected\)",
+    rf"Test Suite 'Selected tests' {expected_outcome}[^\n]*\n\s*Executed ([0-9]+) tests?, with (?:([0-9]+) tests? skipped and )?([0-9]+) failures? \(([0-9]+) unexpected\)",
     output,
 )
 if not summary_matches:
-    sys.exit("error: benchmark run did not produce a passing XCTest 'Selected tests' summary")
+    sys.exit(f"error: benchmark run did not produce a {expected_outcome} XCTest 'Selected tests' summary")
 
 total_executed = 0
+total_failures = 0
 for executed_str, skipped_str, failures_str, unexpected_str in summary_matches:
     executed = int(executed_str)
     skipped = int(skipped_str) if skipped_str else 0
@@ -189,7 +194,8 @@ for executed_str, skipped_str, failures_str, unexpected_str in summary_matches:
     unexpected = int(unexpected_str)
     if skipped > 0:
         sys.exit(f"error: benchmark run skipped {skipped} test(s); skips are rejected")
-    if failures > 0 or unexpected > 0:
+    total_failures += failures
+    if unexpected > 0 or total_failures > ceiling_breaches:
         sys.exit(f"error: benchmark run reported {failures} failure(s) ({unexpected} unexpected)")
     total_executed += executed
 
@@ -248,6 +254,18 @@ for line_no, raw_line in enumerate(output.splitlines(), start=1):
 
 if not metrics:
     sys.exit("error: benchmark run emitted zero DEVTYPE_BENCH_RESULT metric lines")
+
+# Every breach must be visible in the report, or the gate could evaluate it as a pass.
+over_ceiling = [
+    metric_id
+    for metric_id, entry in metrics.items()
+    if entry["measured_ms"] > entry.get("ceiling_ms", float("inf"))
+]
+if ceiling_breaches and not (ceiling_breaches == total_failures == len(over_ceiling)):
+    sys.exit(
+        f"error: {ceiling_breaches} ceiling failure(s) do not match {total_failures} XCTest failure(s) "
+        f"and {len(over_ceiling)} metric(s) over their ceiling"
+    )
 
 pr_suites = {
     "AppRulePacingBenchmarkTests",
@@ -324,3 +342,7 @@ print(
     f"(tier={report['tier']}) -> {output_path}"
 )
 PY
+
+if [[ "${CEILING_BREACHES}" -ne 0 ]]; then
+  exit 75
+fi

@@ -52,8 +52,9 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
 }
 
 
-# `run-benchmarks.sh` exits with this when every XCTest failure was a timing ceiling.
-CEILING_BREACH_STATUS = 75
+# `run-benchmarks.sh` exits with 75 when it wrote a report but timing ceilings failed. The breaches
+# are in that report, so evaluation fails them and the bounded retry applies.
+REPORT_WRITTEN_STATUSES = frozenset({0, 75})
 
 
 def _load_checker_module():
@@ -128,40 +129,6 @@ def _run_benchmarks_script(
         check=False,
         text=True,
     )
-
-
-def _run_with_ceiling_retry(
-    runner_script: pathlib.Path,
-    *,
-    retries_left: int,
-    output_path: pathlib.Path,
-    tier: str | None,
-    filter_regex: str | None,
-    cwd: pathlib.Path | None = None,
-) -> tuple[int, int]:
-    """Run the tier, repeating it once if only timing ceilings failed.
-
-    A ceiling breach fails the XCTest run, so there is no report to pick failing metrics from and
-    the whole tier runs again (the build is already done). Returns the exit status and the retries
-    left; a breach that repeats fails.
-    """
-    while True:
-        run = _run_benchmarks_script(
-            runner_script,
-            output_path=output_path,
-            tier=tier,
-            filter_regex=filter_regex,
-            cwd=cwd,
-        )
-        if run.returncode != CEILING_BREACH_STATUS:
-            return run.returncode, retries_left
-        if retries_left < 1:
-            return 1, retries_left
-        retries_left -= 1
-        print(
-            "==> Only timing ceilings failed; running the tier once more to filter runner jitter",
-            file=sys.stderr,
-        )
 
 
 def _resolve_git_commit(repo_root: pathlib.Path, ref: str) -> str:
@@ -451,31 +418,29 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                 f"==> Paired benchmark: running base commit {base_sha[:12]} ({scope_desc})",
                 file=sys.stderr,
             )
-            base_status, retries_left = _run_with_ceiling_retry(
+            base_run = _run_benchmarks_script(
                 base_runner,
-                retries_left=args.max_retries,
                 output_path=base_report_path,
                 tier=args.tier,
                 filter_regex=custom_filter_regex,
                 cwd=worktree_path,
             )
-            if base_status != 0:
-                return base_status
+            if base_run.returncode not in REPORT_WRITTEN_STATUSES:
+                return base_run.returncode
 
             print(
                 f"==> Paired benchmark: running head commit {head_sha[:12]} ({scope_desc})",
                 file=sys.stderr,
             )
-            head_status, retries_left = _run_with_ceiling_retry(
+            head_run = _run_benchmarks_script(
                 runner_script,
-                retries_left=retries_left,
                 output_path=output_path,
                 tier=args.tier,
                 filter_regex=custom_filter_regex,
                 cwd=repo_root,
             )
-            if head_status != 0:
-                return head_status
+            if head_run.returncode not in REPORT_WRITTEN_STATUSES:
+                return head_run.returncode
 
             try:
                 base_doc = checker._load_json(base_report_path, "base")
@@ -500,7 +465,7 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
             retryable_failures = [ev for ev in evaluations if _is_retryable_failure(ev)]
             retried_metric_ids: list[str] = []
 
-            if retryable_failures and retries_left == 1:
+            if retryable_failures and args.max_retries == 1:
                 failing_suites = sorted({ev.suite for ev in retryable_failures})
                 filter_targets = [SUITE_TO_TEST_FILTER.get(suite, suite) for suite in failing_suites]
                 retry_filter = "|".join(filter_targets)
@@ -528,8 +493,8 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                     cwd=repo_root,
                 )
                 if (
-                    retry_base_run.returncode == 0
-                    and retry_head_run.returncode == 0
+                    retry_base_run.returncode in REPORT_WRITTEN_STATUSES
+                    and retry_head_run.returncode in REPORT_WRITTEN_STATUSES
                     and retry_base_output.is_file()
                     and retry_head_output.is_file()
                 ):
@@ -640,15 +605,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    initial_status, retries_left = _run_with_ceiling_retry(
+    initial_run = _run_benchmarks_script(
         args.runner_script,
-        retries_left=args.max_retries,
         output_path=args.output,
         tier=args.tier,
         filter_regex=custom_filter_regex,
     )
-    if initial_status != 0:
-        return initial_status
+    if initial_run.returncode not in REPORT_WRITTEN_STATUSES:
+        return initial_run.returncode
 
     try:
         baseline_doc = checker._load_json(args.baseline, "baseline")
@@ -671,7 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     retryable_failures = [ev for ev in evaluations if _is_retryable_failure(ev)]
     retried_metric_ids: list[str] = []
 
-    if retryable_failures and retries_left == 1:
+    if retryable_failures and args.max_retries == 1:
         failing_suites = sorted({ev.suite for ev in retryable_failures})
         filter_targets = [SUITE_TO_TEST_FILTER.get(suite, suite) for suite in failing_suites]
         retry_filter = "|".join(filter_targets)
@@ -690,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
                 tier=args.tier,
                 filter_regex=retry_filter,
             )
-            if retry_run.returncode == 0 and retry_output.is_file():
+            if retry_run.returncode in REPORT_WRITTEN_STATUSES and retry_output.is_file():
                 retry_doc = checker._load_json(retry_output, "retry")
                 retried_metric_ids = _merge_retry_metrics(current_doc, retry_doc, failing_ids)
                 current_doc["retried_metrics"] = sorted(retried_metric_ids)
