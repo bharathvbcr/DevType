@@ -197,7 +197,7 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
             Data("{\"message\":{\"content\":\"with the release.\"},\"done\":true}\n".utf8)
         ]
         LocalBenchStubURLProtocol.setHandler { _ in
-            .stream(statusCode: 200, chunks: chunks, chunkDelayNanoseconds: 1_000_000)
+            .stream(statusCode: 200, chunks: chunks)
         }
 
         let backend = LocalHTTPTransformBackend(
@@ -356,6 +356,9 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
     /// Measures XPC round-trip streaming TTFT and total transform duration through
     /// `EmbeddedLocalLLMBackend` + `XPCLocalLLMRuntimeEngine`, verifying `AIDiagnosticsStore`
     /// records TTFT, worker launch latency, and worker RSS snapshots.
+    ///
+    /// The fake engine and the loopback stub emit without sleeping: the system stretches a 1 ms
+    /// sleep to 10 ms or more on a hosted runner, which swamped the time being measured.
     func testEmbeddedXPCStreamingTTFTAndTotalBenchmark() async throws {
         try BenchmarkGate.requireBenchMode()
         let (tempDir, storage, model) = try makeBenchVerifiedModel()
@@ -363,8 +366,7 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
 
         let delegate = LocalLLMWorkerServiceDelegate {
             BenchFakeLocalLLMRuntimeEngine(
-                tokens: ["Thanks for ", "your help ", "with the release."],
-                delayPerTokenNanoseconds: 1_000_000
+                tokens: ["Thanks for ", "your help ", "with the release."]
             )
         }
         let listener = NSXPCListener.anonymous()
@@ -555,7 +557,7 @@ private actor BenchProbeGate {
 
 private final class LocalBenchStubURLProtocol: URLProtocol {
     enum StubResponse: Sendable {
-        case stream(statusCode: Int, chunks: [Data], chunkDelayNanoseconds: UInt64)
+        case stream(statusCode: Int, chunks: [Data])
     }
 
     private static let lock = NSLock()
@@ -588,7 +590,7 @@ private final class LocalBenchStubURLProtocol: URLProtocol {
         }
 
         switch stub {
-        case .stream(let statusCode, let chunks, let delay):
+        case .stream(let statusCode, let chunks):
             guard let response = HTTPURLResponse(
                 url: url,
                 statusCode: statusCode,
@@ -604,9 +606,6 @@ private final class LocalBenchStubURLProtocol: URLProtocol {
                 for chunk in chunks {
                     if Task.isCancelled { return }
                     self.client?.urlProtocol(self, didLoad: chunk)
-                    if delay > 0 {
-                        try? await Task.sleep(nanoseconds: delay)
-                    }
                 }
                 if !Task.isCancelled {
                     self.client?.urlProtocolDidFinishLoading(self)
@@ -624,14 +623,12 @@ private final class LocalBenchStubURLProtocol: URLProtocol {
 private final class BenchFakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked Sendable {
     private let lock = NSLock()
     private let tokens: [String]
-    private let delayPerTokenNanoseconds: UInt64
     private var loaded = false
     private var modelPath: String?
     private var ctxSize = 4_096
 
-    init(tokens: [String], delayPerTokenNanoseconds: UInt64 = 0) {
+    init(tokens: [String]) {
         self.tokens = tokens
-        self.delayPerTokenNanoseconds = delayPerTokenNanoseconds
     }
 
     func isLibraryAvailable() -> Bool { true }
@@ -670,10 +667,6 @@ private final class BenchFakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unch
     ) async throws -> String {
         var out = ""
         for token in tokens {
-            try Task.checkCancellation()
-            if delayPerTokenNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: delayPerTokenNanoseconds)
-            }
             try Task.checkCancellation()
             out += token
             onToken(token)
