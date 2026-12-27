@@ -738,7 +738,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: xcode-27", md_header)
-        self.assertIn("timeout-minutes: 15", md_header)
+        self.assertIn("timeout-minutes: 30", md_header)
         self.assertNotIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
         self.assertIn("github.event_name == 'workflow_call'", md_header)
@@ -1215,6 +1215,30 @@ class BenchmarkRunnerTests(unittest.TestCase):
         result, _ = self._run_fixture(output, status=1)
         self.assertEqual(result.returncode, 1)
 
+    def test_only_timing_ceiling_failures_exit_with_the_retryable_status(self) -> None:
+        ceiling = (
+            "/w/Tests/DevTypeBenchmarkTests/AppRulePacingBenchmarkTests.swift:172: error: "
+            "-[DevTypeBenchmarkTests.AppRulePacingBenchmarkTests testUnicode] : failed - "
+            "postUnicodeInsertAsync zero+paced x200: min-of-5 127.50 ms exceeds ceiling 90 ms"
+        )
+        assertion = (
+            "/w/Tests/DevTypeBenchmarkTests/AppRulePacingBenchmarkTests.swift:180: error: "
+            "-[DevTypeBenchmarkTests.AppRulePacingBenchmarkTests testUnicode] : "
+            'XCTAssertEqual failed: ("1") is not equal to ("2")'
+        )
+        cases = [
+            ("ceiling only", ceiling, 1, 75),
+            ("ceiling and assertion", f"{ceiling}\n{assertion}", 1, 1),
+            ("assertion only", assertion, 1, 1),
+            ("ceiling then crash", f"{ceiling}\nerror: Exited with unexpected signal code 6", 1, 1),
+            ("ceiling with another status", ceiling, 2, 2),
+        ]
+        for name, output, status, expected in cases:
+            with self.subTest(name):
+                result, report = self._run_fixture(output, status=status)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIsNone(report)
+
     def test_rejects_malformed_metric_json(self) -> None:
         output = f"DEVTYPE_BENCH_RESULT {{not-valid-json}}\n{self._summary(count=7)}"
         result, _ = self._run_fixture(output)
@@ -1635,6 +1659,54 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
+
+    def test_ceiling_breach_reruns_the_tier_once_and_other_failures_never_rerun(self) -> None:
+        report = json.dumps(self._pr_report({}))
+        # Exit status of each successive runner call -> expected gate status and call count.
+        cases = [
+            ("breach recovers", "75 0", "1", 0, 2),
+            ("breach repeats", "75 75", "1", 1, 2),
+            ("retry disabled", "75 0", "0", 1, 1),
+            ("test failure", "1 0", "1", 1, 1),
+        ]
+        for name, statuses, retries, expected, expected_calls in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="devtype-bench-gate-") as tmp:
+                root = Path(tmp)
+                (root / "report.json").write_text(report, encoding="utf-8")
+                runner = root / "runner.sh"
+                runner.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'echo call >> "{root}/calls"\n'
+                    f'statuses=({statuses})\n'
+                    f'status="${{statuses[$(wc -l < "{root}/calls") - 1]}}"\n'
+                    f'[[ "$status" == 0 ]] && cp "{root}/report.json" "$2"\n'
+                    'exit "$status"\n',
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    [
+                        "python3",
+                        str(GATE_SCRIPT),
+                        "--tier",
+                        "pr",
+                        "--baseline",
+                        str(HOSTED_BASELINE_PATH),
+                        "--output",
+                        str(root / "out.json"),
+                        "--runner-script",
+                        str(runner),
+                        "--strict-new",
+                        "--max-retries",
+                        retries,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                calls = (root / "calls").read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(calls), expected_calls)
 
     def test_suite_to_test_filter_covers_all_baseline_suites(self) -> None:
         import importlib.util

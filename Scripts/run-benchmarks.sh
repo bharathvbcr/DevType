@@ -138,6 +138,14 @@ set -e
 
 if [[ "${SWIFT_STATUS}" -ne 0 ]]; then
   echo "error: release benchmark swift test exited with status ${SWIFT_STATUS}" >&2
+  # Exit 75 when every XCTest failure is a timing ceiling, so run-benchmark-gate.py can apply its
+  # bounded retry. Any other failure, or a crash with no failure line, keeps its own status.
+  FAILURE_LINES="$(grep -E '\.swift:[0-9]+: error: ' "${LOG_FILE}" || true)"
+  if [[ "${SWIFT_STATUS}" -eq 1 && -n "${FAILURE_LINES}" ]] \
+    && ! grep -qE 'Fatal error|unexpected signal' "${LOG_FILE}" \
+    && ! grep -qvE '[0-9.]+ ms exceeds (baseline )?(ceiling )?[0-9.]+ ms' <<<"${FAILURE_LINES}"; then
+    exit 75
+  fi
   exit "${SWIFT_STATUS}"
 fi
 
