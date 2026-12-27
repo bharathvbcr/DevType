@@ -125,8 +125,7 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
             XCTAssertEqual(request.url?.path, "/api/tags")
             return .stream(
                 statusCode: 200,
-                chunks: [Data("{\"models\":[{\"name\":\"llama3.2:3b\"}]}".utf8)],
-                chunkDelayNanoseconds: 0
+                chunks: [Data("{\"models\":[{\"name\":\"llama3.2:3b\"}]}".utf8)]
             )
         }
 
