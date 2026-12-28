@@ -264,7 +264,7 @@ class ExtractXCTMetricsTests(unittest.TestCase):
                                 "measurements": [2048.0, 2100.0],
                             },
                             {
-                                "identifier": "com.apple.dt.XCTMetric_Memory.physical-peak",
+                                "identifier": "com.apple.dt.XCTMetric_Memory.physical_peak",
                                 "displayName": "Memory Physical Peak",
                                 "units": "kB",
                                 "measurements": [32000.0, 32500.0],

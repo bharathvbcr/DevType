@@ -2,19 +2,19 @@
   "schemaVersion": 1,
   "calibration": {
     "targetRunner": "xcode-27",
-    "updatedAt": "2026-12-15",
+    "updatedAt": "2026-12-28",
     "status": "provisional-tightened-pending-xcode-27-trend-calibration",
     "headroomPolicy": "workload average plus bounded shared-runner variance; refine from uploaded resource-metrics-trend-<sha>.json artifacts"
   },
-  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on xcode-27. The ceilings were set for the retired macos-14 image and carried over unchanged. They cover all ten headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
+  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan on xcode-27. The physical_peak budgets and the WAV decode CPU budget were measured over eight hosted runs, 2026-12-25 to 2026-12-28; the other ceilings were set for the retired macos-14 image. physical_peak is the high-water mark of the whole test process, so tests that run later read higher. They cover all ten headless XCTMemoryMetric and XCTCPUMetric workloads while bounding shared-runner variance.",
   "baselines": {
     "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
         "maxAverage": 24000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 95000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 250000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -27,8 +27,8 @@
         "maxAverage": 10000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 60000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 145000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -41,8 +41,8 @@
         "maxAverage": 20000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 85000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 260000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -55,8 +55,8 @@
         "maxAverage": 28000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 110000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 145000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -69,8 +69,8 @@
         "maxAverage": 22000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 95000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 260000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -83,8 +83,8 @@
         "maxAverage": 14000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 75000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 145000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -97,12 +97,12 @@
         "maxAverage": 48000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 140000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 205000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
-        "maxAverage": 2.5,
+        "maxAverage": 4.5,
         "units": "s"
       }
     },
@@ -111,8 +111,8 @@
         "maxAverage": 24000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 95000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 150000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -125,8 +125,8 @@
         "maxAverage": 18000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 85000,
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 260000,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
@@ -139,7 +139,7 @@
         "maxAverage": 22000,
         "units": "kB"
       },
-      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
         "maxAverage": 85000,
         "units": "kB"
       },
