@@ -37,7 +37,8 @@ jobs:
   test:
     name: Build & test (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # macOS 15 builds twice and takes 19 to 28 minutes on main; a slow image needs more than 30.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
