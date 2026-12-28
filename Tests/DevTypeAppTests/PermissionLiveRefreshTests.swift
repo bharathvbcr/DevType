@@ -288,4 +288,18 @@ final class PermissionLiveRefreshTests: XCTestCase {
         XCTAssertTrue(onboarding.contains("PermissionLiveRefreshController"))
         XCTAssertFalse(onboarding.contains("liveRefreshTimer"))
     }
+
+    /// Only a noted request lets the coordinator recommend a relaunch, so each place that asks must
+    /// note the result. The live requests prompt for real, so this reads the source instead.
+    func testEveryRequestSurfaceTellsTheCoordinatorTheResult() throws {
+        for file in [
+            "PermissionRecoveryController.swift",
+            "PermissionOnboardingController.swift",
+            "Preferences/PermissionsPreferencesViewController.swift"
+        ] {
+            let source = try SourceTree.text("Sources/DevTypeAppCore/\(file)")
+            XCTAssertTrue(source.contains("noteAccessibilityRequestResult("), file)
+            XCTAssertTrue(source.contains("noteListenRequestResult("), file)
+        }
+    }
 }

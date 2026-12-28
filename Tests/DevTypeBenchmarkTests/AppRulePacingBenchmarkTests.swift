@@ -15,7 +15,8 @@ final class AppRulePacingBenchmarkTests: XCTestCase {
         // 171 ms (about 6 us each) on the hosted xcode-27 image, 2026-12-22.
         static let ruleStoreHitMiss10kMs: Double = 350
         static let pipelinePolicyResolve5kMs: Double = 60
-        static let hidUnicodeZeroVsPaced200Ms: Double = 90
+        // Unchanged code reads 56 to 128 ms (median 77 ms) on the hosted xcode-27 image, 2026-12-28.
+        static let hidUnicodeZeroVsPaced200Ms: Double = 180
         static let hidBackspaceZeroVsPaced200Ms: Double = 90
     }
 

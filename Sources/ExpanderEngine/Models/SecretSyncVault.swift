@@ -160,6 +160,8 @@ public enum SecretSyncVault {
         case libraryCommitFailed
         case missingPackage
         case ioFailed
+        /// Turning sync off was refused: the vault holds changes this Mac has not read.
+        case unseenVaultChanges
     }
 
     // MARK: - In-Memory Session & Local Tombstones
@@ -192,6 +194,14 @@ public enum SecretSyncVault {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         return unlockedPassphrasesByPackagePath[key] != nil
+    }
+
+    /// True when `packageURL` holds a sync vault this session has not unlocked. A secret listed
+    /// without a value may then be waiting in that vault. A library outside a `.devtype` package
+    /// (`nil`) has no vault and is never locked.
+    public static func isLocked(in packageURL: URL?) -> Bool {
+        guard let packageURL else { return false }
+        return hasSyncVault(in: packageURL) && !isUnlocked(for: packageURL)
     }
 
     public static func lock(packageURL: URL? = nil) {
@@ -481,6 +491,14 @@ public enum SecretSyncVault {
         return onDisk != lastKnownVaultDigest(for: packageURL)
     }
 
+    /// Returns `true` when `secrets.syncvault` is not the file this session last read or wrote, so
+    /// deleting it could lose another Mac's change. A vault that cannot be read counts too.
+    public static func mayHoldUnseenChanges(in packageURL: URL) -> Bool {
+        guard hasSyncVault(in: packageURL) else { return false }
+        guard let onDisk = currentVaultDigest(in: packageURL) else { return true }
+        return onDisk != lastKnownVaultDigest(for: packageURL)
+    }
+
     static func resetSessionForTesting() {
         sessionLock.lock()
         unlockedPassphrasesByPackagePath.removeAll()
@@ -747,8 +765,18 @@ public enum SecretSyncVault {
 
     /// Removes `secrets.syncvault` from `packageURL` without touching any local secrets in
     /// `ConsolidatedSecretBackingStore` or `SnippetStore`.
-    public static func disableSync(in packageURL: URL, secretStore: SecretStore) throws {
+    ///
+    /// With `refusingUnseenChanges`, throws `.unseenVaultChanges` instead of deleting a vault that
+    /// changed since this session last read it.
+    public static func disableSync(
+        in packageURL: URL,
+        secretStore: SecretStore,
+        refusingUnseenChanges: Bool = false
+    ) throws {
         try serializedReconciliation {
+            if refusingUnseenChanges, mayHoldUnseenChanges(in: packageURL) {
+                throw SyncError.unseenVaultChanges
+            }
             try removeSyncVault(in: packageURL)
             clearTombstones(for: packageURL, secretStore: secretStore)
         }
@@ -1008,15 +1036,22 @@ public enum SecretSyncVault {
                   let passphrase = cachedPassphrase(for: packageURL) else {
                 return nil
             }
-            return try reconcileFromPackage(
-                at: packageURL,
-                passphrase: passphrase,
-                snippetStore: snippetStore,
-                secretStore: secretStore,
-                iterations: iterations,
-                now: now,
-                additionalTombstones: additionalTombstones
-            )
+            do {
+                return try reconcileFromPackage(
+                    at: packageURL,
+                    passphrase: passphrase,
+                    snippetStore: snippetStore,
+                    secretStore: secretStore,
+                    iterations: iterations,
+                    now: now,
+                    additionalTombstones: additionalTombstones
+                )
+            } catch SyncError.authenticationFailed {
+                // The cached passphrase no longer opens the vault, usually because another Mac
+                // changed it. Lock, so the app offers to unlock with the new one.
+                lock(packageURL: packageURL)
+                throw SyncError.authenticationFailed
+            }
         }
     }
 
@@ -1039,6 +1074,58 @@ public enum SecretSyncVault {
             now: now,
             additionalTombstones: additionalTombstones
         ) != nil
+    }
+
+    /// Re-encrypts `secrets.syncvault` under `newPassphrase` while the package is unlocked.
+    ///
+    /// Reconciles under the old passphrase first, so nothing another Mac pushed is left out, then
+    /// re-seals exactly the records on disk. The new blob is decrypted and compared before it
+    /// replaces the old one in a single atomic write. The cached passphrase changes only after
+    /// that write, so any failure leaves the old vault readable with the old passphrase.
+    /// Throws `.authenticationFailed` when the package is locked in this session.
+    @discardableResult
+    public static func changePassphrase(
+        in packageURL: URL,
+        newPassphrase: String,
+        snippetStore: SnippetStore,
+        secretStore: SecretStore? = nil,
+        iterations: Int = defaultIterations,
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
+    ) throws -> ReconciliationResult {
+        guard !newPassphrase.isEmpty else { throw SyncError.emptyPassphrase }
+        return try serializedReconciliation {
+            guard let currentPassphrase = cachedPassphrase(for: packageURL),
+                  let result = try reconcileIfUnlocked(
+                      in: packageURL,
+                      snippetStore: snippetStore,
+                      secretStore: secretStore,
+                      iterations: iterations,
+                      now: now,
+                      additionalTombstones: additionalTombstones
+                  ) else {
+                throw SyncError.authenticationFailed
+            }
+            let currentData = try readEncryptedVault(in: packageURL)
+            let currentRecords = try decrypt(currentData, passphrase: currentPassphrase).records
+            let resealed = try encrypt(
+                records: currentRecords,
+                passphrase: newPassphrase,
+                iterations: iterations,
+                now: now
+            )
+            guard try decrypt(resealed, passphrase: newPassphrase).records.count == currentRecords.count else {
+                throw SyncError.encryptionFailed
+            }
+            // Key derivation takes long enough for a synced folder to deliver another Mac's
+            // vault. Replacing that one with these older records would drop its changes.
+            guard try readEncryptedVault(in: packageURL) == currentData else {
+                throw SyncError.ioFailed
+            }
+            try writeEncryptedVault(resealed, in: packageURL)
+            rememberPassphrase(newPassphrase, for: packageURL)
+            return result
+        }
     }
 
     // MARK: - Private Apply & Publish
@@ -1096,6 +1183,10 @@ public enum SecretSyncVault {
         } else if let remoteVaultDigest {
             rememberVaultDigest(remoteVaultDigest, for: packageURL)
         }
+        SecretBackupPreferences(defaults: snippetStore.deviceDefaults).recordSyncedCopy(
+            SecretVersions(plan.mergedRecords.compactMap(\.secret)),
+            in: packageURL
+        )
 
         pruneCarriedTombstones(
             mergedTombstones,

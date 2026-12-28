@@ -192,10 +192,8 @@ public enum WhisperAudioPayload {
                       outputByteCount <= maximumPCMBytes - samples.count else {
                     throw oversizedPayloadFailure()
                 }
-                samples.append(
-                    UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength))
-                        .withMemoryRebound(to: UInt8.self) { Data($0) }
-                )
+                // Appends the raw Int16 bytes directly; no temporary `Data` per converted chunk.
+                samples.append(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
             }
 
             if status == .endOfStream || (status == .inputRanDry && output.frameLength == 0) {

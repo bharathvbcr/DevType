@@ -133,12 +133,14 @@ extension AppDelegate {
         switch tab {
         case .home: return .home
         case .general: return .general
+        case .permissions: return .permissions
         case .snippets: return .snippets
         case .stats: return .stats
         case .hotkeys: return .hotkeys
         case .voice: return .voice
         case .ai: return .ai
         case .advanced: return .advanced
+        case .accessibility: return .accessibility
         case nil: return nil
         }
     }

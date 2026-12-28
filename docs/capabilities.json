@@ -2,7 +2,7 @@
   "publishedVersion": "1.5.0",
   "nextVersion": null,
   "preferencesTabs": {
-    "count": 8,
+    "count": 10,
     "cases": [
       {
         "id": "home",
@@ -11,6 +11,10 @@
       {
         "id": "general",
         "title": "General"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions"
       },
       {
         "id": "snippets",
@@ -35,6 +39,10 @@
       {
         "id": "advanced",
         "title": "Advanced"
+      },
+      {
+        "id": "accessibility",
+        "title": "Accessibility"
       }
     ]
   },

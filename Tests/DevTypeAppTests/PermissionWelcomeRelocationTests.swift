@@ -488,16 +488,24 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         siblingWindow.setContentSize(NSSize(width: 620, height: 640))
         siblingController.renderForTesting()
         XCTAssertEqual(siblingController.currentStepForTesting, .welcome)
+        let otherCopy = "/Users/tester/Downloads/DevType.app"
+        let siblingNotice = loc.s(
+            "onboarding.welcome.siblingsAt",
+            (otherCopy as NSString).abbreviatingWithTildeInPath
+        )
+        XCTAssertEqual(siblingController.statusLabelTextForTesting, siblingNotice)
+        XCTAssertEqual(siblingController.utilityButtonForTesting?.isHidden, false)
+        XCTAssertEqual(siblingController.utilityButtonForTesting?.title, loc.s("onboarding.showOtherCopy"))
         siblingController.primaryButtonForTesting?.performClick(nil)
 
         XCTAssertEqual(siblingController.currentStepForTesting, .inputMonitoring)
         XCTAssertFalse(siblingController.anomalyBannerForTesting.isHidden)
-        XCTAssertEqual(siblingController.anomalyLabelTextForTesting, loc.s("onboarding.welcome.siblings"))
+        XCTAssertEqual(siblingController.anomalyLabelTextForTesting, siblingNotice)
         XCTAssertEqual(siblingController.anomalyLabelColorForTesting, DevTypeTheme.statusOrange)
         XCTAssertTrue(siblingController.anomalyMoveButtonForTesting.isHidden)
         XCTAssertFalse(siblingController.anomalyRevealButtonForTesting.isHidden)
         siblingController.anomalyRevealButtonForTesting.performClick(nil)
-        XCTAssertEqual(revealedURLs, [unpackagedURL, installedURL])
+        XCTAssertEqual(revealedURLs, [unpackagedURL, URL(fileURLWithPath: otherCopy)])
     }
 
     func testRelocationInFlightDisablesInputMonitoringRequests() throws {

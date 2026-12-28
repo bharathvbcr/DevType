@@ -370,3 +370,7 @@
 "conflictPicker.hint.close" = "취소";
 "conflictPicker.row.accessibilityLabel" = "항목 %d: %@";
 "conflictPicker.row.accessibilityLabelNoNumber" = "%@";
+"palette.nav.secrets" = "비밀 관리";
+"palette.nav.secrets.detail" = "저장된 비밀번호, 토큰, 키 열기";
+"palette.command.createSecret" = "비밀 추가";
+"palette.command.createSecret.detail" = "비밀번호, 토큰 또는 키를 보관함에 저장";

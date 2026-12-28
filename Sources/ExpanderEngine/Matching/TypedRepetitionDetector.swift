@@ -110,7 +110,7 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
         var hasher = SHA256()
         hasher.update(data: salt)
         hasher.update(data: Data(normalized.utf8))
-        return hasher.finalize().compactMap { String(format: "%02x", $0) }.joined()
+        return SnippetStore.hexString(of: hasher.finalize())
     }
 
     // MARK: - Recording
@@ -188,6 +188,14 @@ public final class TypedRepetitionDetector: @unchecked Sendable {
     private func evictOldestLocked() {
         let overflow = counts.count - Self.maximumTrackedPhrases
         guard overflow > 0 else { return }
+        if overflow == 1 {
+            // The steady state is one insert past the cap: find the oldest in one pass instead of
+            // sorting every tracked phrase on each Return. `lastSeen` ticks are unique per entry.
+            if let oldest = counts.min(by: { $0.value.lastSeen < $1.value.lastSeen })?.key {
+                counts[oldest] = nil
+            }
+            return
+        }
         let doomed = counts
             .sorted { $0.value.lastSeen < $1.value.lastSeen }
             .prefix(overflow)

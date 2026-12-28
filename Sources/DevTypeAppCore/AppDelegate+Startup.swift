@@ -282,6 +282,7 @@ extension AppDelegate {
             ToastPanel.show(
                 LocalizationManager.shared.s(key),
                 symbol: copied ? "doc.on.clipboard.fill" : "exclamationmark.triangle.fill",
+                tone: .warning,
                 preempt: true
             )
         }
@@ -294,6 +295,7 @@ extension AppDelegate {
             ToastPanel.show(
                 LocalizationManager.shared.s(key),
                 symbol: copied ? "doc.on.clipboard.fill" : "exclamationmark.triangle.fill",
+                tone: .warning,
                 preempt: true
             )
         }
@@ -329,12 +331,39 @@ extension AppDelegate {
             }
         }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: status.snapshot.canListenTap)
+        if let loss = activityTransitionTracker.expansionLoss(
+            for: status,
+            isSetupComplete: ProcessIdentity.onboardingPosture() == .completedFull
+        ), !isPermissionRecoveryVisible, !isOnboardingVisible {
+            // Both windows already show each permission; a message over them would say it twice.
+            expansionLossPresenter(loss)
+        }
         if isPermissionRecoveryVisible,
            let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.applyCoordinatorStatus(status)
         }
         refreshStatusItemUI()
         NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
+    }
+
+    /// A message rather than the Recovery window: opening a window here would take the keyboard
+    /// away from whatever the user is typing in.
+    nonisolated static func presentExpansionLoss(_ loss: ActivityTransitionTracker.ExpansionLoss) {
+        let loc = LocalizationManager.shared
+        switch loss {
+        case .lost(let kinds):
+            let copy = PermissionCopy.localized(using: loc)
+            let names = kinds.map { copy.settingsToggleDisplayName(for: $0) }.joined(separator: ", ")
+            ToastPanel.show(
+                loc.s("toast.expansionLost.title", names),
+                detail: loc.s("toast.expansionLost.detail"),
+                symbol: "exclamationmark.triangle.fill",
+                tone: .warning,
+                preempt: true
+            )
+        case .restored:
+            ToastPanel.show(loc.s("toast.expansionRestored"), tone: .success)
+        }
     }
 
     func presentOnboardingOrRecoveryIfNeeded() {
@@ -357,6 +386,12 @@ extension AppDelegate {
             refreshStatusItemUI()
         }
         ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: snapshot.canListenTap)
+
+        if ProcessIdentity.consumeReopenSetupOnLaunch(defaults: onboardingDefaults) {
+            DevTypeLog.permission.info("[Permission] UI → return to Setup, which was open when DevType quit")
+            presentSetupOnce()
+            return
+        }
 
         let posture = ProcessIdentity.onboardingPosture()
         let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()
@@ -381,19 +416,10 @@ extension AppDelegate {
         case .none:
             return
         case .openOnboarding:
-            // Avoid double-scheduling from launch + CDHash callback on the same run loop.
-            if isOnboardingVisible || onboardingPresentationInFlight {
-                DevTypeLog.permission.debug(
-                    "[Permission] UI → skip duplicate onboarding schedule (single-flight)"
-                )
-                return
-            }
-            DevTypeLog.permission.info("[Permission] UI → present onboarding")
-            onboardingPresentationInFlight = true
-            DispatchQueue.main.async { [weak self] in
-                self?.openOnboarding()
-            }
+            presentSetupOnce()
         case .openRecovery:
+            // This runs twice per launch, and Setup covers the same permissions as Recovery.
+            if isOnboardingVisible || onboardingPresentationInFlight { return }
             guard !isPermissionRecoveryVisible else { return }
             DevTypeLog.permission.info(
                 "[Permission] UI → present recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
@@ -403,6 +429,22 @@ extension AppDelegate {
             }
         case .reconcileIdentity:
             reconcileOnboardingIdentityAfterLaunch(identity: identity, snapshot: snapshot)
+        }
+    }
+
+    /// Opens Setup unless it is open or already on its way: launch and the CDHash callback can
+    /// both ask on the same run loop.
+    private func presentSetupOnce() {
+        if isOnboardingVisible || onboardingPresentationInFlight {
+            DevTypeLog.permission.debug(
+                "[Permission] UI → skip duplicate onboarding schedule (single-flight)"
+            )
+            return
+        }
+        DevTypeLog.permission.info("[Permission] UI → present onboarding")
+        onboardingPresentationInFlight = true
+        DispatchQueue.main.async { [weak self] in
+            self?.openOnboarding()
         }
     }
 

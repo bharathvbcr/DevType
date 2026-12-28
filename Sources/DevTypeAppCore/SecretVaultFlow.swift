@@ -51,6 +51,8 @@ enum SecretVaultFlow {
         secretStore: SecretStore? = nil,
         gate: BiometricGate = .shared,
         loc: LocalizationManager = .shared,
+        backupPreferences: SecretBackupPreferences = SecretBackupPreferences(),
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onFinished: (() -> Void)? = nil
     ) {
@@ -72,10 +74,13 @@ enum SecretVaultFlow {
                 onFinished?()
             case .failed(let reason):
                 onFinished?()
-                DevTypeAlert.warn(
+                SecretSetupRefusal.present(
                     title: loc.s("secrets.vault.export.title"),
-                    message: reason,
-                    window: window
+                    reason: reason,
+                    gate: gate,
+                    window: window,
+                    loc: loc,
+                    settingsOpener: settingsOpener
                 )
             case .authorized:
                 promptNewPassphrase(
@@ -89,6 +94,7 @@ enum SecretVaultFlow {
                                 secretStore: resolvedSecretStore,
                                 passphrase: passphrase,
                                 loc: loc,
+                                backupPreferences: backupPreferences,
                                 onStateChange: onStateChange,
                                 onFinished: onFinished
                             )
@@ -108,6 +114,7 @@ enum SecretVaultFlow {
         secretStore: SecretStore,
         passphrase: String,
         loc: LocalizationManager,
+        backupPreferences: SecretBackupPreferences,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?,
         onFinished: (() -> Void)?
     ) {
@@ -130,12 +137,13 @@ enum SecretVaultFlow {
             onStateChange?(.running(.exportVault))
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Result<Int, Error> {
-                    let data = try SecretVaultBackup.exportVault(
-                        snippetStore: store,
+                    try writeExport(
+                        to: url,
+                        store: store,
                         secretStore: secretStore,
-                        passphrase: passphrase
+                        passphrase: passphrase,
+                        backupPreferences: backupPreferences
                     )
-                    try SecretVaultBackup.writeEncryptedVault(data, to: url)
                     return store.loadSecrets().count
                 }
                 DispatchQueue.main.async {
@@ -163,6 +171,30 @@ enum SecretVaultFlow {
             NSApp.activate(ignoringOtherApps: true)
             panel.begin(completionHandler: finish)
         }
+    }
+
+    /// Exports and writes the vault, recording the backup only once the file is written. The
+    /// recorded date and versions are from before the first read, so an edit made meanwhile counts
+    /// as changed.
+    static func writeExport(
+        to url: URL,
+        store: SnippetStore,
+        secretStore: SecretStore,
+        passphrase: String,
+        backupPreferences: SecretBackupPreferences,
+        iterations: Int = SecretVaultBackup.defaultIterations,
+        now: () -> Date = Date.init
+    ) throws {
+        let startedAt = now()
+        let secrets = store.loadSecrets()
+        let data = try SecretVaultBackup.exportVault(
+            snippetStore: store,
+            secretStore: secretStore,
+            passphrase: passphrase,
+            iterations: iterations
+        )
+        try SecretVaultBackup.writeEncryptedVault(data, to: url)
+        backupPreferences.recordExport(startedAt: startedAt, secrets: secrets)
     }
 
     // MARK: - Restore

@@ -97,12 +97,11 @@ extension VoicePreferencesViewController {
             action: #selector(voiceProofreadChanged)
         )
 
-        let whisperRow = makeWhisperModelManagerRow()
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
             toneRow, languageRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow,
-            autoPunctuateRow, proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow,
+            autoPunctuateRow, proofreadRow, soundFeedbackRow, diagnostics.tracingRow,
             diagnostics.revealRow
         ])
         return optionsCard
@@ -113,6 +112,8 @@ extension VoicePreferencesViewController {
               let language = DictationLanguage(rawValue: raw) else { return }
         VoicePreferences.dictationLanguage = language
         refreshAppleSpeechReadiness()
+        // The selected Whisper model may not understand the new language.
+        applyWhisperReadinessPresentation()
     }
 
     @objc private func voiceProofreadChanged() {
@@ -127,6 +128,8 @@ extension VoicePreferencesViewController {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let mode = VoicePreferences.LiveDeliveryMode(rawValue: raw) else { return }
         VoicePreferences.liveDeliveryMode = mode
+        // Whether Speech Recognition is needed at all can depend on the live preview.
+        refreshVoiceSetup()
     }
 
     @objc private func voiceTonePopupChanged(_ sender: NSPopUpButton) {

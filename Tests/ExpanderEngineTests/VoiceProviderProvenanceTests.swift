@@ -101,6 +101,18 @@ final class VoiceProviderProvenanceTests: XCTestCase {
         XCTAssertEqual(cancellation.locality, .onDevice)
     }
 
+    func testSpeechProviderFamilyTreatsOneEnginesRuntimesAsTheSame() {
+        typealias ID = VoiceSessionSnapshotFactory.ProviderID
+        XCTAssertEqual(
+            VoiceTerminalDiagnostic.speechProviderFamily(id: ID.appleSpeechAnalyzer),
+            VoiceTerminalDiagnostic.speechProviderFamily(id: ID.appleSpeechLegacy)
+        )
+        XCTAssertNotEqual(
+            VoiceTerminalDiagnostic.speechProviderFamily(id: ID.whisperInProcess),
+            VoiceTerminalDiagnostic.speechProviderFamily(id: ID.appleSpeechLegacy)
+        )
+    }
+
     func testCoordinatorPersistsRequestedAndActualFallbackDescriptors() async throws {
         let directory = try makeDirectory()
         let store = VoiceSessionStore(baseDirectory: directory.appendingPathComponent("sessions"))
@@ -148,6 +160,11 @@ final class VoiceProviderProvenanceTests: XCTestCase {
             diagnosticsRecorder: recorder
         )
         let completed = expectation(description: "fallback session completed")
+        let namedFallback = expectation(description: "fallback engine reported once")
+        let resolvedID = resolvedSpeech.descriptor.id
+        await coordinator.setOnSpeechEngineFallback { descriptor, _ in
+            if descriptor.id == resolvedID { namedFallback.fulfill() }
+        }
         await coordinator.setOnDeliveryIntercept { _ in true }
         await coordinator.setOnPhaseChange { phase in
             if case .completed = phase { completed.fulfill() }
@@ -164,7 +181,7 @@ final class VoiceProviderProvenanceTests: XCTestCase {
         await capture.waitUntilStarted()
         let didStop = await coordinator.stopSession()
         XCTAssertTrue(didStop)
-        await fulfillment(of: [completed], timeout: 10)
+        await fulfillment(of: [namedFallback, completed], timeout: 10)
 
         let manifest = try await eventuallyLoadManifest(
             from: store.sessionDirectory(for: snapshot.sessionID)

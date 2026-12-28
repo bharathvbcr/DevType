@@ -16,6 +16,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         previousLanguage = LocalizationManager.shared.language
+        DevTypeAccessibility.prefersKeyboardOperablePanelsOverride = false
         AIPreviewPanel.close()
     }
 
@@ -24,6 +25,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         InlineRewriteBarPanel.close()
         WindowContentSizeLock.visibleFrameOverride = nil
         DevTypeAccessibility.reduceMotionOverride = nil
+        DevTypeAccessibility.prefersKeyboardOperablePanelsOverride = nil
         ThemeEngine.shared.resetSimulation()
         LocalizationManager.shared.language = previousLanguage
         super.tearDown()
@@ -208,11 +210,11 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
     /// Replace inserts it — nothing lays it out, so the panel renders an empty box.
     func testCompletedResultIsLaidOutAndNotJustStored() throws {
         let panel = try present("""
-            # Heading
+        # Heading
 
-            Some **bold** body text that runs on for long enough to wrap onto more than one \
-            line inside the preview's text area.
-            """)
+        Some **bold** body text that runs on for long enough to wrap onto more than one \
+        line inside the preview's text area.
+        """)
         let views = descendants(of: try XCTUnwrap(panel.contentView))
         let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
         let scrollView = try XCTUnwrap(textView.enclosingScrollView)

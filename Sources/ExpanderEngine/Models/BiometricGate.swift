@@ -40,6 +40,32 @@ public final class BiometricGate: @unchecked Sendable {
         public var canGate: Bool { self != .unavailable }
     }
 
+    /// What the user could change in System Settings to get (stronger) protection.
+    ///
+    /// Separate from `Availability`, which answers "can this gate a read right now?". A Mac can be
+    /// `.passwordOnly` because it has no sensor, because no finger is enrolled, or because the
+    /// sensor is locked out, and only some of those have a next step worth offering.
+    public enum SetupHint: Equatable, Sendable {
+        /// Nothing useful to do: protection is already as strong as this Mac allows.
+        case none
+        /// A sensor is present with no fingerprint enrolled. Carries the name macOS uses for it.
+        case enrollBiometry(String)
+        /// Too many failed attempts; the login password clears it.
+        case biometryLockedOut
+        /// A keyboard or display with the sensor is unpaired or disconnected.
+        case reconnectSensor
+        /// No login password, so nothing can gate a read, an export or library sync.
+        case setLoginPassword
+
+        /// Whether System Settings is where this gets fixed.
+        public var opensSystemSettings: Bool {
+            switch self {
+            case .enrollBiometry, .setLoginPassword: return true
+            case .none, .biometryLockedOut, .reconnectSensor: return false
+            }
+        }
+    }
+
     /// The result of asking, in the terms the *caller* needs: proceed, stay silent, or explain.
     public enum Outcome: Equatable {
         case authorized
@@ -66,6 +92,9 @@ public final class BiometricGate: @unchecked Sendable {
     /// against" cannot drift apart.
     private let clock: () -> Date
     private let defaults: UserDefaults
+    private let reuseWindowProvider: () -> TimeInterval
+    private let scheduleConceal: (TimeInterval, @escaping () -> Void) -> Void
+    private var concealGeneration: UInt64 = 0
     private let lock = UnfairLock()
     private var lastSuccess: Date?
     /// Invalidating the gate retires every earlier evaluation for reuse-window purposes. The
@@ -75,14 +104,29 @@ public final class BiometricGate: @unchecked Sendable {
     private var inFlightAuthorizations = 0
     private var stateObservers: [UUID: (LockState) -> Void] = [:]
 
+    private struct ProtectionSetup: Equatable {
+        let availability: Availability
+        let hint: SetupHint
+    }
+
+    private var lastProtectionSetup: ProtectionSetup?
+
     public init(
         authenticator: BiometricAuthenticating = LocalAuthenticationAuthenticator(),
         clock: @escaping () -> Date = Date.init,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        reuseWindowProvider: (() -> TimeInterval)? = nil,
+        scheduleConceal: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
     ) {
         self.authenticator = authenticator
         self.clock = clock
         self.defaults = defaults
+        self.scheduleConceal = scheduleConceal
+        self.reuseWindowProvider = reuseWindowProvider ?? {
+            SecretPreferences.asksEveryTime(defaults: defaults) ? 0 : BiometricGate.reuseWindow
+        }
     }
 
     // MARK: - Pure policy
@@ -104,6 +148,32 @@ public final class BiometricGate: @unchecked Sendable {
         return elapsed < 0 || elapsed >= window
     }
 
+    /// The only two windows this gate honours: none, or the standard one.
+    ///
+    /// Anything else (a hand-edited preference, a bad provider) falls back to the standard window
+    /// so a stray number can never hold the gate open for longer than the UI says.
+    public static func sanitizedReuseWindow(_ window: TimeInterval) -> TimeInterval {
+        window == 0 ? 0 : reuseWindow
+    }
+
+    /// Pure policy: which setup step explains these two `canEvaluatePolicy` answers?
+    ///
+    /// `nil` means that policy evaluated fine. The owner policy wins: with no login password,
+    /// biometry cannot be enrolled either, so any other advice would be the wrong first step.
+    public static func setupHint(
+        biometryError: LAError.Code?,
+        ownerError: LAError.Code?,
+        name: String
+    ) -> SetupHint {
+        if ownerError == .passcodeNotSet { return .setLoginPassword }
+        switch biometryError {
+        case .biometryNotEnrolled: return .enrollBiometry(name)
+        case .biometryLockout: return .biometryLockedOut
+        case .biometryNotPaired, .biometryDisconnected: return .reconnectSensor
+        default: return .none
+        }
+    }
+
     /// Pure policy: should this read be gated at all?
     ///
     /// Only secrets, only when the preference is on, and only when the machine can actually
@@ -122,6 +192,17 @@ public final class BiometricGate: @unchecked Sendable {
 
     public func availability() -> Availability {
         authenticator.availability()
+    }
+
+    /// What the user could set up to strengthen the gate. `.none` when there is nothing to do.
+    public func setupHint() -> SetupHint {
+        authenticator.setupHint()
+    }
+
+    /// The reuse window in force now: `reuseWindow`, or 0 when the user asked to be prompted
+    /// every time.
+    public var effectiveReuseWindow: TimeInterval {
+        Self.sanitizedReuseWindow(reuseWindowProvider())
     }
 
     /// True while at least one interactive `LocalAuthentication` prompt is currently in flight.
@@ -160,10 +241,11 @@ public final class BiometricGate: @unchecked Sendable {
         let last = lastSuccess
         lock.unlock()
         let now = clock()
-        guard let last, !Self.needsAuthentication(lastSuccess: last, now: now) else {
+        let window = effectiveReuseWindow
+        guard let last, !Self.needsAuthentication(lastSuccess: last, now: now, window: window) else {
             return .locked
         }
-        return .unlocked(expiresAt: last.addingTimeInterval(Self.reuseWindow))
+        return .unlocked(expiresAt: last.addingTimeInterval(window))
     }
 
     /// Register a main-queue observer notified after authorization succeeds or `invalidate()` runs.
@@ -188,6 +270,23 @@ public final class BiometricGate: @unchecked Sendable {
         notifyStateObservers()
     }
 
+    /// Notify observers only when this Mac's ability to gate a read has changed since the last
+    /// call, such as after the user set a login password or enrolled a finger in System Settings.
+    ///
+    /// Safe to call on every activation. An unconditional notification is not: the app also
+    /// becomes active when the authentication sheet closes, and observers treat a `.locked` state
+    /// as a reason to conceal what that check just revealed. Never touches the authorization.
+    @discardableResult
+    public func notifyIfProtectionSetupChanged() -> Bool {
+        let current = ProtectionSetup(availability: availability(), hint: setupHint())
+        lock.lock()
+        let changed = lastProtectionSetup != current
+        lastProtectionSetup = current
+        lock.unlock()
+        if changed { notifyStateObservers() }
+        return changed
+    }
+
     /// Ask, unless a recent success still stands. Completion is always on the main queue.
     ///
     /// - Parameter reason: shown in the system prompt. Names the snippet, never the value.
@@ -200,8 +299,9 @@ public final class BiometricGate: @unchecked Sendable {
         let generation = authorizationGeneration
         lock.unlock()
 
-        guard Self.needsAuthentication(lastSuccess: last, now: clock()) else {
-            DevTypeLog.inject.info("[Secret] auth reused (within \(Int(Self.reuseWindow), privacy: .public)s)")
+        let window = effectiveReuseWindow
+        guard Self.needsAuthentication(lastSuccess: last, now: clock(), window: window) else {
+            DevTypeLog.inject.info("[Secret] auth reused (within \(Int(window), privacy: .public)s)")
             return Self.dispatchToMain { completion(.authorized) }
         }
 
@@ -217,16 +317,25 @@ public final class BiometricGate: @unchecked Sendable {
             didReply = true
             replyLock.unlock()
             var didRecordSuccess = false
+            var concealWithoutWindow = false
             if let self {
                 // Stamped when the answer arrived, not when it was asked: a prompt the user left
                 // sitting for a minute should not spend that minute of the window before it opens.
+                let reuseWindow = self.reuseWindowProvider()
                 self.lock.lock()
                 if self.inFlightAuthorizations > 0 {
                     self.inFlightAuthorizations -= 1
                 }
+                // With no reuse window there is nothing to record: the state never leaves
+                // `.locked`, and announcing a change would tell observers to conceal the value
+                // this very check is about to show.
                 if case .authorized = outcome, self.authorizationGeneration == generation {
-                    self.lastSuccess = self.clock()
-                    didRecordSuccess = true
+                    if Self.sanitizedReuseWindow(reuseWindow) > 0 {
+                        self.lastSuccess = self.clock()
+                        didRecordSuccess = true
+                    } else {
+                        concealWithoutWindow = true
+                    }
                 }
                 self.lock.unlock()
             }
@@ -235,6 +344,9 @@ public final class BiometricGate: @unchecked Sendable {
             DevTypeLog.inject.info("[Secret] auth → \(outcome.logLabel, privacy: .public)")
             if didRecordSuccess {
                 self?.notifyStateObservers()
+            }
+            if concealWithoutWindow {
+                self?.scheduleConcealWithoutWindow()
             }
             Self.dispatchToMain { completion(outcome) }
         }
@@ -249,6 +361,24 @@ public final class BiometricGate: @unchecked Sendable {
         lock.unlock()
         authenticator.invalidate()
         notifyStateObservers()
+    }
+
+    /// With a reuse window, observers conceal a revealed value when the window runs out. "Ask every
+    /// time" has no window to run out, and the stricter setting must not leave a value on screen
+    /// for longer, so the same reminder is sent after the same delay. The newest check wins.
+    private func scheduleConcealWithoutWindow() {
+        lock.lock()
+        concealGeneration &+= 1
+        let generation = concealGeneration
+        lock.unlock()
+        scheduleConceal(Self.reuseWindow) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let isCurrent = self.concealGeneration == generation
+            self.lock.unlock()
+            guard isCurrent, self.effectiveReuseWindow == 0 else { return }
+            self.notifyStateObservers()
+        }
     }
 
     private func notifyStateObservers() {
@@ -290,8 +420,14 @@ public extension BiometricGate.Outcome {
 /// lockout after five failed fingers.
 public protocol BiometricAuthenticating: AnyObject {
     func availability() -> BiometricGate.Availability
+    /// What the user could set up to strengthen the gate. Defaults to `.none`.
+    func setupHint() -> BiometricGate.SetupHint
     func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void)
     func invalidate()
+}
+
+public extension BiometricAuthenticating {
+    func setupHint() -> BiometricGate.SetupHint { .none }
 }
 
 public final class LocalAuthenticationAuthenticator: BiometricAuthenticating {
@@ -342,6 +478,29 @@ public final class LocalAuthenticationAuthenticator: BiometricAuthenticating {
             return .passwordOnly
         }
         return .unavailable
+    }
+
+    /// Asks both policies separately, each with its own error: reusing one variable would let the
+    /// owner policy's answer overwrite the reason biometry is unusable.
+    public func setupHint() -> BiometricGate.SetupHint {
+        let probe = contextFactory()
+        var biometryError: NSError?
+        var ownerError: NSError?
+        let biometryUsable = probe.canEvaluatePolicy(
+            .deviceOwnerAuthenticationWithBiometrics,
+            error: &biometryError
+        )
+        let ownerUsable = probe.canEvaluatePolicy(.deviceOwnerAuthentication, error: &ownerError)
+        return BiometricGate.setupHint(
+            biometryError: biometryUsable ? nil : Self.laErrorCode(biometryError),
+            ownerError: ownerUsable ? nil : Self.laErrorCode(ownerError),
+            // `biometryType` is only filled in by the evaluation above.
+            name: Self.biometryName(probe)
+        )
+    }
+
+    private static func laErrorCode(_ error: Error?) -> LAError.Code? {
+        (error as? LAError)?.code
     }
 
     // MARK: - Policy choice
@@ -460,6 +619,7 @@ public final class LocalAuthenticationAuthenticator: BiometricAuthenticating {
 /// Scripted authenticator for tests. Never used by the app.
 public final class StubBiometricAuthenticator: BiometricAuthenticating {
     public var stubbedAvailability: BiometricGate.Availability
+    public var stubbedSetupHint: BiometricGate.SetupHint = .none
     /// Outcomes handed out in order; the last one repeats once exhausted.
     public var scriptedOutcomes: [BiometricGate.Outcome]
     public private(set) var evaluateCount = 0
@@ -475,6 +635,8 @@ public final class StubBiometricAuthenticator: BiometricAuthenticating {
     }
 
     public func availability() -> BiometricGate.Availability { stubbedAvailability }
+
+    public func setupHint() -> BiometricGate.SetupHint { stubbedSetupHint }
 
     public func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
         lastReason = reason

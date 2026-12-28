@@ -33,7 +33,7 @@
     "app_rule_pacing.hid_unicode_zero_vs_paced_200": {
       "suite": "AppRulePacingBenchmarkTests",
       "baseline_ms": 76.9,
-      "ceiling_ms": 90.0,
+      "ceiling_ms": 180.0,
       "noise_floor_ms": 11.62,
       "provenance": "Measured 2026-12-24 on xcode-27 in pure release mode (N=5 runs, median=76.9 ms, range=75.21-86.83 ms, sha=e5187c4d2604)"
     },

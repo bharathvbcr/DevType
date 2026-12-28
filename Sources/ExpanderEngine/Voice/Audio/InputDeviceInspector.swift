@@ -23,7 +23,7 @@ enum InputDeviceInspector {
         kAudioDeviceTransportTypeAirPlay,
         kAudioDeviceTransportTypeContinuityCaptureWireless,
         fourCharCode("rscr"),
-        fourCharCode("rstr"),
+        fourCharCode("rstr")
     ]
 
     /// The stall bound for a transport; unknown or unreadable transports get the wired bound,
@@ -71,6 +71,24 @@ enum InputDeviceInspector {
         let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport)
         guard status == noErr else { return nil }
         return transport
+    }
+
+    /// The device's user-visible name, such as "MacBook Pro Microphone".
+    static func name(of device: AudioObjectID) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        // The HAL returns a retained CFString; `Unmanaged` is what makes that ownership explicit.
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = withUnsafeMutablePointer(to: &name) {
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0)
+        }
+        guard status == noErr, let name else { return nil }
+        let value = name.takeRetainedValue() as String
+        return value.isEmpty ? nil : value
     }
 
     static func fourCharCode(_ code: StaticString) -> UInt32 {

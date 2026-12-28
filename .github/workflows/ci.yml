@@ -37,7 +37,8 @@ jobs:
   test:
     name: Build & test (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # macOS 15 builds twice and takes 19 to 28 minutes on main; a slow image needs more than 30.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +165,7 @@ jobs:
   benchmark-pr:
     name: Release benchmarks (Xcode 27, PR paired gate)
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     # Blocking paired base-versus-head release gate on every pull request (no label required).
     # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
     # git worktree for the PR base SHA and the head checkout on the same xcode-27 runner,
@@ -242,7 +243,7 @@ jobs:
     name: Release benchmarks (Xcode 27, PR extended shard)
     needs: [benchmark-pr-filter]
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     # Blocking paired base-versus-head release gate for path-routed extended suites
     # (the 8 full-only suites excluded from benchmark-pr). Runs whenever a PR modifies
     # a mapped subsystem, a shared core module, or carries the run-benchmarks label.
@@ -480,7 +481,7 @@ jobs:
   benchmark-markdown:
     name: Release benchmarks (Xcode 27, Markdown gate)
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 30
     # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
     # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
     # benchmark-pr and benchmark. Enforces calibrated non-provisional baselines via

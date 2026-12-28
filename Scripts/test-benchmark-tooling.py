@@ -700,7 +700,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: xcode-27", pr_header)
-        self.assertIn("timeout-minutes: 25", pr_header)
+        self.assertIn("timeout-minutes: 45", pr_header)
         self.assertNotIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
         self.assertNotIn("run-benchmarks", pr_header)
@@ -738,7 +738,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )[0]
         md_header = md_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: xcode-27", md_header)
-        self.assertIn("timeout-minutes: 15", md_header)
+        self.assertIn("timeout-minutes: 30", md_header)
         self.assertNotIn("continue-on-error: true", md_header)
         self.assertIn("github.event_name == 'pull_request'", md_header)
         self.assertIn("github.event_name == 'workflow_call'", md_header)
@@ -1215,6 +1215,53 @@ class BenchmarkRunnerTests(unittest.TestCase):
         result, _ = self._run_fixture(output, status=1)
         self.assertEqual(result.returncode, 1)
 
+    def test_only_timing_ceiling_failures_still_write_a_report(self) -> None:
+        def failure(message: str) -> str:
+            return (
+                "/w/Tests/DevTypeBenchmarkTests/AuditBenchmarkTests.swift:172: error: "
+                f"-[DevTypeBenchmarkTests.AuditBenchmarkTests testSlow] : {message}"
+            )
+
+        def metric(measured_ms: float) -> str:
+            payload = {
+                "id": "metric.slow",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": measured_ms,
+                "ceiling_ms": 90.0,
+            }
+            return f"DEVTYPE_BENCH_RESULT {json.dumps(payload)}"
+
+        def summary(failures: int) -> str:
+            return (
+                "Test Suite 'Selected tests' failed at 2026-10-14 00:00:00.000.\n"
+                f"\t Executed 7 tests, with {failures} failures (0 unexpected) in 0.123 seconds\n"
+            )
+
+        ceiling = failure("failed - slow x200: min-of-5 92.45 ms exceeds ceiling 90 ms")
+        assertion = failure('XCTAssertEqual failed: ("1") is not equal to ("2")')
+        crash = "error: Exited with unexpected signal code 6"
+        base = self._metric_lines()
+        over, under = metric(92.45), metric(80.0)
+        cases = [
+            ("ceiling only", [base, over, ceiling, summary(1)], 1, 75),
+            ("ceiling and assertion", [base, over, ceiling, assertion, summary(2)], 1, 1),
+            ("assertion only", [base, under, assertion, summary(1)], 1, 1),
+            ("ceiling then crash", [base, over, ceiling, crash], 1, 1),
+            ("another exit status", [base, over, ceiling, summary(1)], 2, 2),
+            ("breach missing from metrics", [base, under, ceiling, summary(1)], 1, 1),
+            ("uncounted XCTest failure", [base, over, ceiling, summary(2)], 1, 1),
+            ("no summary", [base, over, ceiling], 1, 1),
+        ]
+        for name, lines, status, expected in cases:
+            with self.subTest(name):
+                result, report = self._run_fixture("\n".join(lines), status=status)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected == 75:
+                    assert report is not None
+                    self.assertEqual(report["metrics"]["metric.slow"]["measured_ms"], 92.45)
+                else:
+                    self.assertIsNone(report)
+
     def test_rejects_malformed_metric_json(self) -> None:
         output = f"DEVTYPE_BENCH_RESULT {{not-valid-json}}\n{self._summary(count=7)}"
         result, _ = self._run_fixture(output)
@@ -1635,6 +1682,68 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
+
+    def test_ceiling_breach_retries_only_failing_metrics_and_keeps_the_rest(self) -> None:
+        unicode_id = "app_rule_pacing.hid_unicode_zero_vs_paced_200"
+        other_id = "audit.b6_clip_window"
+        hosted = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        slow_other = hosted[other_id]["baseline_ms"] * 5
+        over_ceiling = hosted[unicode_id]["ceiling_ms"] * 1.03
+        breach = self._pr_report({unicode_id: over_ceiling})
+        # The retry result for a metric that already passed must not replace its first result.
+        recovered = self._pr_report({unicode_id: 82.3, other_id: slow_other})
+        both = self._pr_report({unicode_id: over_ceiling, other_id: slow_other})
+        clean = self._pr_report({})
+        cases = [
+            ("breach recovers", [breach, recovered], "75 0", "1", 0, 2),
+            ("breach and regression recover together", [both, clean], "75 0", "1", 0, 2),
+            ("breach repeats", [breach, breach], "75 75", "1", 1, 2),
+            ("retry disabled", [breach, clean], "75 0", "0", 1, 1),
+            ("test failure", [clean, clean], "1 0", "1", 1, 1),
+        ]
+        for name, reports, statuses, retries, expected, expected_calls in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory(prefix="devtype-bench-gate-") as tmp:
+                root = Path(tmp)
+                calls = root / "calls"
+                fake = self._make_fake_runner(root, reports, invocations_log=calls)
+                runner = root / "runner.sh"
+                runner.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'bash "{fake}" "$@"\n'
+                    f"statuses=({statuses})\n"
+                    f'exit "${{statuses[$(wc -l < "{calls}") - 1]}}"\n',
+                    encoding="utf-8",
+                )
+                out = root / "out.json"
+                result = subprocess.run(
+                    [
+                        "python3",
+                        str(GATE_SCRIPT),
+                        "--tier",
+                        "pr",
+                        "--baseline",
+                        str(HOSTED_BASELINE_PATH),
+                        "--output",
+                        str(out),
+                        "--runner-script",
+                        str(runner),
+                        "--strict-new",
+                        "--max-retries",
+                        retries,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                invocations = calls.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(invocations), expected_calls)
+                if name == "breach recovers":
+                    self.assertIn("--filter AppRulePacingBenchmarkTests", invocations[1])
+                    report = json.loads(out.read_text(encoding="utf-8"))
+                    self.assertEqual(report["retried_metrics"], [unicode_id])
+                    self.assertLess(report["metrics"][other_id]["measured_ms"], slow_other)
 
     def test_suite_to_test_filter_covers_all_baseline_suites(self) -> None:
         import importlib.util

@@ -141,7 +141,7 @@ extension CommandPaletteCatalog {
         if title == term { return 880 }
         if title.hasPrefix(term) { return 820 }
         if title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: {
-            String($0).hasPrefix(term)
+            $0.hasPrefix(term)
         }) {
             return 700
         }

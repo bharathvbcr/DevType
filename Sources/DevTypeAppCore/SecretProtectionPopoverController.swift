@@ -26,10 +26,18 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
     private let defaults: UserDefaults
     private let loc: LocalizationManager
     private let coordinator: SecretVaultOperationCoordinator
+    private let settingsOpener: SystemSettingsPaneOpener
     private let onOpenPreferences: () -> Void
     private let onDismiss: (_ handoffToAnotherWindow: Bool) -> Void
 
     private let requireBiometrySwitch = NSSwitch()
+    private let toggleTitleLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .body,
+        weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
     private let descriptionLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -41,6 +49,20 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         style: .micro,
         color: DevTypeTheme.textTertiary,
         wrapping: true
+    )
+    /// What this Mac still needs for stronger protection. Hidden when there is nothing to do.
+    private let setupHintLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    private let openSystemSettingsButton = CapsuleButton(
+        title: "",
+        symbol: "gear",
+        style: .secondary,
+        target: nil,
+        action: nil
     )
     private let lockNowButton = CapsuleButton(
         title: "",
@@ -54,16 +76,25 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
     private var biometricObserver: UUID?
     private var adaptiveLayout: AdaptiveFloatingPanelLayout?
 
-    var focusCandidates: [NSView] { [requireBiometrySwitch, lockNowButton, openPreferencesButton] }
+    var focusCandidates: [NSView] {
+        var candidates: [NSView] = [requireBiometrySwitch]
+        if !openSystemSettingsButton.isHidden { candidates.append(openSystemSettingsButton) }
+        candidates.append(contentsOf: [lockNowButton, openPreferencesButton])
+        return candidates
+    }
+
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
     var lockNowButtonForTesting: NSButton { lockNowButton }
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
     var descriptionTextForTesting: String { descriptionLabel.stringValue }
+    var toggleTitleForTesting: String { toggleTitleLabel.stringValue }
+    var setupHintTextForTesting: String? { setupHintLabel.isHidden ? nil : setupHintLabel.stringValue }
+    var openSystemSettingsButtonForTesting: NSButton { openSystemSettingsButton }
     var scopeTextForTesting: String { scopeLabel.stringValue }
     var focusManagerForTesting: WindowFocusManager { focusManager }
 
     override var keyViewLoopSections: [[NSView]] {
-        [[requireBiometrySwitch, lockNowButton, openPreferencesButton]]
+        [[requireBiometrySwitch, openSystemSettingsButton, lockNowButton, openPreferencesButton]]
     }
 
     override var preferredInitialFocusView: NSView? {
@@ -75,6 +106,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         biometricGate: BiometricGate = .shared,
         defaults: UserDefaults = .standard,
         loc: LocalizationManager = .shared,
+        settingsOpener: SystemSettingsPaneOpener = .shared,
         onOpenPreferences: @escaping () -> Void,
         onDismiss: @escaping (_ handoffToAnotherWindow: Bool) -> Void
     ) {
@@ -82,6 +114,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         self.biometricGate = biometricGate
         self.defaults = defaults
         self.loc = loc
+        self.settingsOpener = settingsOpener
         self.onOpenPreferences = onOpenPreferences
         self.onDismiss = onDismiss
         super.init()
@@ -120,20 +153,14 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
             color: DevTypeTheme.textPrimary
         )
 
-        let toggleTitleLabel = DevTypeTheme.makeLabel(
-            loc.s("prefs.secrets.requireBiometry"),
-            style: .body,
-            weight: .medium,
-            color: DevTypeTheme.textPrimary,
-            wrapping: true
-        )
+        // The switch carries the same words as its accessibility label; both are set in
+        // `refreshState`, because what this Mac can ask for may change while the popover is open.
         toggleTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         requireBiometrySwitch.controlSize = .small
         requireBiometrySwitch.target = self
         requireBiometrySwitch.action = #selector(requireBiometryToggled)
         requireBiometrySwitch.identifier = .init("secrets.protection.switch")
-        requireBiometrySwitch.setAccessibilityLabel(loc.s("prefs.secrets.requireBiometry"))
         requireBiometrySwitch.translatesAutoresizingMaskIntoConstraints = false
 
         let toggleRow = NSStackView(views: [toggleTitleLabel, requireBiometrySwitch])
@@ -145,6 +172,15 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         descriptionLabel.translatesAutoresizingMaskIntoConstraints = false
         scopeLabel.stringValue = loc.s("prefs.secrets.note.scope")
         scopeLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        setupHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        setupHintLabel.identifier = .init("secrets.protection.setupHint")
+        openSystemSettingsButton.title = loc.s("secret.setupHint.openSettings")
+        openSystemSettingsButton.target = self
+        openSystemSettingsButton.action = #selector(openSystemSettingsTapped)
+        openSystemSettingsButton.identifier = .init("secrets.protection.openSystemSettings")
+        openSystemSettingsButton.isHidden = true
+        setupHintLabel.isHidden = true
 
         lockNowButton.title = loc.s("secrets.protection.lockNow")
         lockNowButton.target = self
@@ -169,6 +205,8 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
             titleLabel,
             toggleRow,
             descriptionLabel,
+            setupHintLabel,
+            openSystemSettingsButton,
             scopeLabel,
             lockNowButton,
             openPreferencesButton
@@ -189,6 +227,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             toggleRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             descriptionLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            setupHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scopeLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
 
@@ -242,14 +281,16 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         setViewVisibility(lockNowButton, isHidden: !isUnlocked)
         setControlEnabled(lockNowButton, isEnabled: isUnlocked && !coordinator.isBusy)
 
-        switch availability {
-        case .biometry(let name):
-            descriptionLabel.stringValue = loc.s("prefs.secrets.note.biometry", name)
-        case .passwordOnly:
-            descriptionLabel.stringValue = loc.s("prefs.secrets.note.password")
-        case .unavailable:
-            descriptionLabel.stringValue = loc.s("prefs.secrets.note.unavailable")
-        }
+        let title = SecretProtectionCopy.requirementTitle(for: availability, loc: loc)
+        toggleTitleLabel.stringValue = title
+        requireBiometrySwitch.setAccessibilityLabel(title)
+        descriptionLabel.stringValue = SecretProtectionCopy.detail(for: availability, defaults: defaults, loc: loc)
+
+        let hint = biometricGate.setupHint()
+        let hintText = SecretProtectionCopy.setupHint(hint, loc: loc)
+        setupHintLabel.stringValue = hintText ?? ""
+        setupHintLabel.isHidden = hintText == nil
+        setViewVisibility(openSystemSettingsButton, isHidden: !hint.opensSystemSettings)
         rebuildKeyViewLoop()
         adaptiveLayout?.reflow()
     }
@@ -266,6 +307,10 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         coordinator.requestRequireBiometry(requested) { [weak self] _ in
             self?.refreshState()
         }
+    }
+
+    @objc private func openSystemSettingsTapped() {
+        settingsOpener.open(.touchID)
     }
 
     @objc private func openPreferencesTapped() {

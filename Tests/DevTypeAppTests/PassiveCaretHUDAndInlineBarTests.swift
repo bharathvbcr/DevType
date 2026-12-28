@@ -13,7 +13,14 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         isPrimary: true
     )
 
+    override func setUp() {
+        super.setUp()
+        // The bar gives way to the full panel when the host Mac runs an assistive technology.
+        DevTypeAccessibility.prefersKeyboardOperablePanelsOverride = false
+    }
+
     override func tearDown() {
+        DevTypeAccessibility.prefersKeyboardOperablePanelsOverride = nil
         InlineRewriteBarPanel.close()
         AIPreviewPanel.close()
         PassiveCaretOverlayCoordinator.shared.dismiss(reason: .explicit)

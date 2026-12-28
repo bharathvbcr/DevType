@@ -52,6 +52,11 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
 }
 
 
+# `run-benchmarks.sh` exits with 75 when it wrote a report but timing ceilings failed. The breaches
+# are in that report, so evaluation fails them and the bounded retry applies.
+REPORT_WRITTEN_STATUSES = frozenset({0, 75})
+
+
 def _load_checker_module():
     checker_path = pathlib.Path(__file__).resolve().parent / "check-benchmark-baseline.py"
     spec = importlib.util.spec_from_file_location("check_benchmark_baseline", checker_path)
@@ -420,7 +425,7 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                 filter_regex=custom_filter_regex,
                 cwd=worktree_path,
             )
-            if base_run.returncode != 0:
+            if base_run.returncode not in REPORT_WRITTEN_STATUSES:
                 return base_run.returncode
 
             print(
@@ -434,7 +439,7 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                 filter_regex=custom_filter_regex,
                 cwd=repo_root,
             )
-            if head_run.returncode != 0:
+            if head_run.returncode not in REPORT_WRITTEN_STATUSES:
                 return head_run.returncode
 
             try:
@@ -488,8 +493,8 @@ def _run_paired_mode(args: argparse.Namespace, checker: object) -> int:
                     cwd=repo_root,
                 )
                 if (
-                    retry_base_run.returncode == 0
-                    and retry_head_run.returncode == 0
+                    retry_base_run.returncode in REPORT_WRITTEN_STATUSES
+                    and retry_head_run.returncode in REPORT_WRITTEN_STATUSES
                     and retry_base_output.is_file()
                     and retry_head_output.is_file()
                 ):
@@ -606,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
         tier=args.tier,
         filter_regex=custom_filter_regex,
     )
-    if initial_run.returncode != 0:
+    if initial_run.returncode not in REPORT_WRITTEN_STATUSES:
         return initial_run.returncode
 
     try:
@@ -649,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
                 tier=args.tier,
                 filter_regex=retry_filter,
             )
-            if retry_run.returncode == 0 and retry_output.is_file():
+            if retry_run.returncode in REPORT_WRITTEN_STATUSES and retry_output.is_file():
                 retry_doc = checker._load_json(retry_output, "retry")
                 retried_metric_ids = _merge_retry_metrics(current_doc, retry_doc, failing_ids)
                 current_doc["retried_metrics"] = sorted(retried_metric_ids)

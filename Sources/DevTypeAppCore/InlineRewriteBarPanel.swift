@@ -8,10 +8,18 @@ import ExpanderEngine
 /// via `AIPreviewWordDiff`, supports Replace, Copy, Retry, and Cancel, and offers a one-action
 /// Expand button that hands off directly to the `660x460` `AIPreviewPanel` without dropping
 /// already-generated text.
+///
+/// The bar never becomes key, so its buttons need a pointer. People who work from the keyboard or
+/// an assistive technology get the full panel instead (see `shouldUseCompactBar`); for everyone
+/// else Escape still cancels, claimed through `ExpansionFeedbackCoordinator.handleEscapeKey`.
+///
+/// Sizes below are at 1.0x text scale.
 enum InlineRewriteBarPanel {
     static let barWidth: CGFloat = 460
     static let minBarHeight: CGFloat = 116
     static let maxBarHeight: CGFloat = 212
+    static let minDiffHeight: CGFloat = 44
+    static let maxDiffHeight: CGFloat = 112
     /// Selections at or under these thresholds open the compact inline rewrite bar; longer
     /// multi-paragraph selections open the full `660x460` `AIPreviewPanel` directly.
     static let maxCompactSelectionCharacters = 600
@@ -36,22 +44,34 @@ enum InlineRewriteBarPanel {
     private static var pendingRestoreSourceApp: NSRunningApplication?
     private static var pendingOnCancel: (() -> Void)?
 
+    private static let escapeLock = NSLock()
+    /// The generation Escape would cancel, or `nil` while no bar is open. Guarded by `escapeLock`:
+    /// the event tap asks off the main thread, where `panel` must not be read.
+    private static var escapeToken: UUID?
+
     static var isOpen: Bool { panel?.isVisible == true }
     static var activePanelForTesting: NSPanel? { panel }
     static var didAnchorToCaretForTesting: Bool { controller?.didAnchorToCaret ?? false }
     static var activeResultTextForTesting: String? { controller?.resultText }
+    static var activeStatusTextForTesting: String? { controller?.statusText }
+    static var activeButtonBarForTesting: AdaptiveButtonBar? { controller?.actionBar }
+    static var activeDiffAccessibilityLabelForTesting: String? { controller?.diffAccessibilityLabel }
     static var activeDiffAttributedStringForTesting: NSAttributedString? {
         controller?.diffAttributedString
     }
 
     /// Pure routing policy: use the compact caret-anchored bar for short and medium external
-    /// selections; keep the full `AIPreviewPanel` for long multi-paragraph edits and in-app sheets.
+    /// selections; keep the full `AIPreviewPanel` for long multi-paragraph edits, in-app sheets,
+    /// users who asked for it, and users who need a panel that takes keyboard focus.
     static func shouldUseCompactBar(
         input: String,
         kind _: AITransformKind,
-        aboveWindow: NSWindow?
+        aboveWindow: NSWindow?,
+        style: AIPreviewStyle = AIPreferences.previewStyle,
+        prefersKeyboardOperablePanel: Bool = DevTypeAccessibility.prefersKeyboardOperablePanels
     ) -> Bool {
         guard aboveWindow == nil else { return false }
+        guard style != .alwaysFullPanel, !prefersKeyboardOperablePanel else { return false }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         guard trimmed.count <= maxCompactSelectionCharacters else { return false }
@@ -98,8 +118,12 @@ enum InlineRewriteBarPanel {
         pendingRestoreSourceApp = resolvedSourceApp
         pendingOnCancel = onCancel
 
+        let snapshot = ThemeEngine.currentSnapshot
         let barPanel = NonActivatingBarPanel(
-            contentRect: NSRect(origin: .zero, size: NSSize(width: barWidth, height: minBarHeight)),
+            contentRect: NSRect(
+                origin: .zero,
+                size: NSSize(width: snapshot.scaled(barWidth), height: snapshot.scaled(minBarHeight))
+            ),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -185,6 +209,7 @@ enum InlineRewriteBarPanel {
 
         panel = barPanel
         controller = barController
+        setEscapeToken(token)
 
         WindowOrdering.orderNonActivatingFront(barPanel, context: "InlineRewriteBar")
         FloatingPanelChrome.animateIn(barPanel)
@@ -222,8 +247,30 @@ enum InlineRewriteBarPanel {
         }
     }
 
+    /// Cancels the open bar because the user pressed Escape, restoring the typed trigger.
+    ///
+    /// Safe to call from the event-tap thread: returns `false` at once when no bar is open so
+    /// Escape passes through, and claims each bar only once so a rapid second press does too.
+    static func cancelForEscapeIfOpen() -> Bool {
+        let claimed: UUID? = escapeLock.withLock {
+            defer { escapeToken = nil }
+            return escapeToken
+        }
+        guard let claimed else { return false }
+        DispatchQueue.main.async {
+            guard claimed == generationToken, panel != nil else { return }
+            cancelAndRestore()
+        }
+        return true
+    }
+
+    private static func setEscapeToken(_ token: UUID?) {
+        escapeLock.withLock { escapeToken = token }
+    }
+
     static func close() {
         generationToken = UUID()
+        setEscapeToken(nil)
         dismissWatchers.removeAll()
         pendingOnCancel = nil
         if let abandoned = controller?.teardown() {
@@ -281,7 +328,7 @@ enum InlineRewriteBarPanel {
 
 // MARK: - Controller
 
-private final class InlineRewriteBarController: NSViewController {
+private final class InlineRewriteBarController: NSViewController, ThemeReactive {
     private let input: String
     private let kind: AITransformKind
     private let sourceApp: NSRunningApplication?
@@ -320,6 +367,17 @@ private final class InlineRewriteBarController: NSViewController {
     private var retryButton: CapsuleButton!
     private var expandButton: CapsuleButton!
     private var cancelButton: CapsuleButton!
+    private(set) var actionBar: AdaptiveButtonBar!
+    private var widthConstraint: NSLayoutConstraint!
+    private var minDiffHeightConstraint: NSLayoutConstraint!
+    private var maxDiffHeightConstraint: NSLayoutConstraint!
+
+    var statusText: String? {
+        guard let statusLabel, !statusLabel.isHidden else { return nil }
+        return statusLabel.stringValue
+    }
+
+    var diffAccessibilityLabel: String? { diffTextView?.accessibilityLabel() }
 
     var diffAttributedString: NSAttributedString {
         diffTextView?.attributedString() ?? NSAttributedString()
@@ -372,6 +430,7 @@ private final class InlineRewriteBarController: NSViewController {
     }
 
     override func loadView() {
+        let snapshot = ThemeEngine.shared.snapshot
         glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.card,
             tint: DevTypeTheme.accent.withAlphaComponent(0.10),
@@ -380,7 +439,10 @@ private final class InlineRewriteBarController: NSViewController {
         )
         glass.frame = NSRect(
             origin: .zero,
-            size: NSSize(width: InlineRewriteBarPanel.barWidth, height: InlineRewriteBarPanel.minBarHeight)
+            size: NSSize(
+                width: snapshot.scaled(InlineRewriteBarPanel.barWidth),
+                height: snapshot.scaled(InlineRewriteBarPanel.minBarHeight)
+            )
         )
         let root = glass.contentView
 
@@ -426,6 +488,7 @@ private final class InlineRewriteBarController: NSViewController {
         )
         diffTextView.autoresizingMask = [.width]
         diffTextView.textContainer?.widthTracksTextView = true
+        diffTextView.setAccessibilityLabel(loc.s("ai.preview.diff.accessibilityLabel"))
 
         diffScrollView = NSScrollView()
         diffScrollView.documentView = diffTextView
@@ -470,24 +533,30 @@ private final class InlineRewriteBarController: NSViewController {
             action: #selector(handleCancelAction)
         )
 
-        let buttonStack = NSStackView(views: [
-            replaceButton,
-            copyButton,
-            retryButton,
-            expandButton,
-            cancelButton
-        ])
-        buttonStack.orientation = .horizontal
-        buttonStack.alignment = .centerY
-        buttonStack.spacing = 6
-        buttonStack.translatesAutoresizingMaskIntoConstraints = false
+        // Five titles outgrow one row with larger text or in Korean and Japanese, so the bar wraps
+        // onto a second row instead of clipping them.
+        actionBar = AdaptiveButtonBar(
+            buttons: [replaceButton, copyButton, retryButton, expandButton, cancelButton],
+            horizontalSpacing: 6,
+            rowSpacing: 6
+        )
 
         root.addSubview(headerStack)
         root.addSubview(diffScrollView)
-        root.addSubview(buttonStack)
+        root.addSubview(actionBar)
+
+        widthConstraint = glass.widthAnchor.constraint(
+            equalToConstant: snapshot.scaled(InlineRewriteBarPanel.barWidth)
+        )
+        minDiffHeightConstraint = diffScrollView.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: snapshot.scaled(InlineRewriteBarPanel.minDiffHeight)
+        )
+        maxDiffHeightConstraint = diffScrollView.heightAnchor.constraint(
+            lessThanOrEqualToConstant: snapshot.scaled(InlineRewriteBarPanel.maxDiffHeight)
+        )
 
         NSLayoutConstraint.activate([
-            glass.widthAnchor.constraint(equalToConstant: InlineRewriteBarPanel.barWidth),
+            widthConstraint,
 
             headerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             headerStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12),
@@ -496,27 +565,46 @@ private final class InlineRewriteBarController: NSViewController {
             diffScrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
             diffScrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
             diffScrollView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6),
-            diffScrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            diffScrollView.heightAnchor.constraint(lessThanOrEqualToConstant: 112),
+            minDiffHeightConstraint,
+            maxDiffHeightConstraint,
 
-            buttonStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            buttonStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12),
-            buttonStack.topAnchor.constraint(equalTo: diffScrollView.bottomAnchor, constant: 8),
-            buttonStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
+            actionBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            actionBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            actionBar.topAnchor.constraint(equalTo: diffScrollView.bottomAnchor, constant: 8),
+            actionBar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
         ])
 
         setActionButtonsEnabled(false)
         view = glass
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    /// Re-lays out an open bar when the text size or a display option changes.
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        widthConstraint.constant = snapshot.scaled(InlineRewriteBarPanel.barWidth)
+        minDiffHeightConstraint.constant = snapshot.scaled(InlineRewriteBarPanel.minDiffHeight)
+        maxDiffHeightConstraint.constant = snapshot.scaled(InlineRewriteBarPanel.maxDiffHeight)
+        // The diff bakes its fonts and colours into the text, so it has to be drawn again.
+        if !resultText.isEmpty {
+            renderWordDiff(for: resultText)
+        }
+        guard let panel = view.window as? NSPanel else { return }
+        updatePreferredSize(in: panel)
+        applyAnchor(lastAnchorRect, in: panel, screens: lastScreens)
     }
 
     func updatePreferredSize(in panel: NSPanel) {
+        let snapshot = ThemeEngine.shared.snapshot
+        let width = snapshot.scaled(InlineRewriteBarPanel.barWidth)
+        // Width first: how many rows the buttons need, and so the fitting height, depends on it.
+        panel.setContentSize(NSSize(width: width, height: glass.frame.height))
         glass.layoutSubtreeIfNeeded()
         let fitted = ceil(glass.fittingSize.height)
         let height = min(
-            InlineRewriteBarPanel.maxBarHeight,
-            max(InlineRewriteBarPanel.minBarHeight, fitted)
+            snapshot.scaled(InlineRewriteBarPanel.maxBarHeight),
+            max(snapshot.scaled(InlineRewriteBarPanel.minBarHeight), fitted)
         )
-        panel.setContentSize(NSSize(width: InlineRewriteBarPanel.barWidth, height: height))
+        panel.setContentSize(NSSize(width: width, height: height))
     }
 
     func applyAnchor(
@@ -634,6 +722,7 @@ private final class InlineRewriteBarController: NSViewController {
                 statusLabel.stringValue = AITransformFlow.localizedError(.decodingFailure, loc: loc)
                 statusLabel.isHidden = false
                 setActionButtonsEnabled(false)
+                DevTypeAccessibility.announce(statusLabel.stringValue, priority: .high)
                 return
             }
             resultText = text
@@ -641,6 +730,10 @@ private final class InlineRewriteBarController: NSViewController {
             statusLabel.isHidden = true
             setActionButtonsEnabled(true)
             repositionIfAnchored()
+            DevTypeAccessibility.announce(
+                loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)),
+                priority: .medium
+            )
 
         case .failure(let error):
             if error != .refusal, let pendingPartial, !pendingPartial.isEmpty {
@@ -653,6 +746,7 @@ private final class InlineRewriteBarController: NSViewController {
             statusLabel.stringValue = AITransformFlow.localizedError(error, loc: loc)
             statusLabel.isHidden = false
             setActionButtonsEnabled(!resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            DevTypeAccessibility.announce(statusLabel.stringValue, priority: .high)
         }
     }
 

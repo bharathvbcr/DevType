@@ -13,7 +13,7 @@ extension VoicePreferencesViewController {
         geminiConfigContainer.spacing = 6
         geminiConfigContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        let initialCredential = GeminiCredentialDisplayState.resolve(GeminiAPIKeyStore.readState())
+        let initialCredential = geminiCredential
         let geminiLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.gemini.keyLabel"),
             style: .caption, weight: .medium,
@@ -67,6 +67,26 @@ extension VoicePreferencesViewController {
             wrapping: true
         )
 
+        // On a row of its own: the key row is already as wide as the card.
+        let saveAnywayButton = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.saveAnyway"),
+            symbol: "key.fill",
+            style: .secondary,
+            target: self,
+            action: #selector(geminiKeySaveAnywayClicked)
+        )
+        saveAnywayButton.isHidden = true
+        geminiKeySaveAnywayButton = saveAnywayButton
+        let getKeyButton = CapsuleButton(
+            title: loc.s("prefs.voice.gemini.getKey"),
+            symbol: "arrow.up.right.square",
+            style: .secondary,
+            target: self,
+            action: #selector(geminiGetKeyClicked)
+        )
+        let actionBar = AdaptiveButtonBar(buttons: [saveAnywayButton, getKeyButton])
+        geminiKeyActionBar = actionBar
+
         let cloudDisclosure = DevTypeTheme.makeLabel(
             loc.s("prefs.voice.cloudDisclosure"),
             style: .micro,
@@ -81,11 +101,14 @@ extension VoicePreferencesViewController {
 
         geminiConfigContainer.addArrangedSubview(geminiLabel)
         geminiConfigContainer.addArrangedSubview(geminiActionsRow)
+        geminiConfigContainer.addArrangedSubview(actionBar)
         geminiConfigContainer.addArrangedSubview(geminiSubHint)
         geminiConfigContainer.addArrangedSubview(cloudDisclosure)
         geminiConfigContainer.addArrangedSubview(cloudConsentRow)
+        actionBar.widthAnchor.constraint(equalTo: geminiConfigContainer.widthAnchor).isActive = true
         cloudDisclosure.widthAnchor.constraint(equalTo: geminiConfigContainer.widthAnchor).isActive = true
         cloudConsentRow.widthAnchor.constraint(equalTo: geminiConfigContainer.widthAnchor).isActive = true
+        updateGeminiKeySaveAvailability()
     }
 
     @objc private func geminiCloudConsentChanged() {
@@ -98,6 +121,7 @@ extension VoicePreferencesViewController {
         let key = geminiAPIKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
 
+        withdrawUnverifiedGeminiKeyOffer()
         geminiKeyValidationTask?.cancel()
         let request = geminiKeyValidationLifecycle.begin()
         geminiKeySaveButton?.isEnabled = false
@@ -107,8 +131,9 @@ extension VoicePreferencesViewController {
             tint: DevTypeTheme.accent
         )
 
+        let validate = setupEnvironment.validateGeminiKey
         geminiKeyValidationTask = Task { [weak self] in
-            let result = await GeminiTranscriptionClient.shared.validateAPIKeyDetailed(key)
+            let result = await validate(key)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self,
@@ -120,32 +145,86 @@ extension VoicePreferencesViewController {
                 self.geminiKeyValidationTask = nil
                 defer { self.onLocalizationBlockingOperationDidEnd?() }
 
-                if result.isValid {
-                    do {
-                        try GeminiAPIKeyStore.save(key)
-                        self.geminiAPIKeyField.stringValue = ""
-                        self.geminiAPIKeyField.placeholderString = self.loc.s("prefs.voice.gemini.placeholder.saved")
-                        self.reload()
-                        let validation = GeminiValidationDisplayState.resolve(result)
-                        self.geminiKeyStatusPill?.update(
-                            text: self.loc.s(validation.localizationKey),
-                            tint: DevTypeTheme.statusGreen
-                        )
-                    } catch {
-                        self.presentGeminiKeychainFailure(action: .save, error: error)
-                        self.finishGeminiKeyValidationControls()
-                        return
-                    }
-                } else {
-                    let validation = GeminiValidationDisplayState.resolve(result)
-                    self.geminiKeyStatusPill?.update(
-                        text: self.loc.s(validation.localizationKey),
-                        tint: DevTypeTheme.statusOrange
-                    )
-                }
-                self.finishGeminiKeyValidationControls()
+                self.finishGeminiKeyValidation(GeminiValidationDisplayState.resolve(result), key: key)
             }
         }
+    }
+
+    /// Only a verified key is stored without asking. After an inconclusive check the key stays in
+    /// the field, and Save Anyway is the user's decision to keep it.
+    private func finishGeminiKeyValidation(_ validation: GeminiValidationDisplayState, key: String) {
+        if validation == .valid {
+            storeGeminiKey(key, outcome: loc.s(validation.localizationKey), tint: DevTypeTheme.statusGreen)
+        } else {
+            if validation.allowsSavingUnverified {
+                geminiUnverifiedKeyOffer = GeminiUnverifiedKeyOffer(draft: key)
+            }
+            presentGeminiKeyOutcome(
+                loc.s("prefs.voice.gemini.notSaved", loc.s(validation.localizationKey)),
+                tint: DevTypeTheme.statusOrange
+            )
+        }
+        finishGeminiKeyValidationControls()
+    }
+
+    @objc private func geminiKeySaveAnywayClicked() {
+        let key = geminiKeyDraft
+        guard let offer = geminiUnverifiedKeyOffer, offer.covers(key) else {
+            withdrawUnverifiedGeminiKeyOffer()
+            return
+        }
+        // Withdrawn first: the reload inside must repaint the pill from the Keychain.
+        withdrawUnverifiedGeminiKeyOffer()
+        let didSave = storeGeminiKey(
+            key,
+            outcome: loc.s("prefs.voice.gemini.savedUnverified"),
+            tint: DevTypeTheme.statusOrange
+        )
+        // A refused save leaves the key in the field, and the check behind the offer still stands.
+        if !didSave { geminiUnverifiedKeyOffer = offer }
+        updateGeminiKeySaveAvailability()
+    }
+
+    @objc private func geminiGetKeyClicked() {
+        guard let url = URL(string: "https://aistudio.google.com/apikey") else { return }
+        setupEnvironment.openURL(url)
+    }
+
+    @discardableResult
+    private func storeGeminiKey(_ key: String, outcome: String, tint: NSColor) -> Bool {
+        do {
+            try setupEnvironment.saveGeminiKey(key)
+        } catch {
+            presentGeminiKeychainFailure(action: .save, error: error)
+            return false
+        }
+        geminiAPIKeyField.stringValue = ""
+        geminiAPIKeyField.placeholderString = loc.s("prefs.voice.gemini.placeholder.saved")
+        reload()
+        presentGeminiKeyOutcome(outcome, tint: tint)
+        return true
+    }
+
+    private func presentGeminiKeyOutcome(_ text: String, tint: NSColor) {
+        geminiKeyStatusPill?.update(text: text, tint: tint)
+        statusAnnouncer.announce(text, deduplicate: false)
+    }
+
+    private var geminiKeyDraft: String {
+        geminiAPIKeyField.transientValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Checking an empty field would do nothing, so the button says so.
+    func updateGeminiKeySaveAvailability() {
+        geminiKeySaveButton?.isEnabled = !geminiKeyValidationLifecycle.isActive && !geminiKeyDraft.isEmpty
+        geminiKeySaveAnywayButton?.isHidden = geminiUnverifiedKeyOffer == nil
+        geminiKeyActionBar?.invalidateLayout()
+    }
+
+    private func withdrawUnverifiedGeminiKeyOffer() {
+        geminiUnverifiedKeyOffer = nil
+        geminiKeySaveAnywayButton?.isHidden = true
+        geminiKeyActionBar?.invalidateLayout()
     }
 
     @objc private func geminiKeyDeleteClicked() {
@@ -153,7 +232,7 @@ extension VoicePreferencesViewController {
         // when URLSession has already received a response and ignores task cancellation.
         invalidateGeminiKeyValidation(resetPresentation: true)
         do {
-            try GeminiAPIKeyStore.delete()
+            try setupEnvironment.deleteGeminiKey()
             geminiAPIKeyField.stringValue = ""
             geminiAPIKeyField.placeholderString = loc.s("prefs.voice.gemini.placeholder.paste")
             reload()
@@ -164,27 +243,30 @@ extension VoicePreferencesViewController {
 
     private func finishGeminiKeyValidationControls() {
         geminiKeySaveButton?.title = loc.s("prefs.voice.gemini.saveValidate")
-        geminiKeySaveButton?.isEnabled = true
+        updateGeminiKeySaveAvailability()
     }
 
     func invalidateGeminiKeyValidation(resetPresentation: Bool) {
         let wasValidating = geminiKeyValidationLifecycle.isActive
+        let hadOffer = geminiUnverifiedKeyOffer != nil
+        withdrawUnverifiedGeminiKeyOffer()
         geminiKeyValidationTask?.cancel()
         geminiKeyValidationTask = nil
         geminiKeyValidationLifecycle.invalidate()
         if wasValidating {
             onLocalizationBlockingOperationDidEnd?()
         }
-        guard resetPresentation, wasValidating else { return }
+        guard resetPresentation, wasValidating || hadOffer else { return }
         finishGeminiKeyValidationControls()
-        refreshGeminiCredentialPresentation()
+        refreshGeminiCredentialPresentation(state: setupEnvironment.readGeminiKey())
     }
 
-    func refreshGeminiCredentialPresentation(
-        state: GeminiAPIKeyStore.ReadState = GeminiAPIKeyStore.readState()
-    ) {
+    func refreshGeminiCredentialPresentation(state: GeminiAPIKeyStore.ReadState) {
+        geminiCredential = GeminiCredentialDisplayState.resolve(state)
         guard !geminiKeyValidationLifecycle.isActive else { return }
-        let credential = GeminiCredentialDisplayState.resolve(state)
+        // The pill explains why Save Anyway is on offer, so both stay until the offer goes.
+        guard geminiUnverifiedKeyOffer == nil else { return }
+        let credential = geminiCredential
         geminiKeyStatusPill?.update(
             text: loc.s(credential.statusKey),
             tint: credential.tint
