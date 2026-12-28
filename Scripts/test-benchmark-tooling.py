@@ -1688,10 +1688,11 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         other_id = "audit.b6_clip_window"
         hosted = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
         slow_other = hosted[other_id]["baseline_ms"] * 5
-        breach = self._pr_report({unicode_id: 92.45})
+        over_ceiling = hosted[unicode_id]["ceiling_ms"] * 1.03
+        breach = self._pr_report({unicode_id: over_ceiling})
         # The retry result for a metric that already passed must not replace its first result.
         recovered = self._pr_report({unicode_id: 82.3, other_id: slow_other})
-        both = self._pr_report({unicode_id: 92.45, other_id: slow_other})
+        both = self._pr_report({unicode_id: over_ceiling, other_id: slow_other})
         clean = self._pr_report({})
         cases = [
             ("breach recovers", [breach, recovered], "75 0", "1", 0, 2),
