@@ -106,12 +106,19 @@ final class SystemAuditRegressionTests: XCTestCase {
             let result = try XCTUnwrap(BoundedProcess.run(executable: "/bin/sh", arguments: ["-c", script]))
             XCTAssertFalse(result.succeeded)
         }
-        for timeout in [Double.nan, .infinity, -.infinity, -1, .greatestFiniteMagnitude, 0] {
+        for timeout in [Double.nan, .infinity, -.infinity, -1, .greatestFiniteMagnitude] {
             let result = try XCTUnwrap(BoundedProcess.run(
                 executable: "/usr/bin/true", arguments: [], timeout: timeout
             ))
             XCTAssertTrue(result.succeeded)
         }
+        // Zero is a valid request for the 10 ms minimum. A busy machine can take longer than that
+        // just to start a process, so the child may finish or be timed out, but nothing else.
+        XCTAssertEqual(BoundedProcess.normalizedTimeout(0), 0.01)
+        let shortest = try XCTUnwrap(BoundedProcess.run(
+            executable: "/usr/bin/true", arguments: [], timeout: 0
+        ))
+        XCTAssertNotEqual(shortest.succeeded, shortest.timedOut)
     }
 
     func testAtomicPublishFailurePreservesDestinationAndCleansStaging() throws {
