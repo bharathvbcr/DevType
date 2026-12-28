@@ -747,10 +747,10 @@
     },
     "voice_synthesis.wav_validate_decode_float32": {
       "suite": "VoiceSynthesisBenchmarkTests",
-      "baseline_ms": 0.2379,
+      "baseline_ms": 0.307,
       "ceiling_ms": 150.0,
-      "noise_floor_ms": 0.0817,
-      "provenance": "Measured 2026-12-24 on xcode-27 in pure release mode (N=5 runs, median=0.2379 ms, range=0.2182-0.2998 ms, sha=e5187c4d2604)"
+      "noise_floor_ms": 0.3797,
+      "provenance": "Measured 2026-12-28 on xcode-27 in pure release mode (N=7 full-gate runs since 2026-12-25, median=0.307 ms, range=0.2463-0.626 ms, same synthesis code throughout)"
     },
     "voice_synthesis.wav_validate_decode_pcm16": {
       "suite": "VoiceSynthesisBenchmarkTests",
