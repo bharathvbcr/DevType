@@ -1,0 +1,79 @@
+# Turns on GitHub auto-merge for every ready pull request into main whose branch
+# is in this repository, whoever opened it. GitHub then merges the pull request
+# once main's required checks and reviews pass. Drafts and forks are left alone.
+#
+# Security: this runs on pull_request_target, so the file always comes from main
+# and a pull request cannot change it. It never checks out or runs pull request
+# code. AUTO_MERGE_TOKEN is a secret of the `auto-merge` environment, which only
+# main can use. The built-in token is not used, because GitHub starts no push
+# workflows for merges made with it.
+#
+# To hold one pull request back, make it a draft or turn off its auto-merge.
+# Run this by hand to cover pull requests that were already open.
+name: auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    name: Turn on auto-merge
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: auto-merge
+    steps:
+      - name: Turn on auto-merge for ready pull requests
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::AUTO_MERGE_TOKEN is not set in the auto-merge environment, so auto-merge was not turned on."
+            exit 0
+          fi
+
+          # Without a required check, `gh pr merge --auto` merges at once.
+          classic=$(gh api "repos/$GH_REPO/branches/main" \
+            --jq '.protection.required_status_checks.contexts // [] | length')
+          rules=$(gh api "repos/$GH_REPO/rules/branches/main" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | length')
+          if [ "$((classic + rules))" -eq 0 ]; then
+            echo "::error::main has no required checks, so auto-merge would not wait for CI. Nothing was changed."
+            exit 1
+          fi
+
+          fields=number,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid
+          ready='select(.state == "OPEN" and .baseRefName == "main" and (.isDraft or .isCrossRepository | not)) | "\(.number) \(.headRefOid)"'
+          if [ -n "$PR_NUMBER" ]; then
+            list=$(gh pr view "$PR_NUMBER" --json "$fields" --jq "$ready")
+          else
+            list=$(gh pr list --state open --base main --limit 1000 --json "$fields" --jq ".[] | $ready")
+          fi
+
+          done_count=0
+          failed=0
+          while read -r number sha; do
+            [ -n "$number" ] || continue
+            if gh pr merge "$number" --auto --merge --match-head-commit "$sha" </dev/null; then
+              echo "Turned on auto-merge for #$number at $sha"
+              done_count=$((done_count + 1))
+            else
+              echo "::error::Could not turn on auto-merge for #$number"
+              failed=$((failed + 1))
+            fi
+          done <<< "$list"
+          echo "Auto-merge turned on for $done_count pull request(s); $failed failed."
+          [ "$failed" -eq 0 ]
