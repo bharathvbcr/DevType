@@ -259,15 +259,21 @@ public actor SpeechOutputCoordinator {
     /// stops, or fails.
     public func finishOutputSession(
         for engine: any SpeechOutputEngine,
-        expectedGeneration: SessionGeneration? = nil,
+        expectedGeneration: SessionGeneration?,
         minimumGeneration: SessionGeneration? = nil
     ) async {
-        if let minimumGeneration, minimumGeneration > generation {
-            generation = minimumGeneration
-        }
-        guard activeEngine === engine else { return }
-        if let expectedGeneration, activeEngineGeneration != expectedGeneration {
-            return
+        if let expectedGeneration {
+            guard activeEngine === engine, activeEngineGeneration == expectedGeneration else {
+                return
+            }
+            if let minimumGeneration, minimumGeneration > generation {
+                generation = minimumGeneration
+            }
+        } else {
+            if let minimumGeneration, minimumGeneration > generation {
+                generation = minimumGeneration
+            }
+            guard activeEngine === engine else { return }
         }
 
         let leaseTaskToCancel = pendingLeaseTask?.task
