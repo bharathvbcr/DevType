@@ -313,8 +313,9 @@ public enum MarkdownRichTextCompiler {
         )
     }
 
-    /// Compiles `markdown` to sanitized semantic HTML and clean plain text for sandboxed
-    /// `WKWebView` preview, skipping AppKit `NSAttributedString`, RTF, and offset-map work.
+    /// Compiles `markdown` to sanitized semantic HTML via `PreviewHTMLRenderer` and clean plain
+    /// text for sandboxed `WKWebView` preview, skipping AppKit `NSAttributedString`, RTF, and
+    /// offset-map work.
     public static func compilePreviewHTML(
         _ markdown: String,
         literalRanges: [NSRange] = []
@@ -323,17 +324,18 @@ public enum MarkdownRichTextCompiler {
         guard !normalized.isEmpty else {
             return PreviewHTMLOutput(html: "", plainText: "")
         }
+        let html = PreviewHTMLRenderer.renderNormalized(normalized)
         let document = Document(parsing: normalized, options: [.disableSmartOpts])
         var compiler = ASTCompiler(
             normalized: normalized,
             baseFont: nil,
             textColor: nil,
             includeAttributed: false,
-            includeHTML: true,
+            includeHTML: false,
             buildOffsetMap: false
         )
         compiler.visit(document)
-        return PreviewHTMLOutput(html: compiler.html, plainText: compiler.plainText)
+        return PreviewHTMLOutput(html: html, plainText: compiler.plainText)
     }
 
     /// Compiles `markdown` into clean plain text and styled `NSAttributedString`, skipping HTML,

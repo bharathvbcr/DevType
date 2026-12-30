@@ -1,18 +1,23 @@
 {
   "categories" : {
     "ATX headings" : {
-      "baselinePassRate" : 0.9444,
-      "minPassRate" : 0.9444,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Autolinks" : {
-      "baselinePassRate" : 0.7894,
-      "minPassRate" : 0.7894,
+      "baselinePassRate" : 0.5263,
+      "minPassRate" : 0.5263,
       "suite" : "commonmark"
     },
+    "Autolinks (extension)" : {
+      "baselinePassRate" : 0.909,
+      "minPassRate" : 0.909,
+      "suite" : "gfm-spec"
+    },
     "Backslash escapes" : {
-      "baselinePassRate" : 0.6153,
-      "minPassRate" : 0.6153,
+      "baselinePassRate" : 0.7692,
+      "minPassRate" : 0.7692,
       "suite" : "commonmark"
     },
     "Blank lines" : {
@@ -21,33 +26,38 @@
       "suite" : "commonmark"
     },
     "Block quotes" : {
-      "baselinePassRate" : 0.6,
-      "minPassRate" : 0.6,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Code spans" : {
-      "baselinePassRate" : 0.8181,
-      "minPassRate" : 0.8181,
+      "baselinePassRate" : 0.9545,
+      "minPassRate" : 0.9545,
       "suite" : "commonmark"
     },
+    "Disallowed Raw HTML (extension)" : {
+      "baselinePassRate" : 0,
+      "minPassRate" : 0,
+      "suite" : "gfm-spec"
+    },
     "Emphasis and strong emphasis" : {
-      "baselinePassRate" : 0.8333,
-      "minPassRate" : 0.8333,
+      "baselinePassRate" : 0.856,
+      "minPassRate" : 0.856,
       "suite" : "commonmark"
     },
     "Entity and numeric character references" : {
-      "baselinePassRate" : 0.5294,
-      "minPassRate" : 0.5294,
+      "baselinePassRate" : 0.7647,
+      "minPassRate" : 0.7647,
       "suite" : "commonmark"
     },
     "Fenced code blocks" : {
-      "baselinePassRate" : 0.931,
-      "minPassRate" : 0.931,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "GFM Autolinks" : {
-      "baselinePassRate" : 0.75,
-      "minPassRate" : 0.75,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "gfm"
     },
     "GFM Disallowed Raw HTML" : {
@@ -81,13 +91,13 @@
       "suite" : "commonmark"
     },
     "Images" : {
-      "baselinePassRate" : 0.0454,
-      "minPassRate" : 0.0454,
+      "baselinePassRate" : 0.0909,
+      "minPassRate" : 0.0909,
       "suite" : "commonmark"
     },
     "Indented code blocks" : {
-      "baselinePassRate" : 0.8333,
-      "minPassRate" : 0.8333,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Inlines" : {
@@ -96,23 +106,23 @@
       "suite" : "commonmark"
     },
     "Link reference definitions" : {
-      "baselinePassRate" : 0.1851,
-      "minPassRate" : 0.1851,
+      "baselinePassRate" : 0.3333,
+      "minPassRate" : 0.3333,
       "suite" : "commonmark"
     },
     "Links" : {
-      "baselinePassRate" : 0.1777,
-      "minPassRate" : 0.1777,
+      "baselinePassRate" : 0.2111,
+      "minPassRate" : 0.2111,
       "suite" : "commonmark"
     },
     "List items" : {
-      "baselinePassRate" : 0.7291,
-      "minPassRate" : 0.7291,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Lists" : {
-      "baselinePassRate" : 0.3461,
-      "minPassRate" : 0.3461,
+      "baselinePassRate" : 0.923,
+      "minPassRate" : 0.923,
       "suite" : "commonmark"
     },
     "Mermaid Diagrams" : {
@@ -121,8 +131,8 @@
       "suite" : "mermaid"
     },
     "Paragraphs" : {
-      "baselinePassRate" : 0.5,
-      "minPassRate" : 0.5,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Precedence" : {
@@ -131,24 +141,39 @@
       "suite" : "commonmark"
     },
     "Raw HTML" : {
-      "baselinePassRate" : 0.1,
-      "minPassRate" : 0.1,
+      "baselinePassRate" : 0.35,
+      "minPassRate" : 0.35,
       "suite" : "commonmark"
     },
     "Setext headings" : {
-      "baselinePassRate" : 0.6296,
-      "minPassRate" : 0.6296,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Soft line breaks" : {
-      "baselinePassRate" : 0,
-      "minPassRate" : 0,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
+    "Strikethrough (extension)" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm-spec"
+    },
+    "Tables (extension)" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm-spec"
+    },
     "Tabs" : {
-      "baselinePassRate" : 0.909,
-      "minPassRate" : 0.909,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
+    },
+    "Task list items (extension)" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm-spec"
     },
     "Textual content" : {
       "baselinePassRate" : 1,
@@ -156,8 +181,8 @@
       "suite" : "commonmark"
     },
     "Thematic breaks" : {
-      "baselinePassRate" : 0.8947,
-      "minPassRate" : 0.8947,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     }
   },
@@ -183,6 +208,12 @@
       "id" : "security.images",
       "kind" : "category",
       "reason" : "DevType renders images as offline alt text (never <img> tags) to prevent remote fetches and tracking pixels."
+    },
+    {
+      "category" : "Disallowed Raw HTML (extension)",
+      "id" : "security.gfm_disallowed_raw_html",
+      "kind" : "category",
+      "reason" : "DevType escapes all raw HTML rather than only the 9 GFM tagfilter tags to prevent XSS and attribute breakout."
     },
     {
       "id" : "security.disallowed_link_schemes",
