@@ -966,6 +966,64 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("live-compatibility-baseline-bench", workflow)
         self.assertIn("live-compatibility-safari-harness", workflow)
 
+    def test_live_compatibility_workflow_runs_safari_harness_on_automatic_triggers(self) -> None:
+        workflow = (ROOT / ".github/workflows/live-compatibility.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "if: github.event_name != 'workflow_dispatch' || inputs.run_safari_harness\n", workflow
+        )
+        self.assertNotIn("inputs.run_safari_harness != false", workflow)
+
+    def test_release_gate_names_its_surfaces_for_both_the_run_and_the_comparison(self) -> None:
+        workflow = (ROOT / ".github/workflows/baseline-benchmark.yml").read_text(encoding="utf-8")
+        self.assertIn("BENCH_SURFACES: appkit,safari-webkit,chromium\n", workflow)
+        self.assertEqual(workflow.count('--surfaces "${BENCH_SURFACES}"'), 2)
+
+    def _check_live(self, metrics: dict, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="devtype-live-check-") as directory:
+            current_path = Path(directory) / "current.json"
+            current_path.write_text(json.dumps({"metrics": metrics}), encoding="utf-8")
+            return subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(LIVE_BASELINE_PATH),
+                    "--current",
+                    str(current_path),
+                    "--strict-new",
+                    *extra_args,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+    def test_surfaces_filter_requires_only_the_surfaces_that_ran(self) -> None:
+        baseline = json.loads(LIVE_BASELINE_PATH.read_text(encoding="utf-8"))["metrics"]
+        ran = {
+            metric_id: {"suite": entry["suite"], "measured_ms": entry["baseline_ms"]}
+            for metric_id, entry in baseline.items()
+            if metric_id.split(".")[1] in ("appkit", "safari-webkit", "chromium")
+        }
+        surfaces = ("--surfaces", "appkit,safari-webkit,chromium")
+
+        unfiltered = self._check_live(ran)
+        self.assertEqual(unfiltered.returncode, 1, unfiltered.stdout + unfiltered.stderr)
+        self.assertIn("missing from current report", unfiltered.stdout)
+
+        filtered = self._check_live(ran, *surfaces)
+        self.assertEqual(filtered.returncode, 0, filtered.stdout + filtered.stderr)
+        self.assertIn("51 metrics verified", filtered.stdout)
+
+        # A row missing from a surface that did run still fails.
+        incomplete = dict(ran)
+        del incomplete["live.chromium.s1_plain_text.total_p50"]
+        self.assertEqual(self._check_live(incomplete, *surfaces).returncode, 1)
+
+        # A misspelled surface must not silently check nothing.
+        self.assertEqual(self._check_live(ran, "--surfaces", "appkit,safari").returncode, 2)
+
     def test_live_expansion_baseline_covers_all_five_surfaces(self) -> None:
         data = json.loads(LIVE_BASELINE_PATH.read_text(encoding="utf-8"))
         metrics = data["metrics"]

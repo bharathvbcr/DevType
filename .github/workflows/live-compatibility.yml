@@ -68,6 +68,8 @@ jobs:
       )
     runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]
     timeout-minutes: 45
+    env:
+      BENCH_SURFACES: ${{ inputs.surfaces || 'appkit,safari-webkit,chromium,terminal,ide-electron' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +87,6 @@ jobs:
         env:
           DEVTYPE_ISOLATED_BENCH_RUNNER: '1'
           BENCH_ROUNDS: ${{ inputs.rounds || '5' }}
-          BENCH_SURFACES: ${{ inputs.surfaces || 'appkit,safari-webkit,chromium,terminal,ide-electron' }}
           BENCH_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           mkdir -p artifacts
@@ -107,11 +108,13 @@ jobs:
           python3 ./Scripts/check-benchmark-baseline.py
           --baseline docs/benchmarks/live-expansion-baseline.json
           --current artifacts/macos-text-replacement-baseline.json
+          --surfaces "${BENCH_SURFACES}"
           --strict-new
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
       - name: Run SafariHarness compatibility check
-        if: inputs.run_safari_harness != false
+        # `inputs` is empty on schedule, push and pull_request runs, and null compares equal to false.
+        if: github.event_name != 'workflow_dispatch' || inputs.run_safari_harness
         env:
           BENCH_DRY_RUN: ${{ inputs.dry_run || false }}
         run: |

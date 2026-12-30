@@ -435,12 +435,12 @@ private func readFocusedAXText(pid: pid_t) -> String? {
     AXUIElementSetMessagingTimeout(appElement, 0.5)
     var focusedRef: CFTypeRef?
     guard AXUIElementCopyAttributeValue(
-        appElement,
-        kAXFocusedUIElementAttribute as CFString,
-        &focusedRef
-    ) == .success,
-        let focusedRef,
-        CFGetTypeID(focusedRef) == AXUIElementGetTypeID() else {
+              appElement,
+              kAXFocusedUIElementAttribute as CFString,
+              &focusedRef
+          ) == .success,
+          let focusedRef,
+          CFGetTypeID(focusedRef) == AXUIElementGetTypeID() else {
         return nil
     }
     let focused = unsafeBitCast(focusedRef, to: AXUIElement.self)
@@ -461,12 +461,12 @@ private func readFocusedAXText(pid: pid_t) -> String? {
         if let rangeValue = AXValueCreate(.cfRange, &range) {
             var rangedRef: CFTypeRef?
             if AXUIElementCopyParameterizedAttributeValue(
-                focused,
-                kAXStringForRangeParameterizedAttribute as CFString,
-                rangeValue,
-                &rangedRef
-            ) == .success,
-                let text = rangedRef as? String {
+                   focused,
+                   kAXStringForRangeParameterizedAttribute as CFString,
+                   rangeValue,
+                   &rangedRef
+               ) == .success,
+               let text = rangedRef as? String {
                 return text
             }
         }
