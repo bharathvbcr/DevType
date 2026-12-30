@@ -317,11 +317,12 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
 
         // Neither secret has a stored value. The window finds that out off-main, and the result
         // rebuilds the loop once, so let it land before counting rebuilds.
+        let expectedIDs = Set(secrets.map(\.id))
         let deadline = Date().addingTimeInterval(10)
-        while controller.missingValueIDsForTesting != Set(secrets.map(\.id)), Date() < deadline {
+        while controller.missingValueIDsForTesting != expectedIDs, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
-        XCTAssertEqual(controller.missingValueIDsForTesting, Set(secrets.map(\.id)))
+        XCTAssertEqual(controller.missingValueIDsForTesting, expectedIDs)
         flushMainQueue()
 
         // Deselect all rows: Edit / Delete / Copy buttons disable and leave the loop via KVO.
