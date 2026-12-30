@@ -63,7 +63,10 @@ public final class SnippetMatchSnapshot {
             parameterizedMatcher: parameterized,
             compiledScopeRules: compiledScopes
         )
-        self.prefixIndex = TriggerPrefixIndex(snippets: snippets)
+        self.prefixIndex = TriggerPrefixIndex(
+            snippets: snippets,
+            compiledScopeRules: compiledScopes
+        )
         self.nestedResolver = NestedSnippetResolver(
             snippets: snippets,
             frontmostBundleID: frontmostBundleID
@@ -78,6 +81,22 @@ public final class SnippetMatchSnapshot {
             }
         }
         self.urlScopedBrowsers = browsers
+    }
+
+    /// Returns up to `limit` enabled, in-scope literal trigger candidates matching `prefix`
+    /// using this snapshot's prebuilt `TriggerPrefixIndex` and `compiledScopeRules`.
+    public func prefixCandidates(
+        for prefix: String,
+        context: ScopeMatchContext = ScopeMatchContext(),
+        limit: Int = 7,
+        includeExact: Bool = true
+    ) -> [TriggerPrefixCandidate] {
+        prefixIndex.prefixCandidates(
+            for: prefix,
+            context: context,
+            limit: limit,
+            includeExact: includeExact
+        )
     }
 
     public static let empty = SnippetMatchSnapshot(snippets: [])

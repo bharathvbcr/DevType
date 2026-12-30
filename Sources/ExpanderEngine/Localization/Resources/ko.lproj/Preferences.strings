@@ -986,3 +986,14 @@
 "prefs.permissions.summary.triggersOff" = "입력 모니터링을 허용하기 전까지는 트리거를 입력해도 작동하지 않습니다. 명령 팔레트와 단축키는 계속 사용할 수 있습니다.";
 "prefs.permissions.relaunch.detail" = "시스템 설정에서 DevType이 이미 켜져 있다면 DevType을 다시 실행하세요.";
 "prefs.voice.mic.test.help" = "10초 동안 듣습니다. 버튼을 누른 다음 말해 보세요. 녹음되거나 저장되지 않습니다.";
+"prefs.snippets.autocomplete.card" = "인라인 트리거 자동완성";
+"prefs.snippets.autocomplete.enable" = "트리거 입력 중 캐럿 근처에 자동완성 팝업 표시";
+"prefs.snippets.autocomplete.minPrefix" = "최소 접두사 길이";
+"prefs.snippets.autocomplete.minPrefix.option" = "%d자";
+"prefs.snippets.autocomplete.minPrefix.defaultOption" = "%d자(기본값)";
+"prefs.snippets.autocomplete.acceptKey" = "선택 키";
+"prefs.snippets.autocomplete.acceptKey.tab" = "Tab";
+"prefs.snippets.autocomplete.acceptKey.return" = "Return";
+"prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab 또는 Return";
+"prefs.snippets.autocomplete.numberShortcuts" = "⌘1–⌘9로 제안을 바로 선택";
+"prefs.snippets.autocomplete.hint" = "입력하는 동안 일치하는 스니펫 트리거를 비활성 팝업으로 표시합니다. 보안 입력 중, 음소거된 앱 또는 비밀 스니펫에는 표시되지 않습니다.";

@@ -58,6 +58,46 @@ public enum PassiveOverlayKeyDecision: Equatable, Sendable {
     case passThrough
 }
 
+/// Decision returned by the non-activating trigger autocomplete key hook on `TapRunLoopThread`.
+///
+/// Must be computed synchronously under `UnfairLock` with zero AppKit calls or AX IPC.
+public enum TriggerAutocompleteKeyDecision: Equatable, Sendable {
+    /// Popup is hidden or does not handle this key; pass through to normal typing and matching.
+    case ignore
+    /// Popup consumed the key (e.g. Up/Down selection navigation) while preserving `ringBuffer`
+    /// so subsequent typing or Backspace continues filtering the same partial prefix.
+    case consumeKeepBuffer
+    /// Popup consumed the key (e.g. Accept via Tab/Return/⌘1–⌘9 or Dismiss via Escape) and
+    /// cleared the active prefix buffer.
+    case consumeResetBuffer
+}
+
+/// Reason why the inline trigger autocomplete popup was dismissed.
+public enum TriggerAutocompleteDismissReason: Equatable, Sendable {
+    case accepted
+    case escapeKey
+    case noCandidates
+    case exactMatchExpanded
+    case mouseDown
+    case appSwitch
+    case modalOverlayOpened
+    case secureInput
+    case mutedApp
+    case bufferReset
+    case disabled
+    case explicit
+}
+
+/// Buffer-driven state transition delivered off `TapRunLoopThread` to the trigger autocomplete coordinator.
+public enum TriggerAutocompleteBufferEvent: Equatable, Sendable {
+    case updated(
+        prefix: String,
+        candidates: [TriggerPrefixCandidate],
+        context: EventTapEngine.FrontmostContext
+    )
+    case dismissed(reason: TriggerAutocompleteDismissReason)
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -231,6 +271,16 @@ public final class EventTapEngine {
     var _onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)?
     var _onPassiveOverlayKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision)?
     var _onPassiveOverlayMouseDown: (@Sendable () -> Void)?
+    var _onTriggerAutocompleteKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> TriggerAutocompleteKeyDecision)?
+    var _onTriggerAutocompleteMouseDown: (@Sendable () -> Void)?
+    var _onTriggerAutocompleteBufferChanged: (@Sendable (TriggerAutocompleteBufferEvent) -> Void)?
+    var _isTriggerAutocompleteVisibleProvider: (@Sendable () -> Bool)?
+    var _triggerAutocompleteEnabledProvider: @Sendable () -> Bool = {
+        TriggerAutocompletePreferences.isEnabled
+    }
+    var _triggerAutocompleteMinPrefixLengthProvider: @Sendable () -> Int = {
+        TriggerAutocompletePreferences.minPrefixLength
+    }
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
     var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
@@ -577,6 +627,52 @@ public final class EventTapEngine {
     public var onPassiveOverlayMouseDown: (@Sendable () -> Void)? {
         get { lock.withLock { _onPassiveOverlayMouseDown } }
         set { lock.withLock { _onPassiveOverlayMouseDown = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on `TapRunLoopThread` while the caret-anchored
+    /// trigger autocomplete popup is visible. Must never touch AppKit or AX IPC.
+    public var onTriggerAutocompleteKey: (
+        @Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> TriggerAutocompleteKeyDecision
+    )? {
+        get { lock.withLock { _onTriggerAutocompleteKey } }
+        set { lock.withLock { _onTriggerAutocompleteKey = newValue } }
+    }
+
+    /// Synchronous lock-guarded mouse-down hook invoked on `TapRunLoopThread` so trigger
+    /// autocomplete dismisses immediately when the user clicks elsewhere.
+    public var onTriggerAutocompleteMouseDown: (@Sendable () -> Void)? {
+        get { lock.withLock { _onTriggerAutocompleteMouseDown } }
+        set { lock.withLock { _onTriggerAutocompleteMouseDown = newValue } }
+    }
+
+    /// Lock-guarded callback invoked on `TapRunLoopThread` when typing, backspacing, buffer
+    /// resets, or exact matches update or dismiss trigger autocomplete candidates.
+    /// Implementations must only update lock-guarded state synchronously and dispatch UI work
+    /// asynchronously to the main queue.
+    public var onTriggerAutocompleteBufferChanged: (@Sendable (TriggerAutocompleteBufferEvent) -> Void)? {
+        get { lock.withLock { _onTriggerAutocompleteBufferChanged } }
+        set { lock.withLock { _onTriggerAutocompleteBufferChanged = newValue } }
+    }
+
+    /// Lock-guarded visibility probe used on `TapRunLoopThread` so proactive AI completions
+    /// are suppressed whenever trigger autocomplete is active.
+    public var isTriggerAutocompleteVisibleProvider: (@Sendable () -> Bool)? {
+        get { lock.withLock { _isTriggerAutocompleteVisibleProvider } }
+        set { lock.withLock { _isTriggerAutocompleteVisibleProvider = newValue } }
+    }
+
+    /// Testable provider for whether inline trigger autocomplete is enabled (defaults to
+    /// `TriggerAutocompletePreferences.isEnabled`).
+    public var triggerAutocompleteEnabledProvider: @Sendable () -> Bool {
+        get { lock.withLock { _triggerAutocompleteEnabledProvider } }
+        set { lock.withLock { _triggerAutocompleteEnabledProvider = newValue } }
+    }
+
+    /// Testable provider for the minimum prefix length before inline trigger autocomplete opens
+    /// (defaults to `TriggerAutocompletePreferences.minPrefixLength`).
+    public var triggerAutocompleteMinPrefixLengthProvider: @Sendable () -> Int {
+        get { lock.withLock { _triggerAutocompleteMinPrefixLengthProvider } }
+        set { lock.withLock { _triggerAutocompleteMinPrefixLengthProvider = newValue } }
     }
 
     // MARK: - Voice modifier push-to-talk & Escape swallow

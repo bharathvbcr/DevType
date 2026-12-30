@@ -914,6 +914,108 @@ extension EventTapEngine {
         }
     }
 
+    /// Expands a snippet chosen from the non-activating caret-anchored trigger autocomplete popup,
+    /// looking up the `SnippetModel` in the current `SnippetMatchSnapshot` by `snippetID`.
+    ///
+    /// Erases only `typedPrefix` (the partial prefix sitting left of the caret) and routes through
+    /// `performDeferredExpand` + `TextInjectionPipeline` so macros, fill-ins, and undo-expansion
+    /// behave identically to normal typed trigger expansion.
+    @discardableResult
+    public func expandFromTriggerAutocomplete(
+        snippetID: UUID,
+        typedPrefix: String,
+        focusPID: pid_t? = nil,
+        context: FrontmostContext? = nil
+    ) -> Bool {
+        guard let snippet = matchSnapshot.snippets.first(where: { $0.id == snippetID }) else {
+            return false
+        }
+        return expandFromTriggerAutocomplete(
+            snippet: snippet,
+            typedPrefix: typedPrefix,
+            focusPID: focusPID,
+            context: context
+        )
+    }
+
+    /// Expands `snippet` in place by erasing `typedPrefix` from the active field and injecting
+    /// through `performDeferredExpand` + `TextInjectionPipeline`, preserving macros, fill-ins,
+    /// and undo-expansion.
+    @discardableResult
+    public func expandFromTriggerAutocomplete(
+        snippet: SnippetModel,
+        typedPrefix: String,
+        focusPID: pid_t? = nil,
+        context: FrontmostContext? = nil
+    ) -> Bool {
+        guard snippet.enabled, snippet.isTypedTriggerExpandable, !snippet.isSecret else {
+            return false
+        }
+        guard !typedPrefix.isEmpty else {
+            return false
+        }
+        guard !liveSecureInputProbe() else {
+            notifyExpansionRefused(.secureInputLive)
+            return false
+        }
+
+        let effectiveContext = context ?? frontmostContext
+        guard !effectiveContext.isMuted else {
+            return false
+        }
+
+        let snapshot = expansionEnvironment.permissionSnapshot()
+        let plan = InjectionPlanner().plan(
+            snapshot: snapshot,
+            isTerminal: effectiveContext.isTerminal
+        )
+        guard EventTapEngine.shouldSwallowTrigger(plan: plan) else {
+            notifyExpansionRefused(.plannerRefused)
+            return false
+        }
+
+        // Cancel any held ambiguous short trigger before claiming the inject pipeline.
+        _ = heldCoordinator.cancelAll(reason: .longerTriggerWon)
+
+        guard tryBeginExpansion() else {
+            return false
+        }
+
+        resetBuffer()
+
+        // The acceptance key (Tab / Return / ⌘1–⌘9) was swallowed on the tap thread, so only
+        // `typedPrefix` sits left of the caret in the active field.
+        let erasePlan = ErasePlan(
+            text: typedPrefix,
+            caseInsensitive: !snippet.isCaseSensitive
+        )
+        let resolvedPID = focusPID ?? effectiveContext.processID
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
+        let expansionPolicyOverride = effectiveContext.expansionPolicyOverride
+
+        processingQueue.async { [weak self] in
+            self?.performDeferredExpand(
+                snippet: snippet,
+                additionalCandidates: [],
+                typedTrigger: typedPrefix,
+                triggerUTF16Length: typedPrefix.utf16.count,
+                lastEventUTF16Count: 0,
+                swallowed: .notSwallowed,
+                terminator: "",
+                eraseCountOverride: nil,
+                erasePlan: erasePlan,
+                armedFocusPID: resolvedPID,
+                textSuffix: "",
+                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: typedPrefix),
+                captures: [:],
+                pendingURLContext: nil,
+                expansionPolicyOverride: expansionPolicyOverride,
+                tapMatchedAt: tapMatchedAt
+            )
+        }
+        return true
+    }
+
     /// Inject an AI transform result without erasing again (trigger erase already happened, or
     /// hotkey path replaces the live selection via paste). Always passes `erasePlan: .empty`
     /// and `secureClipboardPaste: true` — do not rely on `eraseCountOverride: 0` alone.

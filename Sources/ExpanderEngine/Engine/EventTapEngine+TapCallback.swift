@@ -90,11 +90,13 @@ extension EventTapEngine {
             let stranded = _typeAhead.flushForCaretChange()
             let onPassiveOverlayEvent = _onPassiveOverlayEvent
             let onPassiveOverlayMouseDown = _onPassiveOverlayMouseDown
+            let onTriggerAutocompleteMouseDown = _onTriggerAutocompleteMouseDown
             lock.unlock()
             if !isSynthetic, let onPassiveOverlayEvent {
                 _ = onPassiveOverlayEvent(.dismissMouseDown)
             }
             onPassiveOverlayMouseDown?()
+            onTriggerAutocompleteMouseDown?()
             // The click abandons an inject that has not begun writing. Its terminator is settled,
             // not typed: whether a post from here lands before or after the click is unverified,
             // and after it the caret is wherever the user clicked (see the surrender's doc).
@@ -146,6 +148,7 @@ extension EventTapEngine {
         let onProactiveCompletionKey = _onProactiveCompletionKey
         let onPassiveOverlayEvent = _onPassiveOverlayEvent
         let onPassiveOverlayKey = _onPassiveOverlayKey
+        let onTriggerAutocompleteKey = _onTriggerAutocompleteKey
         lock.unlock()
 
         // Pass through while inject+restore owns the critical section.
@@ -232,6 +235,26 @@ extension EventTapEngine {
             return nil
         }
 
+        // Non-activating key interception for a visible caret-anchored trigger autocomplete popup:
+        // Up/Down arrows navigate selection (preserving `ringBuffer`), Tab/Return/⌘1–⌘9 accept,
+        // and bare Escape dismisses without leaking Escape to the host app.
+        if let onTriggerAutocompleteKey {
+            let acKeyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let acAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            let decision = onTriggerAutocompleteKey(acKeyCode, event.flags, acAutorepeat)
+            switch decision {
+            case .ignore:
+                break
+            case .consumeKeepBuffer:
+                return nil
+            case .consumeResetBuffer:
+                noteBypassedRealKey()
+                resetBuffer()
+                pipeline.clearLastExpansion()
+                return nil
+            }
+        }
+
         // Non-activating key interception for a visible proactive completion chip:
         // Tab (accept full), Option+Right (accept next word), and bare Escape (dismiss).
         // Only swallows when the handler returns `true` (chip visible and handled).
@@ -304,6 +327,10 @@ extension EventTapEngine {
         guard enabled && !secureFlag && !suspended else {
             noteBypassedRealKey()
             pipeline.clearLastExpansion()
+            let dismissReason: TriggerAutocompleteDismissReason = secureFlag
+                ? .secureInput
+                : (suspended ? .modalOverlayOpened : .disabled)
+            notifyTriggerAutocompleteDismissed(reason: dismissReason)
             discardStateForBypassedInput(
                 "keystroke bypassed matching (disabled/secure/suspended)"
             )
@@ -316,6 +343,7 @@ extension EventTapEngine {
         if EventTapEngine.shouldIgnoreForMatching(isAutorepeat: isAutorepeat) {
             noteBypassedRealKey()
             pipeline.clearLastExpansion()
+            notifyTriggerAutocompleteDismissed(reason: .bufferReset)
             // Autorepeat appends characters the matcher never sees (repeats are filtered from
             // matching), so from the first repeat on the buffer no longer describes the field:
             // `` `sl `` + a held `l` leaves the buffer at `` `sl `` while the field reads
@@ -328,6 +356,7 @@ extension EventTapEngine {
         if EventTapEngine.shouldResetBuffer(flags: flags, keyCode: keyCode) {
             noteBypassedRealKey()
             resetBuffer()
+            notifyTriggerAutocompleteDismissed(reason: .bufferReset)
             // §3.1: escape / arrows / chorded keys mean the caret probably moved, so the recorded
             // expansion no longer describes the text sitting in front of the caret. Undoing after
             // that would erase whatever happens to be there now — drop the record instead.
@@ -515,6 +544,7 @@ extension EventTapEngine {
             if heldCoordinator.cancelAll(reason: .unobservedInput) {
                 DevTypeLog.debounce.debug("[Debounce] hold cancelled — frontmost app is muted")
             }
+            notifyTriggerAutocompleteDismissed(reason: .mutedApp)
             clearProactiveContextBuffer(reason: .muted)
             return Unmanaged.passUnretained(event)
         }
@@ -574,7 +604,19 @@ extension EventTapEngine {
                 prefixIndex: snapshotState.prefixIndex,
                 bundleID: context.bundleID
             )
-            if keyAction != .deleteLast, length > 0, let proactiveHandler {
+            let hasAutocompleteCandidates = updateTriggerAutocomplete(
+                bufferCharacters: bufferCharacters,
+                snapshot: snapshotState,
+                context: context,
+                scopeContext: scopeContext,
+                includeExact: false
+            )
+            if hasAutocompleteCandidates {
+                cancelProactiveCompletionSchedule(reason: .snippetMatched)
+            } else if keyAction != .deleteLast,
+                      length > 0,
+                      let proactiveHandler,
+                      !(isTriggerAutocompleteVisibleProvider?() ?? false) {
                 scheduleProactiveCompletionIfEligible(
                     typedTail: proactiveTail,
                     lastCharacter: unicodeStr.last,
@@ -626,8 +668,22 @@ extension EventTapEngine {
                 focusPID: context.processID,
                 context: context
             )
+            // Ambiguous hold compatibility: surface both the exact match and longer extensions
+            // in the popup without disturbing the held expansion timer.
+            _ = updateTriggerAutocomplete(
+                bufferCharacters: bufferCharacters,
+                snapshot: snapshotState,
+                context: context,
+                scopeContext: scopeContext,
+                includeExact: true,
+                forcedPrefix: fieldText
+            )
             return Unmanaged.passUnretained(event)
         }
+
+        // Exact match priority: an unambiguous immediate/delimited trigger is about to expand,
+        // so dismiss any open trigger autocomplete popup immediately.
+        notifyTriggerAutocompleteDismissed(reason: .exactMatchExpanded)
 
         let snapshot = expansionEnvironment.permissionSnapshot()
         // Dedicated terminals only on hot path (cached bundle ID); IDE shell needs AX → deferred.
@@ -860,5 +916,75 @@ extension EventTapEngine {
             _lastProactivePrewarmAt = current
             return true
         }
+    }
+
+    // MARK: - Trigger autocomplete tap helpers
+
+    /// Dispatches a dismissal event to the trigger autocomplete hook if one is installed.
+    private func notifyTriggerAutocompleteDismissed(reason: TriggerAutocompleteDismissReason) {
+        let handler = lock.withLock { _onTriggerAutocompleteBufferChanged }
+        handler?(.dismissed(reason: reason))
+    }
+
+    /// Queries `snapshot.prefixIndex` in O(log N + K) time on `TapRunLoopThread` with zero
+    /// AppKit or AX IPC, notifying `onTriggerAutocompleteBufferChanged` with up to 7 matching
+    /// in-scope candidates or `.dismissed(.noCandidates)`.
+    @discardableResult
+    private func updateTriggerAutocomplete(
+        bufferCharacters: [Character],
+        snapshot: SnippetMatchSnapshot,
+        context: FrontmostContext,
+        scopeContext: ScopeMatchContext,
+        includeExact: Bool,
+        forcedPrefix: String? = nil
+    ) -> Bool {
+        let (handler, enabledProvider, minLengthProvider) = lock.withLock {
+            (
+                _onTriggerAutocompleteBufferChanged,
+                _triggerAutocompleteEnabledProvider,
+                _triggerAutocompleteMinPrefixLengthProvider
+            )
+        }
+        guard let handler else { return false }
+        guard enabledProvider() else {
+            handler(.dismissed(reason: .disabled))
+            return false
+        }
+        guard !context.isMuted else {
+            handler(.dismissed(reason: .mutedApp))
+            return false
+        }
+        guard !liveSecureInputProbe() else {
+            handler(.dismissed(reason: .secureInput))
+            return false
+        }
+
+        let minLength = max(1, minLengthProvider())
+        let candidatePrefixes: [String]
+        if let forcedPrefix, forcedPrefix.count >= minLength {
+            candidatePrefixes = [forcedPrefix]
+        } else {
+            candidatePrefixes = TriggerPrefixIndex.candidatePrefixes(
+                from: bufferCharacters,
+                minLength: minLength,
+                maxLength: snapshot.prefixIndex.maxKeyLength
+            )
+        }
+
+        for prefix in candidatePrefixes {
+            let matches = snapshot.prefixIndex.prefixCandidates(
+                for: prefix,
+                context: scopeContext,
+                limit: 7,
+                includeExact: includeExact
+            )
+            if !matches.isEmpty {
+                handler(.updated(prefix: prefix, candidates: matches, context: context))
+                return true
+            }
+        }
+
+        handler(.dismissed(reason: .noCandidates))
+        return false
     }
 }
