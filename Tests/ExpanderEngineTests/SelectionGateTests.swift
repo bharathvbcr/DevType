@@ -60,7 +60,7 @@ final class SelectionGateTests: XCTestCase {
             candidates: candidates,
             cached: cached,
             now: now,
-            isMuted: { muted.contains($0) },
+            isMuted: { $0.map { muted.contains($0) } ?? false },
             isWeakAX: { weakAX.contains($0) }
         )
     }
@@ -577,6 +577,69 @@ final class SelectionGateTests: XCTestCase {
             "com.apple.Safari"
         )
         XCTAssertTrue(rendered.contains("com.apple.Safari"))
+
+        for emptyBundle in ["", "   "] {
+            let message = SelectionReader.Failure.appMuted(emptyBundle).message(loc: .shared)
+            XCTAssertTrue(message.contains("this app"))
+            XCTAssertFalse(message.contains("in ."))
+        }
+    }
+
+    func testBundlelessFrontmostAndCandidateRespectOptionalIsMuted() {
+        let allowlistMute: (String?) -> Bool = { bundleID in
+            let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed != "com.apple.Safari"
+        }
+
+        for frontmost in [nil, "", "   "] as [String?] {
+            let outcome = SelectionReader.evaluate(
+                axTrusted: true,
+                secureInputActive: false,
+                frontmostBundleID: frontmost,
+                frontmostIsOwnProcess: false,
+                focusAvailable: true,
+                candidates: [candidate("selected text", bundleID: nil)],
+                cached: nil,
+                now: now,
+                isMuted: allowlistMute,
+                isWeakAX: { _ in false }
+            )
+            XCTAssertEqual(outcome.failure, .appMuted(frontmost ?? ""))
+        }
+
+        // DevType's own process is exempt from frontmost muting even if bundleID is nil.
+        let ownFrontmost = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: nil,
+            frontmostIsOwnProcess: true,
+            focusAvailable: true,
+            candidates: [candidate("own text", own: true, bundleID: nil)],
+            cached: nil,
+            now: now,
+            isMuted: allowlistMute,
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(ownFrontmost.result?.text, "own text")
+
+        // A bundleless live candidate is filtered out when isMuted(nil) is true, allowing a later allowed candidate.
+        let filtered = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.apple.Safari",
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                candidate("from bundleless helper", bundleID: nil),
+                candidate("from safari", bundleID: "com.apple.Safari")
+            ],
+            cached: nil,
+            now: now,
+            isMuted: allowlistMute,
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(filtered.result?.text, "from safari")
+        XCTAssertEqual(filtered.result?.bundleID, "com.apple.Safari")
     }
 
     // MARK: - Monitor accessor

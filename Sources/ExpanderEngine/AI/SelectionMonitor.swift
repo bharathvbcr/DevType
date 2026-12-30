@@ -107,7 +107,7 @@ public final class SelectionMonitor {
     /// resolved on main, plus the epoch the result must still match when it lands.
     private struct RefreshContext {
         let epoch: UInt64
-        let frontmostBundleID: String
+        let frontmostBundleID: String?
         let frontmostIsOwnProcess: Bool
     }
 
@@ -132,7 +132,7 @@ public final class SelectionMonitor {
     public struct Environment {
         public var isSecureInputActive: () -> Bool
         public var isOwnProcessFrontmost: () -> Bool
-        public var isMuted: (String) -> Bool
+        public var isMuted: (String?) -> Bool
         public var isTypedPathAllowed: (String) -> Bool
         /// **Main queue only** (`NSWorkspace`): called by the AX callback before it hops to
         /// `refreshQueue`, never from the queue itself.
@@ -156,7 +156,7 @@ public final class SelectionMonitor {
         public init(
             isSecureInputActive: @escaping () -> Bool,
             isOwnProcessFrontmost: @escaping () -> Bool,
-            isMuted: @escaping (String) -> Bool,
+            isMuted: @escaping (String?) -> Bool,
             isTypedPathAllowed: @escaping (String) -> Bool
         ) {
             self.isSecureInputActive = isSecureInputActive
@@ -186,7 +186,7 @@ public final class SelectionMonitor {
             Environment(
                 isSecureInputActive: { secureInput },
                 isOwnProcessFrontmost: { ownProcessFrontmost },
-                isMuted: { muted.contains($0) },
+                isMuted: { $0.map { muted.contains($0) } ?? false },
                 isTypedPathAllowed: { typedPathAllowlist.isEmpty || typedPathAllowlist.contains($0) }
             )
         }
@@ -550,8 +550,8 @@ public final class SelectionMonitor {
             return
         }
         let pid = app.processIdentifier
-        let bundleID = app.bundleIdentifier ?? ""
-        if !bundleID.isEmpty, environment.isMuted(bundleID) {
+        let bundleID = app.bundleIdentifier
+        if environment.isMuted(bundleID) {
             clearCache()
             return
         }
@@ -642,12 +642,12 @@ public final class SelectionMonitor {
         precondition(Thread.isMainThread)
         guard isFeatureEnabled else { return }
         enqueueRefresh(
-            bundleID: environment.frontmostBundleID() ?? "",
+            bundleID: environment.frontmostBundleID(),
             frontmostIsOwnProcess: environment.isOwnProcessFrontmost()
         )
     }
 
-    private func enqueueRefresh(bundleID: String, frontmostIsOwnProcess: Bool) {
+    private func enqueueRefresh(bundleID: String?, frontmostIsOwnProcess: Bool) {
         lock.lock()
         pendingRefresh = RefreshContext(
             epoch: epoch,
@@ -709,7 +709,7 @@ public final class SelectionMonitor {
         guard !context.frontmostIsOwnProcess else { return }
 
         let bundleID = context.frontmostBundleID
-        if !bundleID.isEmpty, environment.isMuted(bundleID) {
+        if environment.isMuted(bundleID) {
             clearCache(ifEpoch: context.epoch)
             return
         }
@@ -793,7 +793,7 @@ public final class SelectionMonitor {
     }
 
     /// `refreshQueue` only: every AX read of a notification-driven refresh is here.
-    private func refreshCacheFromFocus(bundleID: String, context: RefreshContext, now: Date = Date()) {
+    private func refreshCacheFromFocus(bundleID: String?, context: RefreshContext, now: Date = Date()) {
         // Typed query, not `focusedElement()`: that collapses "this app has no focused element"
         // and "the AX round-trip failed" into the same `nil`, and only the first is evidence.
         // Chromium answers `.cannotComplete` mid-transition all the time — the whole
@@ -824,7 +824,7 @@ public final class SelectionMonitor {
         // decide the text may be used *in that app*, so a wrong one both leaks app A's selection
         // into app B and walks around a mute on A.
         let owner = environment.axReads.ownerBundleID(element) ?? bundleID
-        if !owner.isEmpty, environment.isMuted(owner) {
+        if environment.isMuted(owner) {
             clearCache(ifEpoch: context.epoch)
             return
         }
@@ -852,7 +852,7 @@ public final class SelectionMonitor {
         }
         applySelectionRefresh(
             text: text,
-            bundleID: owner,
+            bundleID: owner ?? "",
             element: element,
             frontmostIsOwnProcess: context.frontmostIsOwnProcess,
             epoch: context.epoch

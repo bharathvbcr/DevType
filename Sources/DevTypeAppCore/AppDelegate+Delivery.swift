@@ -517,7 +517,7 @@ extension AppDelegate {
 /// Pure authorization verdict for injecting a snippet picked from Inline Search.
 enum SearchExpansionDeliveryDecision: Equatable {
     case allow
-    case refuseMutedApp(bundleID: String)
+    case refuseMutedApp(bundleID: String?)
     case refuseOutOfScope(bundleID: String?)
 }
 
@@ -529,8 +529,8 @@ enum SearchExpansionDeliveryGuard {
         scopeContext: ScopeMatchContext?,
         muteStore: AppMuteStore = .shared
     ) -> SearchExpansionDeliveryDecision {
-        if let bundleID = scopeContext?.bundleID, !bundleID.isEmpty, muteStore.isMuted(bundleID) {
-            return .refuseMutedApp(bundleID: bundleID)
+        if muteStore.isMuted(scopeContext?.bundleID) {
+            return .refuseMutedApp(bundleID: scopeContext?.bundleID)
         }
         if let scopeContext {
             let groupApplies = group?.appliesTo(context: scopeContext) ?? true

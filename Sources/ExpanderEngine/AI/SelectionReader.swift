@@ -423,9 +423,7 @@ public enum SelectionReader {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard frontmost.pid != ownPID else { return nil }
 
-        if let frontmostBundleID = frontmost.bundleID,
-           !frontmostBundleID.isEmpty,
-           muteStore.isMuted(frontmostBundleID) {
+        if muteStore.isMuted(frontmost.bundleID) {
             return nil
         }
 
@@ -447,7 +445,7 @@ public enum SelectionReader {
         for element in probe.candidates {
             guard now() < deadline else { return nil }
             let elementBundleID = SelectionMonitor.bundleID(owning: element) ?? frontmost.bundleID
-            if let elementBundleID, !elementBundleID.isEmpty, muteStore.isMuted(elementBundleID) {
+            if muteStore.isMuted(elementBundleID) {
                 return nil
             }
             if let read = platform.readElementCaretContext(

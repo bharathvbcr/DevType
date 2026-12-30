@@ -150,6 +150,68 @@ final class QuickSearchMuteAndDeliveryGuardTests: XCTestCase {
         )
     }
 
+    func testBundlelessProcessDowngradesResolvedModeAndRefusesDeliveryInAllowlistMode() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-bundleless-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent("app-rules.json"))
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+        let snippet = SnippetModel(title: "Hello", triggerKeyword: ";hi", replacementText: "Hello")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        // Allowlist mode: nil sourceApp / nil or blank scopeContext fails closed.
+        ruleStore.setFilterMode(.onlyListed)
+        XCTAssertEqual(
+            InlineSearchPanel.resolvedMode(requested: .insert, sourceApp: nil, muteStore: muteStore),
+            .copy
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: nil,
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: nil)
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: ScopeMatchContext(bundleID: ""),
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: "")
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: ScopeMatchContext(bundleID: "   "),
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: "   ")
+        )
+
+        // Denylist mode: bundleless process remains allowed.
+        ruleStore.setFilterMode(.allExcept)
+        XCTAssertEqual(
+            InlineSearchPanel.resolvedMode(requested: .insert, sourceApp: nil, muteStore: muteStore),
+            .insert
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: nil,
+                muteStore: muteStore
+            ),
+            .allow
+        )
+    }
+
     // MARK: - GroupEditorController Quick Search toggle
 
     @MainActor

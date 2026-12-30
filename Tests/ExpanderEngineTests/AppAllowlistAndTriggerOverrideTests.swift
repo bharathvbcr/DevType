@@ -107,6 +107,57 @@ final class AppAllowlistAndTriggerOverrideTests: XCTestCase {
         XCTAssertFalse(store.isListed("com.apple.TextEdit"))
     }
 
+    func testAppRuleStoreAndAppMuteStoreOptionalAndWhitespaceBundleIDGating() throws {
+        let dir = try makeTempDirectory(prefix: "DevTypeOptionalBundleGating")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        ruleStore.selfBundleIdentifierProvider = { "com.devtype.self" }
+        let backedMuteStore = AppMuteStore(ruleStore: ruleStore)
+
+        let standaloneMuteStore = AppMuteStore(fileURL: dir.appendingPathComponent("muted-apps.json"))
+        standaloneMuteStore.selfBundleIdentifierProvider = { "com.devtype.self" }
+
+        let bundlelessInputs: [String?] = [nil, "", "   ", "\n\t "]
+
+        // Denylist mode (.allExcept / .denylist): bundleless processes remain unmuted.
+        ruleStore.setFilterMode(.allExcept)
+        standaloneMuteStore.setMode(.denylist)
+        for input in bundlelessInputs {
+            XCTAssertFalse(ruleStore.isBlocked(input))
+            XCTAssertTrue(ruleStore.isExpansionAllowed(for: input))
+            XCTAssertFalse(backedMuteStore.isMuted(input))
+            XCTAssertFalse(standaloneMuteStore.isMuted(input))
+        }
+        XCTAssertFalse(ruleStore.isBlocked("com.devtype.self"))
+        XCTAssertFalse(backedMuteStore.isMuted("com.devtype.self"))
+        XCTAssertFalse(standaloneMuteStore.isMuted("com.devtype.self"))
+
+        // Allowlist mode (.onlyListed / .allowlist): bundleless processes fail closed.
+        ruleStore.setFilterMode(.onlyListed)
+        ruleStore.setEnabled(true, for: "com.microsoft.VSCode")
+        standaloneMuteStore.setMode(.allowlist)
+        standaloneMuteStore.addListed("com.microsoft.VSCode")
+
+        for input in bundlelessInputs {
+            XCTAssertTrue(ruleStore.isBlocked(input))
+            XCTAssertFalse(ruleStore.isExpansionAllowed(for: input))
+            XCTAssertTrue(backedMuteStore.isMuted(input))
+            XCTAssertTrue(standaloneMuteStore.isMuted(input))
+        }
+
+        // Allowlisted app and DevType itself remain unmuted in allowlist mode.
+        XCTAssertFalse(ruleStore.isBlocked("  com.microsoft.VSCode  "))
+        XCTAssertTrue(ruleStore.isExpansionAllowed(for: "  com.microsoft.VSCode  "))
+        XCTAssertFalse(backedMuteStore.isMuted("  com.microsoft.VSCode  "))
+        XCTAssertFalse(standaloneMuteStore.isMuted("  com.microsoft.VSCode  "))
+        XCTAssertFalse(ruleStore.isBlocked("com.devtype.self"))
+        XCTAssertFalse(ruleStore.isBlocked("  com.devtype.self  "))
+        XCTAssertFalse(backedMuteStore.isMuted("com.devtype.self"))
+        XCTAssertFalse(standaloneMuteStore.isMuted("com.devtype.self"))
+        XCTAssertFalse(standaloneMuteStore.isMuted("  com.devtype.self  "))
+    }
+
     // MARK: - AppInjectionPolicyStore ExpansionPolicy Persistence (Schema v1)
 
     func testAppInjectionPolicyStorePersistsExpansionPolicyWithSchemaVersion1() throws {

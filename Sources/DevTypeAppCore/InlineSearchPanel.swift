@@ -92,7 +92,7 @@ enum InlineSearchPanel {
         sourceApp: NSRunningApplication?,
         muteStore: AppMuteStore = .shared
     ) -> Mode {
-        let isMuted = sourceApp?.bundleIdentifier.map { muteStore.isMuted($0) } ?? false
+        let isMuted = muteStore.isMuted(sourceApp?.bundleIdentifier)
         return resolvedMode(
             requested: requested,
             sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp),
@@ -295,7 +295,7 @@ enum InlineSearchPanel {
         let sourceApp = sourceAppProviderForTesting?() ?? NSWorkspace.shared.frontmostApplication
         activeSourceApp = sourceApp
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
-        let isSourceAppMuted = sourceApp?.bundleIdentifier.map { AppMuteStore.shared.isMuted($0) } ?? false
+        let isSourceAppMuted = AppMuteStore.shared.isMuted(sourceApp?.bundleIdentifier)
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
         // Read the selection HERE, before the floating panel takes key focus in `present`.
         // `SelectionReader` resolves the *system-wide* focused element,
