@@ -118,6 +118,23 @@
       "overallPassRate": 0.5705794947994056,
       "overallPassedCases": 384,
       "overallTotalCases": 673
+    },
+    {
+      "commonMarkExcludedCases": 190,
+      "commonMarkPolicyAdjustedPassRate": 0.7813852813852814,
+      "commonMarkRawPassRate": 0.558282208588957,
+      "docsCorpusPassRate": 1,
+      "gatePassed": true,
+      "generatedAtISO8601": "2026-12-30T16:33:31Z",
+      "gitRef": "main",
+      "gitSHA": "ab216a9689682c9f237480c6f0e7095cf9df805b",
+      "mermaidWebViewElapsedMs": 3961.94325,
+      "mermaidWebViewPassRate": 1,
+      "mermaidWebViewPassedCases": 8,
+      "mermaidWebViewTotalCases": 8,
+      "overallPassRate": 0.5705794947994056,
+      "overallPassedCases": 384,
+      "overallTotalCases": 673
     }
   ],
   "schemaVersion": 1
