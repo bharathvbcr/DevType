@@ -298,10 +298,8 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
     // MARK: - Requirement 3: SecretManagerViewController
 
     func testSecretManagerSelectionChangeRebuildsToolbarLoopViaKVOAndExcludesTableCells() throws {
-        let store = try makeSecretStore(secrets: [
-            SecretModel(title: "Alpha Secret"),
-            SecretModel(title: "Beta Secret")
-        ])
+        let secrets = [SecretModel(title: "Alpha Secret"), SecretModel(title: "Beta Secret")]
+        let store = try makeSecretStore(secrets: secrets)
         let monitor = VaultHealthMonitor(store: SecretStore(backing: InMemorySecretBackingStore()))
         let controller = SecretManagerViewController(
             store: store,
@@ -316,6 +314,15 @@ final class WindowFocusManagerMigrationTests: XCTestCase {
         XCTAssertFalse(window.autorecalculatesKeyViewLoop)
         XCTAssertTrue(window.initialFirstResponder === controller.tableViewForTesting)
         XCTAssertGreaterThan(controller.focusManagerForTesting.totalObserverCount, 0)
+
+        // Neither secret has a stored value. The window finds that out off-main, and the result
+        // rebuilds the loop once, so let it land before counting rebuilds.
+        let deadline = Date().addingTimeInterval(10)
+        while controller.missingValueIDsForTesting != Set(secrets.map(\.id)), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(controller.missingValueIDsForTesting, Set(secrets.map(\.id)))
+        flushMainQueue()
 
         // Deselect all rows: Edit / Delete / Copy buttons disable and leave the loop via KVO.
         controller.tableViewForTesting.deselectAll(nil)
