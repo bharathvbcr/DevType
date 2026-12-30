@@ -718,13 +718,14 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
                     in: utterance.fullText,
                     fromUTF16Location: utterance.latestUTF16Location
                 ) else {
+                    let finishedSession = claimedSessionGeneration
                     _ = backend.stopImmediately()
                     let stoppedGen = advanceLocalGeneration()
                     finishActiveUtterance(with: .finished)
                     clearVolatileState()
                     transition(to: .idle)
-                    await outputCoordinator.finishOutputSession(
-                        for: self,
+                    await finishClaimedOutputSession(
+                        finishedSession,
                         minimumGeneration: stoppedGen
                     )
                     return false
@@ -830,11 +831,18 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             clearVolatileState()
         }
 
-        await outputCoordinator.finishOutputSession(
-            for: self,
-            expectedGeneration: sparingNewerSessions ? stoppedSession : nil,
-            minimumGeneration: minimumGeneration
-        )
+        if sparingNewerSessions {
+            await finishClaimedOutputSession(
+                stoppedSession,
+                minimumGeneration: minimumGeneration
+            )
+        } else {
+            await outputCoordinator.finishOutputSession(
+                for: self,
+                expectedGeneration: nil,
+                minimumGeneration: minimumGeneration
+            )
+        }
     }
 
     // MARK: - Delegate Event Handling
@@ -926,15 +934,17 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
         case .didFinish, .didCancel:
             guard state.generation == eventGeneration else { return }
+            let finishedSession = claimedSessionGeneration
             cancelTransitionWatchdog()
             pendingControlIntent = nil
             finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(for: self)
+            await finishClaimedOutputSession(finishedSession)
 
         case .didFail(let failure):
             guard state.generation == eventGeneration else { return }
+            let finishedSession = claimedSessionGeneration
             cancelTransitionWatchdog()
             pendingControlIntent = nil
             finishActiveUtterance(with: .failed(failure))
@@ -942,7 +952,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             onPlaybackFailure?(failure)
             recordFailure(failure)
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(for: self)
+            await finishClaimedOutputSession(finishedSession)
         }
     }
 
@@ -1212,13 +1222,14 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             in: utterance.fullText,
             fromUTF16Location: utterance.latestUTF16Location
         ) else {
+            let finishedSession = claimedSessionGeneration
             _ = backend.stopImmediately()
             let stoppedGen = advanceLocalGeneration()
             finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(
-                for: self,
+            await finishClaimedOutputSession(
+                finishedSession,
                 minimumGeneration: stoppedGen
             )
             return
@@ -1277,6 +1288,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     }
 
     private func abortForRouteFailure(_ failure: SpeechSynthesisFailure) async {
+        let finishedSession = claimedSessionGeneration
         cancelTransitionWatchdog()
         pendingControlIntent = nil
         _ = backend.stopImmediately()
@@ -1286,8 +1298,8 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         onPlaybackFailure?(failure)
         recordFailure(failure)
         transition(to: .idle)
-        await outputCoordinator.finishOutputSession(
-            for: self,
+        await finishClaimedOutputSession(
+            finishedSession,
             minimumGeneration: stoppedGen
         )
     }
@@ -1417,6 +1429,18 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         }
     }
 
+    private func finishClaimedOutputSession(
+        _ sessionGeneration: SessionGeneration?,
+        minimumGeneration: SessionGeneration? = nil
+    ) async {
+        guard let sessionGeneration else { return }
+        await outputCoordinator.finishOutputSession(
+            for: self,
+            expectedGeneration: sessionGeneration,
+            minimumGeneration: minimumGeneration
+        )
+    }
+
     private func clearVolatileState() {
         routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
@@ -1426,6 +1450,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         pendingControlIntent = nil
         activeUtterance = nil
         activeUtteranceID = nil
+        claimedSessionGeneration = nil
         activeTotalUTF16Length = 0
         activeVoiceName = ""
     }
