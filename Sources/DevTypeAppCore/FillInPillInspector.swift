@@ -24,7 +24,7 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
 
     let nameField = GlassTextField()
     let defaultField = GlassTextField()
-    let dateFormatPopUp = NSPopUpButton()
+    let dateFormatPopUp = DevTypeTheme.makePopUpButton()
     let dateFormatField = GlassTextField()
     let multilineTextView = FormMultilineTextView()
     let includeByDefaultSwitch = NSSwitch()

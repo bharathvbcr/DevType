@@ -108,7 +108,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     let partContentView = FormMultilineTextView()
     let condBranchesView = FormMultilineTextView()
     let condDefaultField = GlassTextField()
-    let dateFormatPopUp = NSPopUpButton()
+    let dateFormatPopUp = DevTypeTheme.makePopUpButton()
     let dateFormatField = GlassTextField()
     let dateDefaultField = GlassTextField()
     let rememberLastValueSwitch = NSSwitch()
