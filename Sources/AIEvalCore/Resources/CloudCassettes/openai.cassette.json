@@ -42,10 +42,10 @@
       "contentType": "text/event-stream",
       "sseChunks": [
         "data: {\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) \"},\"finish_reason\":null}]}\n\n",
-        "data: {\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":null}]}\n\n",
         "data: [DONE]\n\n"
       ],
-      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"},\"finish_reason\":\"stop\"}]}"
+      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":\"stop\"}]}"
     },
     {
       "id": "openai.default.fallback",

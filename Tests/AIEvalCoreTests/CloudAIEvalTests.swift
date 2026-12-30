@@ -19,7 +19,7 @@ final class CloudAIEvalTests: XCTestCase {
             "--max-tokens-budget", "150000"
         ])
         XCTAssertEqual(live.backend, .cloud)
-        XCTAssertEqual(live.provider, .anthropic)
+        XCTAssertEqual(live.cloudProvider, .anthropic)
         XCTAssertEqual(live.model, "claude-3-5-haiku-latest")
         XCTAssertEqual(live.baselinePath, "Eval/cloud-anthropic-baseline.json")
         XCTAssertEqual(live.maxRequests, 120)
@@ -34,8 +34,8 @@ final class CloudAIEvalTests: XCTestCase {
             "--skip-pii-corpus"
         ])
         XCTAssertEqual(replay.backend, .cloudReplay)
-        XCTAssertEqual(replay.provider, .openrouter)
-        XCTAssertEqual(replay.cassetteDir, "/tmp/cassettes")
+        XCTAssertEqual(replay.cloudProvider, .openrouter)
+        XCTAssertEqual(replay.cassetteDirectory, "/tmp/cassettes")
         XCTAssertEqual(replay.piiCorpusPath, "/tmp/pii.json")
         XCTAssertTrue(replay.skipPIICorpus)
 
@@ -43,6 +43,9 @@ final class CloudAIEvalTests: XCTestCase {
             try EvalCLIOptions.parse(["--backend", "cloud", "--provider", "unknown-vendor"])
         ) { error in
             XCTAssertEqual(error as? EvalCLIOptionsError, .invalidProvider("unknown-vendor"))
+        }
+        XCTAssertThrowsError(try EvalCLIOptions.parse(["--backend", "cloud"])) { error in
+            XCTAssertEqual(error as? EvalCLIOptionsError, .missingProvider)
         }
     }
 
@@ -175,7 +178,7 @@ final class CloudAIEvalTests: XCTestCase {
 
         let firstCase = try XCTUnwrap(piiCorpus.cases.first)
         let cleanMetadata = AITransformRouteMetadata(
-            locality: .cloudProvider,
+            locality: .cloud,
             redactedItemCount: 2,
             placeholderIntegrityWarning: false,
             didFallbackToOnDevice: false
@@ -188,7 +191,7 @@ final class CloudAIEvalTests: XCTestCase {
         XCTAssertTrue(passing.passed, "Expected clean restored output to pass: \(passing.failedChecks)")
 
         let warningMetadata = AITransformRouteMetadata(
-            locality: .cloudProvider,
+            locality: .cloud,
             redactedItemCount: 2,
             placeholderIntegrityWarning: true,
             didFallbackToOnDevice: false
@@ -276,7 +279,7 @@ final class CloudAIEvalTests: XCTestCase {
             AITransformExecutionOutcome(
                 result: .success("Thanks for your help."),
                 routeMetadata: AITransformRouteMetadata(
-                    locality: .cloudProvider,
+                    locality: .cloud,
                     redactedItemCount: 0,
                     placeholderIntegrityWarning: false,
                     didFallbackToOnDevice: false
@@ -294,7 +297,7 @@ final class CloudAIEvalTests: XCTestCase {
             AITransformExecutionOutcome(
                 result: .success("Email alex.morgan@example.com for billing."),
                 routeMetadata: AITransformRouteMetadata(
-                    locality: .cloudProvider,
+                    locality: .cloud,
                     redactedItemCount: 1,
                     placeholderIntegrityWarning: false,
                     didFallbackToOnDevice: false
@@ -374,6 +377,119 @@ final class CloudAIEvalTests: XCTestCase {
         } catch let error as EvalRunnerBudgetError {
             XCTAssertEqual(error, .requestBudgetExceeded(executed: 2, maxRequests: 1))
         }
+    }
+
+    /// The backend retries a transient HTTP failure on its own. Those calls are billed, so they count.
+    func testRequestBudgetCountsRetriesMadeInsideTheBackend() async throws {
+        let retried = AITransformExecutionOutcome(
+            result: .success("Thanks for your help."),
+            transformRun: AIDiagnosticsStore.TransformRun(
+                kind: "proofread",
+                outcome: "success",
+                elapsedMilliseconds: 420,
+                generationCalls: 2,
+                policyRetries: 0,
+                chunkCount: 1
+            )
+        )
+
+        let withinBudget = try await runProofreadCase(outcomes: [retried], maxRequests: 2)
+        XCTAssertEqual(withinBudget.cloudDiagnostics?.totalRequests, 2)
+
+        do {
+            _ = try await runProofreadCase(outcomes: [retried], maxRequests: 1)
+            XCTFail("Expected requestBudgetExceeded error")
+        } catch let error as EvalRunnerBudgetError {
+            XCTAssertEqual(error, .requestBudgetExceeded(executed: 2, maxRequests: 1))
+        }
+    }
+
+    func testPlaceholderGateHonorsMaxWarningsAndMarksScorecardRow() async throws {
+        let summary = PlaceholderIntegritySummary(
+            totalTrials: 4,
+            passedTrials: 4,
+            passRate: 1.0,
+            warningCount: 1,
+            unexpectedErrorCount: 0,
+            deferralRetryCount: 0
+        )
+        func verdict(maxWarnings: Int) -> GateVerdict {
+            EvalGateEvaluator.evaluate(
+                summaries: [],
+                placeholderIntegrity: summary,
+                baseline: EvalBaseline(
+                    kinds: [:],
+                    placeholderIntegrity: PlaceholderIntegrityBaseline(maxWarnings: maxWarnings)
+                ),
+                judgeEnabled: false
+            )
+        }
+        XCTAssertFalse(verdict(maxWarnings: 0).passed)
+        XCTAssertTrue(verdict(maxWarnings: 1).passed)
+
+        // One PII case whose restored output lost the address must fail the gate and its table row.
+        let piiCase = EvalCase(
+            id: "pii.lost",
+            kind: "proofread",
+            stratum: "pii_placeholder",
+            title: "Lost placeholder",
+            input: "email alex.morgan@example.com for biling",
+            expected: DeterministicExpectations(
+                requirePlaceholderIntegrity: true,
+                expectedRestoredTokens: ["alex.morgan@example.com"]
+            )
+        )
+        let scorecard = try await runProofreadCase(
+            outcomes: [
+                AITransformExecutionOutcome(result: .success("Thanks for your help.")),
+                AITransformExecutionOutcome(result: .success("Email them for billing."))
+            ],
+            maxRequests: 2,
+            piiCorpus: EvalCorpus(
+                schemaVersion: 2,
+                corpusVersion: "1.0.0-pii",
+                description: "Lost placeholder corpus",
+                cases: [piiCase]
+            )
+        )
+        XCTAssertFalse(scorecard.gate.passed)
+        XCTAssertTrue(
+            EvalScorecardMarkdown.render(scorecard).contains("| 0/1 | 0.0% | 0 | 0 | 0 | FAIL |")
+        )
+    }
+
+    private func runProofreadCase(
+        outcomes: [AITransformExecutionOutcome],
+        maxRequests: Int,
+        piiCorpus: EvalCorpus? = nil
+    ) async throws -> EvalScorecard {
+        let evalCase = EvalCase(
+            id: "proofread.cloud",
+            kind: "proofread",
+            stratum: "prose",
+            title: "Cloud proofread",
+            input: "thanks for you're help",
+            expected: DeterministicExpectations(requiredSubstrings: ["your help"])
+        )
+        let runner = EvalRunner(executor: CloudSequenceExecutor(outcomes: outcomes), sleep: { _ in })
+        return try await runner.run(
+            corpus: EvalCorpus(
+                schemaVersion: 2,
+                corpusVersion: "2.0.0",
+                description: "Cloud test corpus",
+                cases: [evalCase]
+            ),
+            baseline: EvalBaseline.strictDefault,
+            configuration: EvalRunnerConfiguration(
+                trials: 1,
+                maxDeferralRetries: 0,
+                deferralBackoffNanoseconds: 0,
+                judgeEnabled: false,
+                kindFilter: .proofread,
+                maxRequests: maxRequests
+            ),
+            piiCorpus: piiCorpus
+        )
     }
 }
 

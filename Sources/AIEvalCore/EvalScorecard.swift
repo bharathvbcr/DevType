@@ -240,7 +240,7 @@ public enum EvalScorecardMarkdown {
             lines.append("## PII Placeholder Integrity")
             lines.append("")
             let passRateText = String(format: "%.1f%%", pii.passRate * 100.0)
-            let status = failedKinds.contains("placeholderIntegrity") ? "FAIL" : "PASS"
+            let status = failedKinds.contains(EvalGateEvaluator.placeholderIntegrityKind) ? "FAIL" : "PASS"
             lines.append("| Passed | Pass Rate | Integrity Warnings | Unexpected Errors | Retries | Status |")
             lines.append("| --- | --- | --- | --- | --- | --- |")
             lines.append(

@@ -86,7 +86,7 @@ public struct EvalCLIOptions: Equatable, Sendable {
 
     Options:
       --backend MODE             Transform backend: apple, local, embedded, router, cloud, or cloud-replay (default: apple)
-      --provider NAME            Cloud provider for --backend cloud|cloud-replay: openai, anthropic, gemini, or openrouter
+      --provider NAME            Cloud provider: openai, anthropic, gemini, or openrouter (required for --backend cloud)
       --endpoint URL             Loopback Ollama/OpenAI endpoint URL for --backend local|router
       --model NAME               Model identifier override for --backend local|embedded|router|cloud|cloud-replay
       --cassette-dir PATH        Directory containing sanitized SSE replay cassettes for --backend cloud-replay
@@ -100,8 +100,8 @@ public struct EvalCLIOptions: Equatable, Sendable {
       --kind RAW_VALUE           Filter evaluation to a single AITransformKind raw value
       --deferral-retries N       Max automatic retries on transient deferrals/rate limits (default: 3)
       --deferral-backoff-ms MS   Delay in milliseconds between transient retries (default: 1500)
-      --max-requests N           Hard per-run request cap for cloud evaluations
-      --max-tokens-budget N      Hard per-run estimated token cap for cloud evaluations
+      --max-requests N           Hard per-run request cap, internal retries included (latency benchmarks are not counted)
+      --max-tokens-budget N      Hard per-run estimated token cap (latency benchmarks are not counted)
       --skip-judge               Disable subjective judge scoring (deterministic rubrics only)
       --skip-pipelines           Skip non-transform AI pipelines (palette routing, voice correction, snippet tagging; --backend apple only)
       --skip-latency-benchmarks  Skip streaming latency and multi-line amplification benchmarks
@@ -207,6 +207,9 @@ public struct EvalCLIOptions: Equatable, Sendable {
             index += 1
         }
 
+        if options.backend == .cloud, options.cloudProvider == nil, !options.showHelp {
+            throw EvalCLIOptionsError.missingProvider
+        }
         return options
     }
 }
@@ -218,6 +221,7 @@ public enum EvalCLIOptionsError: Error, LocalizedError, Equatable, Sendable {
     case invalidKind(String)
     case invalidBackend(String)
     case invalidProvider(String)
+    case missingProvider
 
     public var errorDescription: String? {
         switch self {
@@ -235,6 +239,8 @@ public enum EvalCLIOptionsError: Error, LocalizedError, Equatable, Sendable {
         case .invalidProvider(let raw):
             let allowed = CloudAIProvider.allCases.map(\.rawValue).joined(separator: ", ")
             return "Invalid cloud provider '\(raw)'. Expected one of: \(allowed)"
+        case .missingProvider:
+            return "--backend cloud makes paid requests and needs an explicit --provider"
         }
     }
 }

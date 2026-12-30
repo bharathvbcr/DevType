@@ -110,17 +110,23 @@ public struct BackendAITransformExecutor: AITransformExecutor {
         let metadataBox = EvalLockedBox<AITransformRouteMetadata?>(nil)
         let firstPartialNsBox = EvalLockedBox<UInt64?>(nil)
 
-        let onPartial: (@Sendable (String?) -> Void)? = preferStreaming
-            ? { partial in
+        let onPartial: (@Sendable (String?) -> Void)?
+        if preferStreaming {
+            onPartial = { partial in
                 guard let partial, !partial.isEmpty else { return }
                 if firstPartialNsBox.get() == nil {
                     firstPartialNsBox.set(DispatchTime.now().uptimeNanoseconds)
                 }
             }
-            : nil
+        } else {
+            onPartial = nil
+        }
 
         let result: Result<String, AITransformError>
         if let router = backend as? AITransformRouter {
+            // The router delivers metadata and completion as separate async blocks. A serial queue keeps
+            // their order, so a placeholder warning is always recorded before the result is read.
+            let callbackQueue = DispatchQueue(label: "com.devtype.ai-eval.router-callbacks", qos: .userInitiated)
             result = await withCheckedContinuation { continuation in
                 _ = router.transformStreaming(
                     kind: kind,
@@ -130,7 +136,7 @@ public struct BackendAITransformExecutor: AITransformExecutor {
                         metadataBox.set(metadata)
                     },
                     onPartial: onPartial,
-                    completionQueue: .global(qos: .userInitiated),
+                    completionQueue: callbackQueue,
                     completion: { outcome in
                         continuation.resume(returning: outcome)
                     }
@@ -233,7 +239,7 @@ public enum EvalRunnerBudgetError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .requestBudgetExceeded(let executed, let maxRequests):
-            return "Evaluation request budget exceeded: attempted request \(executed) exceeds maxRequests=\(maxRequests)."
+            return "Evaluation request budget exceeded: request \(executed) exceeds maxRequests=\(maxRequests)."
         case .tokenBudgetExceeded(let estimatedTokens, let maxTokensBudget):
             return "Evaluation token budget exceeded: estimated \(estimatedTokens) tokens exceeds maxTokensBudget=\(maxTokensBudget)."
         }
@@ -639,6 +645,16 @@ public struct EvalRunner {
                 input: evalCase.input,
                 customInstructions: evalCase.customInstructions
             )
+            // The backend can retry a transient HTTP failure on its own; each of those calls is billed too.
+            let internalRetries = max(0, (outcome.transformRun?.generationCalls ?? 1) - 1)
+            requestCounter += internalRetries
+            estimatedTokenCounter += internalRetries * estimatedInputTokens
+            if let maxRequests = configuration.maxRequests, requestCounter > maxRequests {
+                throw EvalRunnerBudgetError.requestBudgetExceeded(
+                    executed: requestCounter,
+                    maxRequests: maxRequests
+                )
+            }
             if case .success(let output) = outcome.result {
                 estimatedTokenCounter += Self.estimateTokenCount(output, customInstructions: nil)
                 if let maxTokensBudget = configuration.maxTokensBudget, estimatedTokenCounter > maxTokensBudget {

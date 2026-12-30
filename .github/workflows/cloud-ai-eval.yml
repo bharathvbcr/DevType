@@ -1,14 +1,16 @@
-name: Nightly Cloud AI Evaluation
+name: Cloud AI Evaluation
 
 # SECURITY: Live cloud AI evaluations MUST NEVER run on pull_request or pull_request_target
 # so repository API key secrets are strictly isolated from untrusted forks and PR branches.
 on:
   schedule:
-    - cron: '15 7 * * *'
+    # Weekly (Monday 07:15 UTC). Paid, so it stays off until the repository variable
+    # CLOUD_AI_EVAL_SCHEDULE is 'true'; see the plan job.
+    - cron: '15 7 * * 1'
   workflow_dispatch:
     inputs:
       provider:
-        description: 'Provider to evaluate (all, openai, anthropic, gemini, openrouter)'
+        description: 'Provider to evaluate (all = every provider with a configured key)'
         required: false
         default: 'all'
         type: choice
@@ -19,14 +21,14 @@ on:
           - gemini
           - openrouter
       trials:
-        description: 'Trials per corpus case (keep low to stay within nightly spend cap)'
+        description: 'Trials per corpus case (126 cases; raise max_requests to match)'
         required: false
         default: '1'
         type: string
       max_requests:
-        description: 'Hard per-provider request cap'
+        description: 'Hard per-provider request cap, retries included'
         required: false
-        default: '120'
+        default: '160'
         type: string
       max_tokens_budget:
         description: 'Hard per-provider estimated token budget'
@@ -47,140 +49,153 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Cheap Linux job that picks the providers to run, so no macOS runner starts for a provider
+  # without a key. Only a true/false flag per key reaches this job, never the key itself.
+  plan:
+    name: Select configured providers
+    if: github.event_name != 'schedule' || vars.CLOUD_AI_EVAL_SCHEDULE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      count: ${{ steps.select.outputs.count }}
+    steps:
+      - name: Select providers
+        id: select
+        env:
+          REQUESTED: ${{ inputs.provider || 'all' }}
+          HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_ANTHROPIC: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_GEMINI: ${{ secrets.GEMINI_API_KEY != '' }}
+          HAS_OPENROUTER: ${{ secrets.OPENROUTER_API_KEY != '' }}
+        run: |
+          set -euo pipefail
+          include='[]'
+          add() {
+            local provider="$1" configured="$2" baseline="$3"
+            if [[ "${REQUESTED}" != "all" && "${REQUESTED}" != "${provider}" ]]; then
+              return 0
+            fi
+            if [[ "${configured}" != "true" ]]; then
+              if [[ "${REQUESTED}" == "${provider}" ]]; then
+                echo "::error title=Cloud eval secret not configured::No API key secret is set for ${provider}."
+                exit 1
+              fi
+              echo "::notice title=Cloud eval secret not configured::Skipping ${provider}: no API key secret is set."
+              return 0
+            fi
+            include="$(jq -c --arg provider "${provider}" --arg baseline "${baseline}" \
+              '. + [{provider: $provider, baseline: $baseline}]' <<< "${include}")"
+          }
+          add openai "${HAS_OPENAI}" Eval/cloud-openai-baseline.json
+          add anthropic "${HAS_ANTHROPIC}" Eval/cloud-anthropic-baseline.json
+          add gemini "${HAS_GEMINI}" Eval/cloud-gemini-baseline.json
+          add openrouter "${HAS_OPENROUTER}" Eval/cloud-openrouter-baseline.json
+          {
+            echo "matrix=$(jq -c '{include: .}' <<< "${include}")"
+            echo "count=$(jq 'length' <<< "${include}")"
+          } >> "${GITHUB_OUTPUT}"
+
   cloud-eval:
     name: Cloud AI Eval (${{ matrix.provider }})
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - provider: openai
-            baseline: Eval/cloud-openai-baseline.json
-            env_var: OPENAI_API_KEY
-          - provider: anthropic
-            baseline: Eval/cloud-anthropic-baseline.json
-            env_var: ANTHROPIC_API_KEY
-          - provider: gemini
-            baseline: Eval/cloud-gemini-baseline.json
-            env_var: GEMINI_API_KEY
-          - provider: openrouter
-            baseline: Eval/cloud-openrouter-baseline.json
-            env_var: OPENROUTER_API_KEY
-
-    if: >-
-      github.event_name == 'schedule' ||
-      inputs.provider == 'all' ||
-      inputs.provider == matrix.provider
-
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PROVIDER: ${{ matrix.provider }}
+      BASELINE: ${{ matrix.baseline }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Validate cloud eval hygiene before run
         run: python3 Scripts/check-cloud-eval-hygiene.py
 
-      - name: Check provider secret availability
-        id: secret_check
-        env:
-          OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
-          ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
-          GEMINI_API_KEY: ${{ matrix.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
-          OPENROUTER_API_KEY: ${{ matrix.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
-          TARGET_ENV: ${{ matrix.env_var }}
-        run: |
-          set -euo pipefail
-          KEY_VALUE="${!TARGET_ENV:-}"
-          if [[ -n "${KEY_VALUE}" ]]; then
-            echo "configured=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "configured=false" >> "${GITHUB_OUTPUT}"
-            echo "::notice title=Cloud eval secret not configured::Skipping live ${{ matrix.provider }} eval because ${TARGET_ENV} is not set; running offline SSE replay sanity check instead."
-          fi
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: xcode-27
 
-      - name: Run offline SSE replay sanity check (when provider secret is unset)
-        if: steps.secret_check.outputs.configured != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p .build/cloud-eval
-          swift run AIEvalHarness \
-            --backend cloud-replay \
-            --provider "${{ matrix.provider }}" \
-            --baseline "${{ matrix.baseline }}" \
-            --kind proofread \
-            --trials 1 \
-            --skip-judge \
-            --skip-pipelines \
-            --skip-latency-benchmarks \
-            --max-requests 40 \
-            --max-tokens-budget 40000 \
-            --json-out ".build/cloud-eval/scorecard-${{ matrix.provider }}.json" \
-            --markdown-out ".build/cloud-eval/scorecard-${{ matrix.provider }}.md" \
-            2>&1 | tee ".build/cloud-eval/run-${{ matrix.provider }}.log"
+      # Built before any provider key is in the environment.
+      - name: Build AIEvalHarness
+        run: swift build -c debug --product AIEvalHarness
 
-      - name: Run live cloud AI evaluation (${{ matrix.provider }})
-        if: steps.secret_check.outputs.configured == 'true'
+      # Latency benchmarks are skipped because their calls fall outside the request and token caps.
+      # The scorecard still reports time to first token and total latency for the capped requests.
+      - name: Run live cloud AI evaluation
         env:
           OPENAI_API_KEY: ${{ matrix.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
           ANTHROPIC_API_KEY: ${{ matrix.provider == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
           GEMINI_API_KEY: ${{ matrix.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
           OPENROUTER_API_KEY: ${{ matrix.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
           TRIALS: ${{ inputs.trials || '1' }}
-          MAX_REQUESTS: ${{ inputs.max_requests || '120' }}
+          MAX_REQUESTS: ${{ inputs.max_requests || '160' }}
           MAX_TOKENS_BUDGET: ${{ inputs.max_tokens_budget || '150000' }}
           MODEL_OVERRIDE: ${{ inputs.provider == matrix.provider && inputs.model_override || '' }}
         run: |
           set -euo pipefail
-          mkdir -p .build/cloud-eval
+          OUT="${RUNNER_TEMP}/cloud-eval"
+          mkdir -p "${OUT}"
+          BIN="$(swift build -c debug --show-bin-path)/AIEvalHarness"
           ARGS=(
             --backend cloud
-            --provider "${{ matrix.provider }}"
-            --baseline "${{ matrix.baseline }}"
+            --provider "${PROVIDER}"
+            --baseline "${BASELINE}"
             --trials "${TRIALS}"
-            --max-deferral-retries 2
+            --deferral-retries 2
             --deferral-backoff-ms 2000
             --skip-judge
             --skip-pipelines
+            --skip-latency-benchmarks
             --max-requests "${MAX_REQUESTS}"
             --max-tokens-budget "${MAX_TOKENS_BUDGET}"
-            --json-out ".build/cloud-eval/scorecard-${{ matrix.provider }}.json"
-            --markdown-out ".build/cloud-eval/scorecard-${{ matrix.provider }}.md"
+            --json-out "${OUT}/scorecard-${PROVIDER}.json"
+            --markdown-out "${OUT}/scorecard-${PROVIDER}.md"
           )
           if [[ -n "${MODEL_OVERRIDE}" ]]; then
             ARGS+=(--model "${MODEL_OVERRIDE}")
           fi
-          swift run AIEvalHarness "${ARGS[@]}" \
-            2>&1 | tee ".build/cloud-eval/run-${{ matrix.provider }}.log"
+          "${BIN}" "${ARGS[@]}" 2>&1 | tee "${OUT}/run-${PROVIDER}.log"
 
       - name: Verify scorecard and logs contain zero leaked secrets
+        id: scan
         if: always()
         run: |
           set -euo pipefail
+          OUT="${RUNNER_TEMP}/cloud-eval"
           SCAN_ARGS=(--skip-repo-checks)
           for artifact in \
-            ".build/cloud-eval/scorecard-${{ matrix.provider }}.json" \
-            ".build/cloud-eval/scorecard-${{ matrix.provider }}.md" \
-            ".build/cloud-eval/run-${{ matrix.provider }}.log"; do
+            "${OUT}/scorecard-${PROVIDER}.json" \
+            "${OUT}/scorecard-${PROVIDER}.md" \
+            "${OUT}/run-${PROVIDER}.log"; do
             if [[ -f "${artifact}" ]]; then
               SCAN_ARGS+=(--scan-artifact "${artifact}")
             fi
           done
           python3 Scripts/check-cloud-eval-hygiene.py "${SCAN_ARGS[@]}"
 
+      # Published only when the scan above passed, even if the evaluation gate itself failed.
       - name: Publish scorecard to job summary
-        if: always()
+        if: always() && steps.scan.outcome == 'success'
         run: |
-          if [[ -f ".build/cloud-eval/scorecard-${{ matrix.provider }}.md" ]]; then
-            cat ".build/cloud-eval/scorecard-${{ matrix.provider }}.md" >> "${GITHUB_STEP_SUMMARY}"
+          SCORECARD="${RUNNER_TEMP}/cloud-eval/scorecard-${PROVIDER}.md"
+          if [[ -f "${SCORECARD}" ]]; then
+            cat "${SCORECARD}" >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Upload cloud eval scorecard artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.2
+        if: always() && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cloud-ai-eval-${{ matrix.provider }}
           path: |
-            .build/cloud-eval/scorecard-${{ matrix.provider }}.json
-            .build/cloud-eval/scorecard-${{ matrix.provider }}.md
+            ${{ runner.temp }}/cloud-eval/scorecard-${{ matrix.provider }}.json
+            ${{ runner.temp }}/cloud-eval/scorecard-${{ matrix.provider }}.md
           if-no-files-found: warn
           retention-days: 30

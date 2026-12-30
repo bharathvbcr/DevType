@@ -136,17 +136,11 @@ public struct LatencyBenchmarkBaseline: Codable, Equatable, Sendable {
 /// Quality threshold for `[[DT_*]]` PII placeholder preservation on cloud providers.
 public struct PlaceholderIntegrityBaseline: Codable, Equatable, Sendable {
     public let minPassRate: Double
-    public let baselinePassRate: Double
-    public let maxRegression: Double?
+    public let maxWarnings: Int
 
-    public init(
-        minPassRate: Double = 1.0,
-        baselinePassRate: Double = 1.0,
-        maxRegression: Double? = 0.0
-    ) {
+    public init(minPassRate: Double = 1.0, maxWarnings: Int = 0) {
         self.minPassRate = minPassRate
-        self.baselinePassRate = baselinePassRate
-        self.maxRegression = maxRegression
+        self.maxWarnings = maxWarnings
     }
 }
 
@@ -351,11 +345,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
     }
 
     public var placeholderIntegrityThreshold: PlaceholderIntegrityBaseline {
-        placeholderIntegrity ?? PlaceholderIntegrityBaseline(
-            minPassRate: 1.0,
-            baselinePassRate: 1.0,
-            maxRegression: 0.0
-        )
+        placeholderIntegrity ?? PlaceholderIntegrityBaseline()
     }
 
     /// False while `provenance.provisional` is set: unmeasured baselines gate latency on
@@ -516,6 +506,8 @@ public struct GateVerdict: Codable, Equatable, Sendable {
 /// benchmarks against absolute thresholds, baseline regression limits, judge subscore floors,
 /// and unexpected `AITransformError` counts.
 public enum EvalGateEvaluator {
+    /// `GateFailure.kind` for the PII placeholder gate; the scorecard status row matches on it.
+    static let placeholderIntegrityKind = "pii_placeholder_integrity"
     private static let epsilon = 1e-9
 
     public static func evaluate(
@@ -694,32 +686,19 @@ public enum EvalGateEvaluator {
 
         if let pii = placeholderIntegrity, pii.totalTrials > 0 {
             let rule = baseline.placeholderIntegrityThreshold
-            if pii.warningCount > 0 {
+            if pii.warningCount > rule.maxWarnings {
                 failures.append(GateFailure(
-                    kind: "pii_placeholder_integrity",
+                    kind: placeholderIntegrityKind,
                     reason: "Detected \(pii.warningCount) placeholderIntegrityWarning occurrence(s) across \(pii.totalTrials) trial(s)"
                 ))
             }
             if pii.passRate + epsilon < rule.minPassRate {
                 failures.append(GateFailure(
-                    kind: "pii_placeholder_integrity",
+                    kind: placeholderIntegrityKind,
                     reason: String(
                         format: "Placeholder preservation rate %.1f%% dropped below minimum threshold %.1f%%",
                         pii.passRate * 100.0,
                         rule.minPassRate * 100.0
-                    )
-                ))
-            }
-            let allowedDrop = rule.maxRegression ?? baseline.defaultMaxRegression
-            let regressionFloor = max(0.0, rule.baselinePassRate - allowedDrop)
-            if pii.passRate + epsilon < regressionFloor {
-                failures.append(GateFailure(
-                    kind: "pii_placeholder_integrity",
-                    reason: String(
-                        format: "Placeholder preservation rate %.1f%% regressed beyond baseline %.1f%% (floor %.1f%%)",
-                        pii.passRate * 100.0,
-                        rule.baselinePassRate * 100.0,
-                        regressionFloor * 100.0
                     )
                 ))
             }

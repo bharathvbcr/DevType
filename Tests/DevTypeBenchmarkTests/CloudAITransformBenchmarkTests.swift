@@ -250,7 +250,7 @@ final class CloudAITransformBenchmarkTests: XCTestCase {
         pre-egress placeholder integrity, and local clipboard hygiene across all \
         configured providers without leaking credentials or personal identifiers. \n
         """
-        let repeatCount = max(1, (200 * 1_024) / paragraph.utf8.count)
+        let repeatCount = (200 * 1_024) / paragraph.utf8.count + 1
         let document200KB = String(repeating: paragraph, count: repeatCount)
         XCTAssertGreaterThanOrEqual(document200KB.utf8.count, 200 * 1_024)
 

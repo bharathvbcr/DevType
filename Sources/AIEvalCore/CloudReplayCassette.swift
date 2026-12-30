@@ -272,11 +272,11 @@ public final class CloudCassetteReplayStore: @unchecked Sendable {
 
 /// Fail-closed `URLProtocol` that replays sanitized SSE cassettes offline without live network I/O.
 public final class CloudCassetteReplayURLProtocol: URLProtocol {
-    override public class func canInit(with _: URLRequest) -> Bool {
+    override public static func canInit(with _: URLRequest) -> Bool {
         true
     }
 
-    override public class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    override public static func canonicalRequest(for request: URLRequest) -> URLRequest {
         request
     }
 

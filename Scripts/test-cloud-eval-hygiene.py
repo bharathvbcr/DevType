@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -83,6 +84,36 @@ class CloudEvalHygieneTests(unittest.TestCase):
             )
             issues = HYGIENE.validate_workflow_file(wf)
             self.assertTrue(any("NEVER trigger on pull_request" in item for item in issues), issues)
+
+    def test_workflow_validator_requires_dropped_checkout_token(self) -> None:
+        live = (ROOT / ".github" / "workflows" / "cloud-ai-eval.yml").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="devtype-wf-test-") as tmp:
+            wf = pathlib.Path(tmp) / "cloud-ai-eval.yml"
+            wf.write_text(live.replace("persist-credentials: false", "fetch-depth: 1"), encoding="utf-8")
+            issues = HYGIENE.validate_workflow_file(wf)
+            self.assertTrue(any("persist-credentials: false" in item for item in issues), issues)
+
+    def test_default_request_cap_covers_one_trial_of_every_case(self) -> None:
+        resources = ROOT / "Sources" / "AIEvalCore" / "Resources"
+        cases = sum(
+            len(json.loads((resources / name).read_text(encoding="utf-8"))["cases"])
+            for name in ("corpus.v2.json", "pii-placeholder-corpus.v1.json")
+        )
+        workflow = (ROOT / ".github" / "workflows" / "cloud-ai-eval.yml").read_text(encoding="utf-8")
+        dispatch = re.search(r"max_requests:\n(?:\s+(?!default)\w+:.*\n)*\s+default: '(\d+)'", workflow)
+        scheduled = re.search(r"inputs\.max_requests \|\| '(\d+)'", workflow)
+        assert dispatch is not None and scheduled is not None
+        self.assertEqual(dispatch.group(1), scheduled.group(1))
+        self.assertGreaterEqual(int(dispatch.group(1)), cases)
+
+    def test_workflow_passes_only_flags_the_harness_accepts(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "cloud-ai-eval.yml").read_text(encoding="utf-8")
+        options = (ROOT / "Sources" / "AIEvalCore" / "EvalOptions.swift").read_text(encoding="utf-8")
+        block = workflow.split("ARGS=(", 1)[1].split('"${BIN}"', 1)[0]
+        flags = re.findall(r"--[a-z-]+", block)
+        self.assertIn("--deferral-retries", flags)
+        for flag in flags:
+            self.assertIn(f'case "{flag}"', options)
 
     def test_artifact_scan_cli_fails_closed_on_leaked_key(self) -> None:
         with tempfile.TemporaryDirectory(prefix="devtype-artifact-test-") as tmp:

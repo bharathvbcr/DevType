@@ -7,7 +7,8 @@ Ensures:
 2. Provider-specific cloud baselines cover all 24 transform kinds and placeholder integrity.
 3. The PII placeholder-integrity corpus uses exclusively synthetic test values.
 4. `.github/workflows/cloud-ai-eval.yml` never runs on `pull_request` / `pull_request_target`,
-   uses read-only permissions, and enforces per-run request and token budgets.
+   uses read-only permissions, drops the checkout token, and enforces per-run request and
+   token budgets that no uncounted latency benchmark can bypass.
 5. Optional `--scan-artifact <path>` verifies generated scorecards and logs contain zero
    leaked API keys or bearer tokens before CI uploads them.
 """
@@ -202,13 +203,17 @@ def validate_workflow_file(path: pathlib.Path) -> list[str]:
     issues.extend(scan_text_for_secrets(raw, str(path)))
 
     if re.search(r"^\s*pull_request(?:_target)?\s*:", raw, re.MULTILINE):
-        issues.append(f"{path}: nightly cloud eval workflow must NEVER trigger on pull_request or pull_request_target")
+        issues.append(f"{path}: cloud eval workflow must NEVER trigger on pull_request or pull_request_target")
     if not re.search(r"^\s*schedule\s*:", raw, re.MULTILINE):
         issues.append(f"{path}: workflow must define a schedule trigger")
     if not re.search(r"^\s*workflow_dispatch\s*:", raw, re.MULTILINE):
         issues.append(f"{path}: workflow must define a workflow_dispatch trigger")
     if "contents: read" not in raw:
         issues.append(f"{path}: workflow must declare read-only permissions (contents: read)")
+    if raw.count("persist-credentials: false") < len(re.findall(r"uses:\s*actions/checkout@", raw)):
+        issues.append(f"{path}: every actions/checkout step must set persist-credentials: false")
+    if "--skip-latency-benchmarks" not in raw:
+        issues.append(f"{path}: workflow must pass --skip-latency-benchmarks (its calls are not budgeted)")
     if "--max-requests" not in raw:
         issues.append(f"{path}: workflow must enforce --max-requests budget cap")
     if "--max-tokens-budget" not in raw:

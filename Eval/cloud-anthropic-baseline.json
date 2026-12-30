@@ -7,7 +7,7 @@
   "defaultMaxRegression": 0.1,
   "provenance": {
     "provisional": true,
-    "note": "Provisional baseline for nightly Anthropic (claude-3-5-haiku-latest) cloud AI evaluations. While provisional, latency gates enforce only ceilingMs; replace with a measured nightly run's gitSHA, timestamp, and baselines, then drop provisional.",
+    "note": "Provisional baseline for scheduled Anthropic (claude-3-5-haiku-latest) cloud AI evaluations. While provisional, latency gates enforce only ceilingMs; replace with a measured scheduled run's gitSHA, timestamp, and baselines, then drop provisional.",
     "gitSHA": "unmeasured",
     "measuredAtISO8601": "2026-12-29T00:00:00Z",
     "osVersion": "macOS 26.0",

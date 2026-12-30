@@ -343,7 +343,12 @@ struct AIEvalHarnessMain {
             ))
 
         case .cloud:
-            let provider = options.provider ?? .openai
+            guard let provider = options.cloudProvider else {
+                return .failure(ResolutionFailure(
+                    exitCode: 2,
+                    message: EvalCLIOptionsError.missingProvider.localizedDescription
+                ))
+            }
             let model = resolveCloudModel(provider: provider, override: options.model)
             guard let apiKey = resolveCloudAPIKey(for: provider) else {
                 let envNames = cloudAPIKeyEnvironmentVariables(for: provider).joined(separator: " or ")
@@ -358,8 +363,7 @@ struct AIEvalHarnessMain {
                 apiKeyStateProvider: { requestedProvider in
                     requestedProvider == provider ? .available(apiKey) : .missing
                 },
-                uploadAuthorized: { true },
-                sessionProvider: { CloudEndpointSecurity.makeSession() }
+                uploadAuthorized: { true }
             )
             let router = AITransformRouter(
                 appleBackend: nil,
@@ -386,10 +390,10 @@ struct AIEvalHarnessMain {
             ))
 
         case .cloudReplay:
-            let provider = options.provider ?? .openai
+            let provider = options.cloudProvider ?? .openai
             let cassette: CloudReplayCassette
             do {
-                let dirURL = options.cassetteDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                let dirURL = options.cassetteDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
                 cassette = try CloudReplayCassette.load(for: provider, directory: dirURL)
                 try CloudCassetteSanitizer.validate(cassette)
             } catch {
