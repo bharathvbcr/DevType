@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-import ExpanderEngine
+@testable import ExpanderEngine
 @testable import DevTypeAppCore
 
 /// Mapping the captured selection onto the palette's ranking context.
