@@ -1140,8 +1140,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
                 let markdown = "Item \(index): https://devtype.app/\(index)\nLine 2\n\n- [x] Done \(index)"
                 let preview = MarkdownRichTextCompiler.compilePreviewHTML(markdown)
                 if !preview.html.contains("<a href=\"https://devtype.app/\(index)\">https://devtype.app/\(index)</a>")
-                    || !preview.html.contains("Line 2</p>")
-                    || preview.html.contains("<br />") {
+                    || !preview.html.contains("</a><br />\nLine 2</p>") {
                     lock.lock()
                     failures.append("Unexpected HTML for index \(index): \(preview.html)")
                     lock.unlock()
