@@ -293,6 +293,38 @@ public final class DynamicTemplateEngine {
         return document
     }
 
+    enum ValueTagEvaluation {
+        case unchanged
+        case text(String)
+        case fail(MacroRenderFailure)
+    }
+
+    /// Evaluates a non-transform, non-cursor `MustacheTag` into its literal replacement string
+    /// using the exact same rules as `ExpansionEvaluator`.
+    func evaluateValueTag(
+        _ tag: MustacheTag,
+        currentDate: Date,
+        clipboardText: String,
+        selectedText: String = "",
+        environment: MacroEnvironment,
+        occurrence: Int
+    ) -> ValueTagEvaluation {
+        let evaluator = ExpansionEvaluator(
+            currentDate: currentDate,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            environment: environment
+        )
+        switch evaluator.evaluate(tag, in: MacroDocument(), occurrence: occurrence) {
+        case .unchanged:
+            return .unchanged
+        case .replace(let doc, _):
+            return .text(doc.text)
+        case .fail(let reason):
+            return .fail(reason)
+        }
+    }
+
     private struct ExpansionEvaluator: MustacheTagEvaluator {
         let currentDate: Date
         let clipboardText: String
