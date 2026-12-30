@@ -319,6 +319,102 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
         )
     }
 
+    func testPerAppKeystrokeAndBackspaceDelayValidationPlaceholdersAndSummary() throws {
+        _ = NSApplication.shared
+        let (dir, ruleStore, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var announcements: [String] = []
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            legacyPolicyStore: store,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { announcements.append($0) },
+            feedbackSound: {}
+        )
+        let loc = LocalizationManager.shared
+        let defaultPlaceholder = loc.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+
+        // Typing a known RDP bundle ID updates delay placeholders via NSTextFieldDelegate.
+        editor.bundleIDField.stringValue = "com.microsoft.rdc.macos"
+        editor.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: editor.bundleIDField)
+        )
+        XCTAssertEqual(
+            editor.appKeystrokeDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 8)
+        )
+        XCTAssertEqual(
+            editor.appBackspaceDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 12)
+        )
+
+        // Switching to a local app reverts placeholders to Auto (0-50).
+        editor.bundleIDField.stringValue = "com.example.slowapp"
+        editor.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: editor.bundleIDField)
+        )
+        XCTAssertEqual(editor.appKeystrokeDelayField.placeholderString, defaultPlaceholder)
+        XCTAssertEqual(editor.appBackspaceDelayField.placeholderString, defaultPlaceholder)
+
+        // Out-of-range, negative, decimal, and non-numeric keystroke delays are rejected.
+        let expectedKeystrokeError = loc.s("prefs.general.deliveryRules.error.invalidKeystrokeDelay")
+        for invalid in ["-1", "51", "12.5", "abc"] {
+            editor.appKeystrokeDelayField.stringValue = invalid
+            editor.appBackspaceDelayField.stringValue = ""
+            editor.saveRuleTapped()
+            XCTAssertEqual(editor.validationFeedback, expectedKeystrokeError, "Expected rejection for \(invalid)")
+            XCTAssertEqual(announcements.last, expectedKeystrokeError)
+            XCTAssertNil(store.policy(for: "com.example.slowapp"))
+        }
+
+        // Out-of-range, negative, decimal, and non-numeric backspace delays are rejected.
+        let expectedBackspaceError = loc.s("prefs.general.deliveryRules.error.invalidBackspaceDelay")
+        for invalid in ["-1", "51", "4.5", "xyz"] {
+            editor.appKeystrokeDelayField.stringValue = "10"
+            editor.appBackspaceDelayField.stringValue = invalid
+            editor.saveRuleTapped()
+            XCTAssertEqual(editor.validationFeedback, expectedBackspaceError, "Expected rejection for \(invalid)")
+            XCTAssertEqual(announcements.last, expectedBackspaceError)
+            XCTAssertNil(store.policy(for: "com.example.slowapp"))
+        }
+
+        // Valid whole-number delays (including upper bound 50) persist to both stores and show in summary.
+        editor.appKeystrokeDelayField.stringValue = "15"
+        editor.appBackspaceDelayField.stringValue = "50"
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.example.slowapp")?.keystrokeDelayMs, 15)
+        XCTAssertEqual(ruleStore.injectionPolicy(for: "com.example.slowapp")?.backspaceDelayMs, 50)
+        XCTAssertEqual(store.policy(for: "com.example.slowapp")?.keystrokeDelayMs, 15)
+        XCTAssertEqual(store.policy(for: "com.example.slowapp")?.backspaceDelayMs, 50)
+
+        let rowLabel = try XCTUnwrap(
+            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
+        )
+        XCTAssertTrue(rowLabel.stringValue.contains(loc.s("prefs.general.deliveryRules.keystrokeDelayValue", 15)))
+        XCTAssertTrue(rowLabel.stringValue.contains(loc.s("prefs.general.deliveryRules.backspaceDelayValue", 50)))
+
+        // Invalid input while editing an existing rule does not overwrite persisted pacing values.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.appKeystrokeDelayField.stringValue, "15")
+        XCTAssertEqual(editor.appBackspaceDelayField.stringValue, "50")
+        editor.appKeystrokeDelayField.stringValue = "99"
+        editor.saveRuleTapped()
+        XCTAssertEqual(editor.validationFeedback, expectedKeystrokeError)
+        XCTAssertEqual(store.policy(for: "com.example.slowapp")?.keystrokeDelayMs, 15)
+        XCTAssertEqual(store.policy(for: "com.example.slowapp")?.backspaceDelayMs, 50)
+
+        // Updating to explicit 0 ms persists 0 (not nil), and clearing back to blank persists nil.
+        editor.appKeystrokeDelayField.stringValue = "0"
+        editor.appBackspaceDelayField.stringValue = ""
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertEqual(store.policy(for: "com.example.slowapp")?.keystrokeDelayMs, 0)
+        XCTAssertNil(store.policy(for: "com.example.slowapp")?.backspaceDelayMs)
+    }
+
     func testDeliveryRulesLocalizationKeysResolveInAllLanguages() {
         let keys = [
             "prefs.general.deliveryRules",
