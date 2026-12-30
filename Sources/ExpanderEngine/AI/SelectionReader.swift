@@ -288,6 +288,9 @@ public enum SelectionReader {
         var isElementSecure: (AXContextChecker, AXUIElement) -> Bool = { $0.isFocusedElementSecure(element: $1) }
         /// Whether `pid` is the active app *now*; safe off main (`NSRunningApplication`).
         var isProcessFrontmost: (pid_t) -> Bool
+        /// Whether `pid` is an ordinary app a result could be delivered into, as opposed to a helper
+        /// that only serves AX elements; safe off main (`NSRunningApplication`).
+        var isRegularApp: (pid_t) -> Bool = { SelectionReader.isRegularApp(pid: $0) }
         /// Reads selection text and attribute capability from a focused AX element; safe off main.
         var readElementSelection: (AXUIElement, Bool, Bool, Date?) -> ElementRead = { element, allowSlowRetry, allowFallbackAttributes, deadline in
             SelectionReader.readSelectedText(
@@ -684,6 +687,7 @@ public enum SelectionReader {
                         via: read.via,
                         element: element,
                         ownPID: ownPID,
+                        isRegularApp: platform.isRegularApp,
                         oversizedCharacterCount: read.oversizedCharacterCount,
                         supportsSelectionAttributes: read.supportsSelectionAttributes
                     )
@@ -726,6 +730,7 @@ public enum SelectionReader {
                             via: widened.via,
                             element: widened.element,
                             ownPID: ownPID,
+                            isRegularApp: platform.isRegularApp,
                             oversizedCharacterCount: widened.oversizedCharacterCount
                         )
                     )
@@ -855,11 +860,32 @@ public enum SelectionReader {
         }
     }
 
+    /// The process a result for an element owned by `elementPID` may be bound to, or `nil` when
+    /// the caller should bind to the frontmost app instead.
+    ///
+    /// An element's owner is not always an app. WebKit serves web content from its WebContent
+    /// process, so in Safari `elementPID` is a helper that is never frontmost, and binding to it
+    /// would refuse every replacement there. Only an ordinary app — mid app-switch, the one the
+    /// user just left — or DevType itself is a better answer than the frontmost app.
+    static func deliveryPID(
+        elementPID: pid_t?,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        isRegularApp: (pid_t) -> Bool = { SelectionReader.isRegularApp(pid: $0) }
+    ) -> pid_t? {
+        guard let elementPID, elementPID == ownPID || isRegularApp(elementPID) else { return nil }
+        return elementPID
+    }
+
+    static func isRegularApp(pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+    }
+
     private static func makeCandidate(
         text: String?,
         via: ReadVia,
         element: AXUIElement,
         ownPID: pid_t,
+        isRegularApp: (pid_t) -> Bool,
         oversizedCharacterCount: Int? = nil,
         supportsSelectionAttributes: Bool = true
     ) -> Candidate {
@@ -876,7 +902,7 @@ public enum SelectionReader {
             // selection" this whole path exists to remove.
             isOwnProcess: resolvedPID == ownPID,
             bundleID: elementBundleID,
-            sourcePID: resolvedPID,
+            sourcePID: deliveryPID(elementPID: resolvedPID, ownPID: ownPID, isRegularApp: isRegularApp),
             via: via,
             oversizedCharacterCount: oversizedCharacterCount,
             supportsSelectionAttributes: supportsSelectionAttributes,

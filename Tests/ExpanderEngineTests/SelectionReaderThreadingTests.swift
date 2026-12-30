@@ -284,13 +284,27 @@ final class SelectionReaderThreadingTests: XCTestCase {
         XCTAssertEqual(copyOutcome?.result?.replacement?.requiresEvidence, false)
         XCTAssertEqual(copyRecorder.violationsOffMain, [])
 
-        // 2. Live AX read carries the element's owning PID from AXUIElementGetPid.
-        let liveRecorder = Recorder()
-        let livePID: pid_t = 7_331
-        let liveElement = AXUIElementCreateApplication(livePID)
-        var livePlatform = platform(liveRecorder)
+        // 2. An element still owned by another ordinary app (mid app-switch) binds to that app.
+        let elementPID: pid_t = 7_331
+        let otherApp = readLiveElement(ownedBy: elementPID, isRegularApp: true)
+        XCTAssertEqual(otherApp?.result?.text, "live ax text")
+        XCTAssertEqual(otherApp?.result?.sourcePID, elementPID)
+        XCTAssertEqual(otherApp?.result?.replacement?.sourcePID, elementPID)
+
+        // 3. An element served by a helper process (WebKit's WebContent) binds to the frontmost
+        // app. The helper is never frontmost, so binding to it would refuse every replacement.
+        let helper = readLiveElement(ownedBy: elementPID, isRegularApp: false)
+        XCTAssertEqual(helper?.result?.text, "live ax text")
+        XCTAssertEqual(helper?.result?.sourcePID, Self.sourcePID)
+        XCTAssertEqual(helper?.result?.replacement?.sourcePID, Self.sourcePID)
+    }
+
+    private func readLiveElement(ownedBy pid: pid_t, isRegularApp: Bool) -> SelectionReader.Outcome? {
+        let recorder = Recorder()
+        var livePlatform = platform(recorder)
+        livePlatform.isRegularApp = { _ in isRegularApp }
         livePlatform.readElementSelection = { _, _, _, _ in
-            liveRecorder.offMainOnly("readElementSelection")
+            recorder.offMainOnly("readElementSelection")
             return SelectionReader.ElementRead(
                 text: "live ax text",
                 timedOut: false,
@@ -299,9 +313,9 @@ final class SelectionReaderThreadingTests: XCTestCase {
         }
 
         let delivered = expectation(description: "live read delivered")
-        var liveOutcome: SelectionReader.Outcome?
+        var outcome: SelectionReader.Outcome?
         SelectionReader.readExplicitAIAction(
-            checker: checker(liveRecorder, candidates: [liveElement]),
+            checker: checker(recorder, candidates: [AXUIElementCreateApplication(pid)]),
             muteStore: AppMuteStore(fileURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("threading-mute-\(UUID().uuidString).json")),
             monitor: SelectionMonitor(
@@ -311,21 +325,33 @@ final class SelectionReaderThreadingTests: XCTestCase {
             now: Date(),
             diagnostics: nil,
             clipboardCapture: {
-                liveRecorder.offMainOnly("clipboardCapture")
+                recorder.offMainOnly("clipboardCapture")
                 return .captured("must not run")
             },
-            platform: livePlatform
-        ) {
-            liveOutcome = $0
-            delivered.fulfill()
-        }
+            platform: livePlatform,
+            completion: {
+                outcome = $0
+                delivered.fulfill()
+            }
+        )
         wait(for: [delivered], timeout: 30)
 
-        XCTAssertEqual(liveOutcome?.result?.text, "live ax text")
-        XCTAssertEqual(liveOutcome?.result?.sourcePID, livePID)
-        XCTAssertEqual(liveOutcome?.result?.replacement?.sourcePID, livePID)
-        XCTAssertEqual(liveRecorder.count("clipboardCapture"), 0)
-        XCTAssertEqual(liveRecorder.violationsOffMain, [])
-        XCTAssertEqual(liveRecorder.ipcOnMain, [])
+        XCTAssertEqual(recorder.count("clipboardCapture"), 0)
+        XCTAssertEqual(recorder.violationsOffMain, [])
+        XCTAssertEqual(recorder.ipcOnMain, [])
+        return outcome
+    }
+
+    func testDeliveryPIDIgnoresHelperProcessesOnly() {
+        let own: pid_t = 100
+        let app: pid_t = 200
+        let helper: pid_t = 300
+        func deliveryPID(_ elementPID: pid_t?) -> pid_t? {
+            SelectionReader.deliveryPID(elementPID: elementPID, ownPID: own, isRegularApp: { $0 == app })
+        }
+        XCTAssertEqual(deliveryPID(app), app)
+        XCTAssertEqual(deliveryPID(own), own, "DevType runs as an accessory app but is still itself")
+        XCTAssertNil(deliveryPID(helper))
+        XCTAssertNil(deliveryPID(nil))
     }
 }

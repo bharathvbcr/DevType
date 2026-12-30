@@ -200,7 +200,8 @@ public extension SelectionReader {
         /// app: the system-wide probe can still resolve into the *previous* app mid-switch, and
         /// reading a muted app's text through that window would sidestep the mute list.
         public let bundleID: String?
-        /// Process identifier of the app that owns the element, when resolvable.
+        /// Process identifier of the app that owns the element. `nil` when unreadable, or when the
+        /// owner is a helper process (`SelectionReader.deliveryPID`); the frontmost app stands in.
         public let sourcePID: pid_t?
         /// Which AX rung answered for this element.
         public let via: ReadVia

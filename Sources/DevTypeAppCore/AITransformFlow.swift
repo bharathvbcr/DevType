@@ -312,7 +312,7 @@ enum AITransformFlow {
                 case .missingProcess:
                     softAlert(
                         title: loc.s("ai.alert.failed.title"),
-                        message: SelectionReader.SourceUnavailability.sourceTerminated.reason,
+                        message: loc.s("voice.error.targetChanged"),
                         loc: loc
                     )
                     return
@@ -469,7 +469,7 @@ enum AITransformFlow {
                 case .missingProcess:
                     softAlert(
                         title: loc.s("ai.alert.failed.title"),
-                        message: SelectionReader.SourceUnavailability.sourceTerminated.reason,
+                        message: loc.s("voice.error.targetChanged"),
                         loc: loc
                     )
                     return
@@ -849,7 +849,7 @@ enum AITransformFlow {
                 case .missingProcess:
                     softAlert(
                         title: loc.s("ai.alert.failed.title"),
-                        message: SelectionReader.SourceUnavailability.sourceTerminated.reason,
+                        message: loc.s("voice.error.targetChanged"),
                         loc: loc
                     )
                     return
@@ -959,7 +959,7 @@ enum AITransformFlow {
                        resolvedPID != sourceApp.processIdentifier {
                         softAlert(
                             title: loc.s("ai.alert.failed.title"),
-                            message: SelectionReader.SourceUnavailability.replacedByAnotherApp.reason,
+                            message: loc.s("voice.error.targetChanged"),
                             loc: loc
                         )
                         return

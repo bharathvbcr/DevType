@@ -100,6 +100,31 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         XCTAssertEqual(monitor.rawCachedSelection()?.bundleID, "com.example.app.1")
     }
 
+    /// A cached selection binds to the frontmost app when the element's owner is only a helper
+    /// process, and to the owning app when it is a real one.
+    func testRefreshBindsSourcePIDToTheAppNeverToAHelperProcess() {
+        func cachedPID(ownerPID: pid_t?) -> pid_t? {
+            let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
+            defaults.set(true, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
+            var environment = SelectionMonitor.Environment.fixed()
+            environment.frontmostBundleID = { "com.apple.Safari" }
+            environment.frontmostPID = { 4_242 }
+            environment.axReads = SelectionMonitor.AXReads(
+                isProcessTrusted: { true },
+                queryFocusedElement: { .available(self.element) },
+                ownerBundleID: { _ in nil },
+                copySelectedText: { _, _ in "picked text" },
+                ownerPID: { _ in ownerPID }
+            )
+            let monitor = SelectionMonitor(defaults: defaults, environment: environment)
+            monitor.handleAXNotification()
+            monitor.waitForRefreshesForTesting()
+            return monitor.rawCachedSelection()?.sourcePID
+        }
+        XCTAssertEqual(cachedPID(ownerPID: nil), 4_242)
+        XCTAssertEqual(cachedPID(ownerPID: 7_331), 7_331)
+    }
+
     /// A burst arriving while a read is held collapses to the running read plus ONE follow-up that
     /// carries the newest snapshot — never a backlog of stale ones overwriting it.
     func testBurstOfNotificationsCoalescesAndTheNewestWins() {

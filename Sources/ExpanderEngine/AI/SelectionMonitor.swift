@@ -216,7 +216,8 @@ public final class SelectionMonitor {
         var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
-        var ownerPID: (AXUIElement) -> pid_t? = { SelectionMonitor.pid(owning: $0) }
+        /// The app to bind a result to, or `nil` for a helper process such as WebKit's WebContent.
+        var ownerPID: (AXUIElement) -> pid_t? = { SelectionMonitor.deliveryPID(owning: $0) }
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
@@ -485,7 +486,7 @@ public final class SelectionMonitor {
         applySelectionRefresh(
             text: text,
             bundleID: bundleID,
-            sourcePID: sourcePID ?? element.flatMap(Self.pid(owning:)),
+            sourcePID: sourcePID ?? element.flatMap(Self.deliveryPID(owning:)),
             element: element
         )
     }
@@ -793,6 +794,11 @@ public final class SelectionMonitor {
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
         return pid
+    }
+
+    /// `pid(owning:)`, limited to processes a result can be delivered into.
+    static func deliveryPID(owning element: AXUIElement) -> pid_t? {
+        SelectionReader.deliveryPID(elementPID: pid(owning: element))
     }
 
     /// Bundle ID of the app that owns `element`, or `nil` when the pid is unreadable or the
