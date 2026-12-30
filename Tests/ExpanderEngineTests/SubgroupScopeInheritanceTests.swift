@@ -260,7 +260,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
                     triggerKeyword: ";lgtm",
                     replacementText: "Looks good to me!",
                     includeWindowTitles: ["Files changed"],
-                    includeURLs: ["/pull/"]
+                    includeURLs: ["*/pull/*"]
                 )
             ],
             parentID: root.id
@@ -271,7 +271,9 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
         let folded = expandable[0]
         XCTAssertEqual(folded.foldedGroupIncludeWindowTitleLayers.count, 2)
         XCTAssertEqual(folded.foldedGroupIncludeURLLayers.count, 2)
-        XCTAssertEqual(folded.foldedGroupIncludeExecPatternLayers.count, 2)
+        // The snippet has no executable rule of its own, so the root's list becomes its base list.
+        XCTAssertEqual(folded.includeExecPatterns, ["Safari|Chrome"])
+        XCTAssertEqual(folded.foldedGroupIncludeExecPatternLayers, [["Safari"]])
 
         let compiled = CompiledScopeRules(snippet: folded)
         XCTAssertTrue(CompiledScopeRules.needsCompilation(for: folded))
@@ -284,7 +286,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             executablePath: "/Applications/Safari.app/Contents/MacOS/Safari"
         )
         XCTAssertTrue(folded.appliesTo(context: matching))
-        XCTAssertTrue(compiled.appliesTo(context: matching))
+        XCTAssertTrue(folded.appliesTo(context: matching, compiledScope: compiled))
 
         // Missing root window title ("GitHub").
         let missingRootTitle = ScopeMatchContext(
@@ -294,7 +296,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             executablePath: "/Applications/Safari.app/Contents/MacOS/Safari"
         )
         XCTAssertFalse(folded.appliesTo(context: missingRootTitle))
-        XCTAssertFalse(compiled.appliesTo(context: missingRootTitle))
+        XCTAssertFalse(folded.appliesTo(context: missingRootTitle, compiledScope: compiled))
 
         // Missing child regex ("PR #[0-9]+").
         let missingChildRegex = ScopeMatchContext(
@@ -304,7 +306,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             executablePath: "/Applications/Safari.app/Contents/MacOS/Safari"
         )
         XCTAssertFalse(folded.appliesTo(context: missingChildRegex))
-        XCTAssertFalse(compiled.appliesTo(context: missingChildRegex))
+        XCTAssertFalse(folded.appliesTo(context: missingChildRegex, compiledScope: compiled))
 
         // Missing child URL ("github.com/org/repo").
         let missingChildURL = ScopeMatchContext(
@@ -314,7 +316,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             executablePath: "/Applications/Safari.app/Contents/MacOS/Safari"
         )
         XCTAssertFalse(folded.appliesTo(context: missingChildURL))
-        XCTAssertFalse(compiled.appliesTo(context: missingChildURL))
+        XCTAssertFalse(folded.appliesTo(context: missingChildURL, compiledScope: compiled))
 
         // Missing child exec ("Safari", only matches root "Chrome").
         let missingChildExec = ScopeMatchContext(
@@ -324,7 +326,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
         )
         XCTAssertFalse(folded.appliesTo(context: missingChildExec))
-        XCTAssertFalse(compiled.appliesTo(context: missingChildExec))
+        XCTAssertFalse(folded.appliesTo(context: missingChildExec, compiledScope: compiled))
     }
 
     func testInvalidRegexInAnyFoldedLayerFailsClosed() {
@@ -343,7 +345,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
         let compiled = CompiledScopeRules(snippet: folded)
         let ctx = ScopeMatchContext(bundleID: "com.apple.Safari", windowTitle: "Valid")
         XCTAssertFalse(folded.appliesTo(context: ctx))
-        XCTAssertFalse(compiled.appliesTo(context: ctx))
+        XCTAssertFalse(folded.appliesTo(context: ctx, compiledScope: compiled))
     }
 
     func testDisjointParentAndSubgroupIncludeAppsMatchNothing() {
@@ -355,10 +357,12 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             parentID: root.id
         )
 
-        let folded = SnippetStore.expandableSnippets(in: [root, child])[0]
-        XCTAssertFalse(folded.appliesTo(bundleID: "com.apple.Safari"))
-        XCTAssertFalse(folded.appliesTo(bundleID: "com.apple.Terminal"))
-        XCTAssertFalse(folded.appliesTo(bundleID: "com.apple.Notes"))
+        // An empty intersection would read as "everywhere", so the matcher copy is disabled instead.
+        XCTAssertFalse(SnippetStore.expandableSnippets(in: [root, child])[0].enabled)
+        let rules = SnippetGroupTree(groups: [root, child]).resolvedRules(for: child.id)
+        for bundleID in ["com.apple.Safari", "com.apple.Terminal", "com.apple.Notes"] {
+            XCTAssertEqual(rules?.appliesTo(bundleID: bundleID), false, bundleID)
+        }
     }
 
     // MARK: - Requirement 4: Policy & Case Mode Inheritance
@@ -375,8 +379,8 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             title: "Overridden",
             triggerKeyword: "imm",
             replacementText: "Now",
-            delimiterModeOverride: .immediate,
-            caseModeOverride: .caseSensitive
+            caseModeOverride: .caseSensitive,
+            delimiterModeOverride: .immediate
         )
         let child = SnippetGroup(
             name: "Child",
@@ -388,13 +392,13 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
         let foldedInherited = expandable.first(where: { $0.id == inheritedSnippet.id })
         let foldedOverridden = expandable.first(where: { $0.id == overriddenSnippet.id })
 
-        XCTAssertEqual(foldedInherited?.effectiveExpansionPolicy, rootPolicy)
+        XCTAssertEqual(foldedInherited?.foldedExpansionPolicy, rootPolicy)
         XCTAssertEqual(foldedInherited?.resolvedDelimiterMode(forTrigger: "sig", policy: rootPolicy), .abandonDelimiter)
-        XCTAssertEqual(foldedInherited?.caseSensitive, false)
+        XCTAssertEqual(foldedInherited?.isCaseSensitive, false)
         XCTAssertEqual(foldedInherited?.propagateCase, true)
 
         XCTAssertEqual(foldedOverridden?.resolvedDelimiterMode(forTrigger: "imm", policy: rootPolicy), .immediate)
-        XCTAssertEqual(foldedOverridden?.caseSensitive, true)
+        XCTAssertEqual(foldedOverridden?.isCaseSensitive, true)
         XCTAssertEqual(foldedOverridden?.propagateCase, false)
     }
 
@@ -442,42 +446,49 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
         ]
 
         // SnippetSearch excludes snippets under a disabled ancestor.
-        let index = SnippetSearch.makeIndex(groups: groups)
-        let disabledHits = index.search("Alpha")
-        XCTAssertTrue(disabledHits.isEmpty)
+        XCTAssertTrue(SnippetSearch.run(query: "Alpha", in: groups, includeDisabled: false).isEmpty)
+        XCTAssertFalse(SnippetSearch.run(query: "Beta", in: groups, includeDisabled: false).isEmpty)
 
-        // CommandPaletteCatalog in Terminal:
-        // - ChildUnderDisabled: excluded (disabled ancestor)
-        // - ChildUnderHidden: excluded (ancestor includeInQuickSearch == false)
-        // - TerminalOverride: inScope
-        // - SafariChild: outOfScope
-        let terminalContext = ScopeMatchContext(bundleID: "com.apple.Terminal")
-        let rows = CommandPaletteCatalog.buildRows(
-            query: "",
-            groups: groups,
-            loc: .shared,
-            commandLimit: 0,
-            frontmostContext: terminalContext
-        )
-
-        var inScopeIDs: [UUID] = []
-        var outOfScopeIDs: [UUID] = []
-        for row in rows {
-            if case .snippet(let hit, let isOutOfScope) = row {
-                if isOutOfScope {
-                    outOfScopeIDs.append(hit.snippet.id)
-                } else {
-                    inScopeIDs.append(hit.snippet.id)
-                }
+        func paletteHits(_ query: String) -> [SearchHit] {
+            CommandPaletteCatalog.buildRows(
+                query: query,
+                groups: groups,
+                loc: .shared,
+                commandLimit: 0,
+                scopeContext: ScopeMatchContext(bundleID: "com.apple.Terminal")
+            ).compactMap { row in
+                if case .snippet(let hit) = row { return hit }
+                return nil
             }
         }
 
-        XCTAssertTrue(inScopeIDs.contains(overrideChild.snippets[0].id))
-        XCTAssertTrue(outOfScopeIDs.contains(inheritedChild.snippets[0].id))
-        XCTAssertFalse(inScopeIDs.contains(childUnderDisabled.snippets[0].id))
-        XCTAssertFalse(outOfScopeIDs.contains(childUnderDisabled.snippets[0].id))
-        XCTAssertFalse(inScopeIDs.contains(childUnderHidden.snippets[0].id))
-        XCTAssertFalse(outOfScopeIDs.contains(childUnderHidden.snippets[0].id))
+        // CommandPaletteCatalog in Terminal: a disabled or hidden ancestor drops the snippet, the
+        // override is in scope, and the inherited Safari limit puts its snippet out of scope.
+        XCTAssertTrue(paletteHits("Alpha").isEmpty)
+        XCTAssertTrue(paletteHits("Beta").isEmpty)
+        XCTAssertEqual(paletteHits("Delta").map(\.id), [overrideChild.snippets[0].id])
+        XCTAssertEqual(paletteHits("Delta").first?.isOutOfScope, false)
+        XCTAssertEqual(paletteHits("Gamma").map(\.id), [inheritedChild.snippets[0].id])
+        XCTAssertEqual(paletteHits("Gamma").first?.isOutOfScope, true)
+
+        // Browsing without a query lists only what can fire in the frontmost app.
+        XCTAssertEqual(paletteHits("").map(\.id), [overrideChild.snippets[0].id])
+    }
+
+    func testExportsSkipSnippetsUnderDisabledAncestor() {
+        let root = SnippetGroup(name: "Root", enabled: false)
+        let child = SnippetGroup(
+            name: "Child",
+            snippets: [SnippetModel(title: "Hidden", triggerKeyword: ";hid", replacementText: "nested-disabled")],
+            parentID: root.id
+        )
+
+        XCTAssertFalse(
+            SnippetExporter.csv(from: [root, child], options: .init(includeDisabled: false)).contains("nested-disabled")
+        )
+        XCTAssertTrue(
+            SnippetExporter.csv(from: [root, child], options: .init(includeDisabled: true)).contains("nested-disabled")
+        )
     }
 
     // MARK: - Requirement 7: Trigger Conflict Detection
@@ -538,7 +549,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
             scopeInheritanceMode: .overrideParentScope
         )
 
-        _ = store.importGroups([root, child], mode: .replace)
+        _ = store.importGroups([root, child], mode: .replaceGroup)
         let loaded = store.loadGroups()
         let loadedChild = try XCTUnwrap(loaded.first(where: { $0.name == "TerminalTools" }))
         XCTAssertEqual(loadedChild.scopeInheritanceMode, .overrideParentScope)
@@ -546,7 +557,7 @@ final class SubgroupScopeInheritanceTests: XCTestCase {
         // Merging an incoming group with .overrideParentScope into an existing .inheritAndRestrict group preserves override.
         var resetChild = child
         resetChild.scopeInheritanceMode = .inheritAndRestrict
-        _ = store.importGroups([root, resetChild], mode: .replace)
+        _ = store.importGroups([root, resetChild], mode: .replaceGroup)
         XCTAssertEqual(
             store.loadGroups().first(where: { $0.name == "TerminalTools" })?.scopeInheritanceMode,
             .inheritAndRestrict

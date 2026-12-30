@@ -230,6 +230,11 @@ public struct SnippetGroupTree: Equatable {
         )
     }
 
+    /// `group.enabled` ANDed with every ancestor, so exports and the CLI agree with the matcher.
+    public func isEffectivelyEnabled(_ group: SnippetGroup) -> Bool {
+        resolvedRules(for: group.id)?.effectiveEnabled ?? group.enabled
+    }
+
     /// Resolves affixes inherited strictly from `groupID`'s ancestors (excluding `groupID` itself).
     public func inheritedAffixes(for groupID: UUID) -> (prefix: String, suffix: String) {
         guard let parentID = resolvedParentByID[groupID] else { return ("", "") }

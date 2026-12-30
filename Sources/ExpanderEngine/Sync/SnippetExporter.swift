@@ -141,9 +141,10 @@ public enum SnippetExporter {
         var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
+        let tree = SnippetGroupTree(groups: groups)
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             var rewrittenGroup = group
             var rewrittenSnippets: [SnippetModel] = []
             rewrittenSnippets.reserveCapacity(group.snippets.count)
@@ -428,9 +429,10 @@ public enum SnippetExporter {
         var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
+        let tree = SnippetGroupTree(groups: groups)
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             var rewrittenGroup = group
             var rewrittenSnippets: [SnippetModel] = []
             rewrittenSnippets.reserveCapacity(group.snippets.count)
@@ -593,7 +595,7 @@ public enum SnippetExporter {
         var files: [EspansoDirectoryDocument.MatchFile] = []
         var usedNames: Set<String> = []
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             let contents = try renderEspansoYAML(from: [group], tree: tree, options: options, images: &images)
             var name = safeFileName(group.name)
             var suffix = 2
@@ -651,7 +653,7 @@ public enum SnippetExporter {
     ) throws -> String {
         var matches: [Node] = []
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 let effectiveTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
@@ -858,7 +860,7 @@ public enum SnippetExporter {
         let tree = SnippetGroupTree(groups: groups)
         var rows: [String] = [csvRow(csvColumns)]
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
@@ -929,7 +931,7 @@ public enum SnippetExporter {
         var seenShortcuts: Set<String> = []
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }

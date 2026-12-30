@@ -31,7 +31,7 @@ final class SubgroupScopeInheritanceUITests: XCTestCase {
 
         var effectiveScopePreviewLabel: NSTextField? {
             views.compactMap { $0 as? NSTextField }
-                .first { $0.identifier?.rawValue == "groupeditor.effectiveScopePreview" }
+                .first { $0.identifier?.rawValue == "groupeditor.effectiveScopePreviewLabel" }
         }
     }
 
@@ -170,8 +170,8 @@ final class SubgroupScopeInheritanceUITests: XCTestCase {
         )
         let option = GroupParentOption(
             id: parent.id,
-            displayTitle: "Work",
-            inheritedAffixes: ("", ""),
+            title: "Work",
+            inheritedAffixes: (prefix: "", suffix: ""),
             inheritedScopeGroups: [parent],
             ancestorChainDisabled: false
         )
