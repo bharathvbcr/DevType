@@ -1098,25 +1098,20 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             if parser.safetyBlocked {
                 throw AITransformError.guardrailViolation
             }
-            if let failure = parser.failure {
-                throw failure
+            if !deltas.isEmpty {
+                for delta in deltas {
+                    accumulated.append(delta)
+                }
+                if let shown = screen.publishable(accumulated) {
+                    firstTokenTracker.recordIfNeeded()
+                    onPartial(shown)
+                } else {
+                    onPartial(nil)
+                }
             }
-            guard !deltas.isEmpty else {
-                if parser.isDone { break }
-                continue
-            }
-            for delta in deltas {
-                accumulated.append(delta)
-            }
-            if let shown = screen.publishable(accumulated) {
-                firstTokenTracker.recordIfNeeded()
-                onPartial(shown)
-            } else {
-                onPartial(nil)
-            }
-            if parser.isDone {
-                break
-            }
+            // After the text that came with it: some failures leave the partial usable.
+            if let failure = parser.failure { throw failure }
+            if parser.isDone { break }
         }
 
         let trailing = parser.finish()

@@ -795,23 +795,20 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         for try await chunk in chunks {
             try Task.checkCancellation()
             let deltas = parser.consume(chunk)
+            if !deltas.isEmpty {
+                for delta in deltas {
+                    accumulated.append(delta)
+                }
+                if let shown = screen.publishable(accumulated) {
+                    firstTokenTracker.recordIfNeeded()
+                    onPartial(shown)
+                } else {
+                    onPartial(nil)
+                }
+            }
+            // After the text that came with it: some failures leave the partial usable.
             if let failure = parser.failure { throw failure }
-            guard !deltas.isEmpty else {
-                if parser.isDone { break }
-                continue
-            }
-            for delta in deltas {
-                accumulated.append(delta)
-            }
-            if let shown = screen.publishable(accumulated) {
-                firstTokenTracker.recordIfNeeded()
-                onPartial(shown)
-            } else {
-                onPartial(nil)
-            }
-            if parser.isDone {
-                break
-            }
+            if parser.isDone { break }
         }
 
         let trailing = parser.finish()

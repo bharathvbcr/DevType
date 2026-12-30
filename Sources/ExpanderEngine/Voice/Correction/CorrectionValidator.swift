@@ -171,11 +171,21 @@ public enum CorrectionValidator {
         "whats", "whos", "whens", "wheres", "whys", "hows"
     ]
 
+    private static let yesNoOpenings: Set<String> = [
+        "am", "is", "are", "was", "were", "do", "does", "did", "have", "has", "had",
+        "can", "could", "will", "would", "should", "may"
+    ]
+
+    private static let answerOpenings: Set<String> = [
+        "yes", "yeah", "yep", "no", "nope", "sure", "certainly", "absolutely"
+    ]
+
     /// Whether the candidate answers the speech ("What is the capital of France" becoming "The
     /// capital of France is Paris") instead of punctuating it.
     ///
-    /// A cleanup keeps the speaker's words, so new ones are the evidence. Two shapes count: most
-    /// of the text is new, or a question lost its question word and gained something else. A
+    /// A cleanup keeps the speaker's words, so new ones are the evidence. Three shapes count: most
+    /// of the text is new, a question lost its question word and gained something else, or a
+    /// yes/no question came back opening with a "yes" or "no" nobody said. A
     /// wrong hit costs the polish and never a word, because the raw transcript is delivered.
     static func repliesInsteadOfCleaning(_ candidate: String, spoken: String) -> Bool {
         // Kana may legitimately come back as kanji, which shares no characters with it.
@@ -192,8 +202,14 @@ public enum CorrectionValidator {
         }
         if added.count >= 3, added.count * 2 > words.count { return true }
 
+        let spokenWords = AIPromptEcho.normalized(spoken).split(separator: " ").map(String.init)
+        guard let opening = spokenWords.first else { return false }
+        if yesNoOpenings.contains(opening), let answer = words.first.map(String.init),
+           answerOpenings.contains(answer), !spokenWords.contains(answer) {
+            return true
+        }
+
         guard !added.isEmpty, !candidate.contains("?"),
-              let opening = AIPromptEcho.normalized(spoken).split(separator: " ").first.map(String.init),
               questionWords.contains(opening) else { return false }
         return !candidateRun.contains(opening)
     }

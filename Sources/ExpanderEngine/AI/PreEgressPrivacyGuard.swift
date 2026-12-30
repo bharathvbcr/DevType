@@ -86,10 +86,15 @@ public enum PreEgressPrivacyGuard {
             placeholderToOriginal.keys.reduce(text) { $0.replacingOccurrences(of: $1, with: "") }
         }
 
+        private var authoredText: String {
+            removingPlaceholders(from: redactedText + "\n" + (redactedCustomInstructions ?? ""))
+        }
+
         /// Puts back the exact form of a placeholder whose category and number are still legible.
         private func repairingPlaceholders(in output: String) -> String {
             guard output.range(of: "DT", options: .caseInsensitive) != nil else { return output }
-            let authored = removingPlaceholders(from: redactedText)
+            // Without the backslashes, because Markdown also writes the name as `DT\_EMAIL\_1`.
+            let authored = authoredText.replacingOccurrences(of: "\\", with: "")
             var repaired = output
             for placeholder in placeholderToOriginal.keys {
                 let name = placeholder.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -97,7 +102,7 @@ public enum PreEgressPrivacyGuard {
                 guard authored.range(of: name, options: .caseInsensitive) == nil else { continue }
                 let pattern = #"(?<![A-Za-z0-9_])(?:\\?[\[{［【]){0,2}"#
                     + name.replacingOccurrences(of: "_", with: #"\\?_"#)
-                    + #"(?![0-9])(?:\\?[\]}］】]){0,2}"#
+                    + #"(?![A-Za-z0-9_])(?:\\?[\]}］】]){0,2}"#
                 repaired = repaired
                     .components(separatedBy: placeholder)
                     .map {
@@ -116,7 +121,7 @@ public enum PreEgressPrivacyGuard {
         /// `DT_EMAIL_HOST` in the selection is not damage.
         private func containsAlteredPlaceholderFragment(in output: String) -> Bool {
             let remaining = removingPlaceholders(from: output)
-            let authored = removingPlaceholders(from: redactedText + "\n" + (redactedCustomInstructions ?? ""))
+            let authored = authoredText
             return ["DT_EMAIL", "DT_PHONE", "DT_CARD", "DT_GOV_ID", "[[DT_"].contains {
                 remaining.range(of: $0, options: .caseInsensitive) != nil
                     && authored.range(of: $0, options: .caseInsensitive) == nil

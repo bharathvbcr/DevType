@@ -367,7 +367,7 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
 
     func testUnrecognizablePlaceholderIsReportedAsDamaged() throws {
         let context = try redaction("Email bob@example.com today.")
-        for output in ["Email [[DT_EMAIL_7]] today.", "Email [[DT_MAIL]] today.", "Email [[DT_EMAIL]] today."] {
+        for output in ["Email [[DT_EMAIL_7]] today.", "Email [[DT_MAIL]] today.", "Email [[DT_EMAIL]] today.", "Email [[DT_EMAIL_1x]] today."] {
             XCTAssertTrue(context.restore(output, isFinal: true).containsDamagedPlaceholder, output)
         }
         XCTAssertFalse(context.restore("Email him today.", isFinal: true).containsDamagedPlaceholder)
@@ -382,6 +382,29 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         let restored = context.restore(context.redactedText, isFinal: true)
         XCTAssertEqual(restored.text, input)
         XCTAssertFalse(restored.placeholderIntegrityWarning)
+    }
+
+    func testAuthoredPlaceholderNamesAreNotRepaired() {
+        let context = PreEgressPrivacyGuard.RedactionContext(
+            redactedText: #"Keep [DT\_EMAIL\_1] beside [[DT_EMAIL_1]]."#,
+            redactedCustomInstructions: nil,
+            redactedCount: 1,
+            placeholderToOriginal: ["[[DT_EMAIL_1]]": "bob@example.com"]
+        )
+        XCTAssertEqual(
+            context.restore(context.redactedText, isFinal: true).text,
+            #"Keep [DT\_EMAIL\_1] beside bob@example.com."#
+        )
+        let instructed = PreEgressPrivacyGuard.RedactionContext(
+            redactedText: "Email [[DT_EMAIL_1]].",
+            redactedCustomInstructions: "Append the literal identifier DT_EMAIL_1.",
+            redactedCount: 1,
+            placeholderToOriginal: ["[[DT_EMAIL_1]]": "bob@example.com"]
+        )
+        XCTAssertEqual(
+            instructed.restore("Email [[DT_EMAIL_1]]. DT_EMAIL_1", isFinal: true).text,
+            "Email bob@example.com. DT_EMAIL_1"
+        )
     }
 
     func testPartialHoldsBackAnUnfinishedPlaceholder() throws {

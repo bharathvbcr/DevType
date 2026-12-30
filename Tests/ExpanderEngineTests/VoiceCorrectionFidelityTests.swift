@@ -38,6 +38,8 @@ final class VoiceCorrectionFidelityTests: XCTestCase {
             ("what is the capital of france", "The capital of France is Paris."),
             ("how many days are in a leap year", "There are 366 days in a leap year."),
             ("write me a short poem about the sea", "Waves whisper softly under silver moonlight."),
+            ("can you hear me", "Yes, I can hear you."),
+            ("is it ready", "Yes, it is ready."),
             ("can you help me with the report", "Absolutely! Share your draft whenever ready.")
         ] {
             XCTAssertFalse(isAccepted(reply, for: spoken), reply)
@@ -58,6 +60,8 @@ final class VoiceCorrectionFidelityTests: XCTestCase {
             ("when you get back call me", "When you get back, call me."),
             ("teh quikc brown fox jumps", "The quick brown fox jumps."),
             ("yes", "Yes."),
+            ("do not send it tomorow", "Do not send it tomorrow."),
+            ("is that a yes or no", "Is that a yes or no?"),
             ("내일 회의 는 세시 에 시작 합니다", "내일 회의는 세 시에 시작합니다."),
             ("왜 안 돼", "왜 안 돼?")
         ] {
@@ -190,6 +194,19 @@ final class VoiceCorrectionFidelityTests: XCTestCase {
     }
 
     func testModelLabelAndWrapperStillGo() {
+        XCTAssertEqual(
+            CorrectionOutputSanitizer.sanitize(
+                "Result: The result of testing was positive.", original: "result of testing was positive"
+            ),
+            "The result of testing was positive."
+        )
+        XCTAssertEqual(
+            CorrectionOutputSanitizer.sanitize("\"Quote the release notes.\"", original: "quote the release notes"),
+            "Quote the release notes."
+        )
+        XCTAssertEqual(
+            CorrectionOutputSanitizer.sanitize("\"Hello.\"", original: "quote hello close quote"), "\"Hello.\""
+        )
         XCTAssertEqual(
             CorrectionOutputSanitizer.sanitize("Result: Shipped on time.", original: "shipped on time"),
             "Shipped on time."

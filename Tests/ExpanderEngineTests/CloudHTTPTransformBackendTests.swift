@@ -372,6 +372,19 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
 
     // MARK: - Fragments and reasoning
 
+    func testTextArrivingWithAServerErrorStillReachesThePreview() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        CloudTransformStubURLProtocol.setHandler { _ in
+            let sse = #"data: {"choices":[{"delta":{"content":"Hello world."}}]}"# + "\n\n"
+                + #"data: {"error":{"message":"overloaded"}}"# + "\n\n"
+            return .stream(statusCode: 200, chunks: [Data(sse.utf8)])
+        }
+        let result = await runStreaming(backend: makeBackend(provider: .openai, session: session), input: "helo wrld")
+        XCTAssertEqual(result.final, .failure(.decodingFailure))
+        XCTAssertEqual(result.partials, ["Hello world."])
+    }
+
     func testStreamParserFlagsTruncatedAndErroredStreams() {
         let cases: [(CloudAIProvider, String, AITransformError)] = [
             (.anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n", .responseTruncated),

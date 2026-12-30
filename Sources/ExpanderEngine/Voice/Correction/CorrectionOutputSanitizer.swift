@@ -173,9 +173,11 @@ public enum CorrectionOutputSanitizer {
             let body = String(text.dropFirst(preamble.count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             // "Result colon shipped" is a heading the speaker dictated. It is the model's label
-            // only when the speaker's own opening word follows it.
-            let label = words(preamble)
-            guard words(original).starts(with: label), !words(body).starts(with: label) else { return body }
+            // only when the speaker's own opening words follow it.
+            let label = words(preamble), spoken = words(original), answer = words(body)
+            let opening = " " + spoken.prefix(label.count + 1).joined(separator: " ") + " "
+            guard spoken.starts(with: label), !answer.starts(with: label),
+                  !(" " + answer.joined(separator: " ") + " ").contains(opening) else { return body }
             return text
         }
         return text
@@ -194,7 +196,12 @@ public enum CorrectionOutputSanitizer {
         // Quotes the recognizer wrote, or the speaker spoke ("open quote hello close quote").
         let spoken = original.trimmingCharacters(in: .whitespacesAndNewlines)
         if let opening = spoken.first, pairs.contains(where: { $0.0 == opening }) { return text }
-        if words(spoken).starts(with: ["open", "quote"]) || words(spoken).first == "quote" { return text }
+        // "Quote the release notes" is an ordinary verb, so a bare "quote" needs its closing word.
+        let said = words(spoken)
+        if said.starts(with: ["open", "quote"]) { return text }
+        if said.first == "quote", said.dropFirst().contains("unquote") || said.dropFirst().last == "quote" {
+            return text
+        }
 
         guard let first = text.first, let last = text.last,
               pairs.contains(where: { $0.0 == first && $0.1 == last }) else { return text }
