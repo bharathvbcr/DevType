@@ -351,6 +351,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
                 hasPaused.set(true)
                 pausedExpectation.fulfill()
             } else if case .speaking = state, hasPaused.value {
+                // Later progress updates publish `.speaking` again; only the first one is the resume.
+                hasPaused.set(false)
                 resumedExpectation.fulfill()
             }
         }
@@ -432,6 +434,8 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
                 hasPaused.set(true)
                 pausedExpectation.fulfill()
             } else if case .speaking = state, hasPaused.value {
+                // Later progress updates publish `.speaking` again; only the first one is the resume.
+                hasPaused.set(false)
                 resumedExpectation.fulfill()
             }
         }
