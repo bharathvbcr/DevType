@@ -16,6 +16,16 @@ import Foundation
 /// - Fenced code blocks preserve `<pre><code class="language-...">` (including `language-mermaid`).
 public enum PreviewHTMLRenderer {
 
+    /// How a single line break inside a paragraph is emitted.
+    public enum SoftBreakStyle: Sendable {
+        /// `<br />`, as the pasteboard HTML does: a snippet's line breaks are content, so the
+        /// preview shows the lines the paste will produce.
+        case asPasted
+        /// A bare newline, as the CommonMark spec prescribes. For conformance checks only; a web
+        /// view collapses it to a space.
+        case commonMark
+    }
+
     /// Native GFM extensions enabled for preview rendering.
     public static let enabledExtensionNames: [String] = [
         "table",
@@ -31,21 +41,20 @@ public enum PreviewHTMLRenderer {
     }()
 
     /// Renders raw Markdown (normalizing `\r\n` and `\r` line endings) to sanitized preview HTML.
-    public static func render(_ markdown: String) -> String {
+    public static func render(_ markdown: String, softBreaks: SoftBreakStyle = .asPasted) -> String {
         let normalized = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        return renderNormalized(normalized)
+        return renderNormalized(normalized, softBreaks: softBreaks)
     }
 
     /// Renders LF-normalized Markdown (after optional macro literal escaping) to sanitized preview HTML.
-    static func renderNormalized(_ normalized: String) -> String {
+    static func renderNormalized(_ normalized: String, softBreaks: SoftBreakStyle = .asPasted) -> String {
         guard !normalized.isEmpty else { return "" }
 
         _ = registerCoreExtensionsOnce
 
-        let options = CMARK_OPT_DEFAULT
-        guard let parser = cmark_parser_new(options) else {
+        guard let parser = cmark_parser_new(CMARK_OPT_DEFAULT) else {
             return ""
         }
         defer { cmark_parser_free(parser) }
@@ -72,7 +81,8 @@ public enum PreviewHTMLRenderer {
         sanitizeSubtree(document)
 
         let extensions = cmark_parser_get_syntax_extensions(parser)
-        guard let renderedCString = cmark_render_html(document, options, extensions) else {
+        let renderOptions = softBreaks == .asPasted ? CMARK_OPT_HARDBREAKS : CMARK_OPT_DEFAULT
+        guard let renderedCString = cmark_render_html(document, renderOptions, extensions) else {
             return ""
         }
         defer { free(renderedCString) }

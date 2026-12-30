@@ -216,7 +216,7 @@ public enum MarkdownEvalRunner {
             if let filter = categoryFilter, specCase.section.caseInsensitiveCompare(filter) != .orderedSame {
                 continue
             }
-            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown)
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown, softBreaks: .commonMark)
             let actualHTML = normalizeHTML(preview.html)
             let expectedHTML = normalizeHTML(specCase.html)
             let passed = actualHTML == expectedHTML
@@ -250,7 +250,7 @@ public enum MarkdownEvalRunner {
             if let filter = categoryFilter, specCase.section.caseInsensitiveCompare(filter) != .orderedSame {
                 continue
             }
-            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown)
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown, softBreaks: .commonMark)
             let actualHTML = normalizeHTML(preview.html)
             let expectedHTML = normalizeHTML(specCase.html)
             let passed = actualHTML == expectedHTML
@@ -377,7 +377,7 @@ public enum MarkdownEvalRunner {
         _ item: MarkdownExtensionCase,
         suite: String
     ) -> MarkdownCaseOutcome {
-        let preview = MarkdownRichTextCompiler.compilePreviewHTML(item.markdown)
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(item.markdown, softBreaks: .commonMark)
         let rawHTML = preview.html
         let actualHTML = normalizeHTML(rawHTML)
         let expectedHTML = normalizeHTML(item.expectedHTML)

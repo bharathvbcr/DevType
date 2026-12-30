@@ -315,16 +315,18 @@ public enum MarkdownRichTextCompiler {
 
     /// Compiles `markdown` to sanitized semantic HTML via `PreviewHTMLRenderer` and clean plain
     /// text for sandboxed `WKWebView` preview, skipping AppKit `NSAttributedString`, RTF, and
-    /// offset-map work.
+    /// offset-map work. Single line breaks render as they paste unless `softBreaks` asks for the
+    /// CommonMark spec form.
     public static func compilePreviewHTML(
         _ markdown: String,
-        literalRanges: [NSRange] = []
+        literalRanges: [NSRange] = [],
+        softBreaks: PreviewHTMLRenderer.SoftBreakStyle = .asPasted
     ) -> PreviewHTMLOutput {
         let normalized = normalizeWithoutOffsetMap(markdown, literalRanges: literalRanges)
         guard !normalized.isEmpty else {
             return PreviewHTMLOutput(html: "", plainText: "")
         }
-        let html = PreviewHTMLRenderer.renderNormalized(normalized)
+        let html = PreviewHTMLRenderer.renderNormalized(normalized, softBreaks: softBreaks)
         let document = Document(parsing: normalized, options: [.disableSmartOpts])
         var compiler = ASTCompiler(
             normalized: normalized,

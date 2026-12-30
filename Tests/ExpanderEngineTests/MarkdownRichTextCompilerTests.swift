@@ -1038,9 +1038,23 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     // MARK: - PreviewHTMLRenderer & Pipeline Contract Tests
 
-    func testPreviewHTMLRendererUsesCommonMarkSoftBreaksWhilePasteboardKeepsBR() throws {
+    /// The preview has to show the lines the paste will produce. The spec's bare newline, which a
+    /// web view collapses to a space, is available to the conformance runner on request.
+    func testPreviewHTMLKeepsSingleLineBreaksLikePasteboard() throws {
+        for source in ["Best regards,\nAlex\nDevType", "- one\n  two", "> a\n> **b**\nc", "foo  \nbar\\\nbaz"] {
+            let compiled = MarkdownRichTextCompiler.compile(source)
+            let pasteboardHTML = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            let previewHTML = MarkdownRichTextCompiler.compilePreviewHTML(source).html
+            let pastedBreaks = pasteboardHTML.components(separatedBy: "<br />").count - 1
+
+            XCTAssertGreaterThan(pastedBreaks, 0, source)
+            XCTAssertEqual(previewHTML.components(separatedBy: "<br />").count - 1, pastedBreaks, previewHTML)
+        }
+    }
+
+    func testPreviewHTMLRendererOffersCommonMarkSoftBreaksForConformanceChecks() throws {
         let source = "foo\nbaz"
-        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source)
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source, softBreaks: .commonMark)
         let compiled = MarkdownRichTextCompiler.compile(source)
         let pasteboardHTML = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
 
