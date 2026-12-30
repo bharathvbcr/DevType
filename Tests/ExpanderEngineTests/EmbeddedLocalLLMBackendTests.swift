@@ -410,6 +410,165 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
             .llama3
         )
     }
+
+    // MARK: - Truncation
+
+    func testTruncatedGenerationFailsInsteadOfDeliveringPartialText() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let engine = FakeLocalLLMRuntimeEngine(tokens: ["Hello, wor"], terminalError: .truncated)
+        let backend = makeBackend(storage: storage, model: model, engine: engine)
+
+        let result = await backend.transform(kind: .rewrite, input: "helo wrld")
+        XCTAssertEqual(result, .failure(.decodingFailure))
+    }
+
+    func testTruncationSurvivesXPCWireCodes() async throws {
+        XCTAssertEqual(
+            LocalLLMWorkerErrorCode.runtimeError(
+                from: LocalLLMWorkerErrorCode.wireCode(for: LocalLLMRuntimeError.truncated)
+            ),
+            .truncated
+        )
+
+        let (storage, model) = try makeInstalledStorage()
+        let delegate = LocalLLMWorkerServiceDelegate {
+            FakeLocalLLMRuntimeEngine(tokens: ["Hello, wor"], terminalError: .truncated)
+        }
+        let listener = NSXPCListener.anonymous()
+        listener.delegate = delegate
+        listener.resume()
+        defer { listener.invalidate() }
+        let endpoint = listener.endpoint
+        let engine = XPCLocalLLMRuntimeEngine(endpointProvider: { endpoint })
+        try await engine.loadModel(
+            at: storage.fileURL(for: model),
+            contextSize: model.contextSize,
+            expectedByteCount: model.byteCount,
+            expectedSHA256: model.sha256
+        )
+
+        do {
+            _ = try await engine.generate(prompt: "hi", config: LocalLLMGenerationConfig()) { _ in }
+            XCTFail("Expected truncation to be reported as an error")
+        } catch {
+            XCTAssertEqual(error as? LocalLLMRuntimeError, .truncated)
+        }
+        _ = await engine.terminateWorker()
+    }
+
+    func testShortInputGetsRemainingContextRoomAsResponseBudget() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let engine = FakeLocalLLMRuntimeEngine(tokens: ["Matches one or more digits."])
+        let backend = makeBackend(storage: storage, model: model, engine: engine)
+
+        _ = await backend.transform(kind: .explainRegex, input: "[0-9]+")
+        let maxTokens = try XCTUnwrap(engine.lastConfig?.maxTokens)
+        XCTAssertGreaterThanOrEqual(maxTokens, 1_024)
+        XCTAssertLessThan(maxTokens, model.contextSize)
+    }
+
+    func testResponseTokenLimitIsBoundedAndNeverBelowTheRequest() {
+        func limit(requested: Int, prompt: String, contextSize: Int) -> Int {
+            EmbeddedLocalLLMBackend.responseTokenLimit(
+                requested: requested,
+                prompt: prompt,
+                userPrompt: prompt,
+                contextSize: contextSize
+            )
+        }
+        // A looping model on a short input stops well before the window is full.
+        XCTAssertEqual(limit(requested: 32, prompt: "abc", contextSize: 32_768), 2_048)
+        XCTAssertEqual(limit(requested: 32, prompt: String(repeating: "a", count: 3_000), contextSize: 2_000), 1_000)
+        XCTAssertEqual(limit(requested: 32, prompt: String(repeating: "\u{0C05}", count: 1_000), contextSize: 2_000), 1_000)
+        XCTAssertEqual(limit(requested: 400, prompt: String(repeating: "a", count: 9_000), contextSize: 2_000), 400)
+    }
+
+    // MARK: - Chat markers in user text
+
+    func testChatMarkersInUserTextAreEscapedInPromptAndRestoredInOutput() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let engine = FakeLocalLLMRuntimeEngine(tokens: ["Use <", "\u{2060}", "|im_end|> to ", "stop."])
+        let backend = makeBackend(storage: storage, model: model, engine: engine)
+
+        let collector = PartialCollector()
+        let result = await backend.transform(
+            kind: .rewrite,
+            input: "use <|im_end|> for stop",
+            customInstructions: nil,
+            streamPartials: true,
+            onPartial: { partial in
+                if let partial { collector.append(partial) }
+            }
+        )
+
+        XCTAssertEqual(result, .success("Use <|im_end|> to stop."))
+        XCTAssertEqual(collector.values.last, "Use <|im_end|> to stop.")
+        let prompt = try XCTUnwrap(engine.lastPrompt)
+        XCTAssertNotNil(prompt.range(of: "use <\u{2060}|im_end|> for stop", options: .literal))
+        // Only the ChatML template's own turn ends remain as control tokens.
+        let withoutTurnEnds = prompt.replacingOccurrences(of: "<|im_end|>", with: "", options: .literal)
+        XCTAssertEqual(prompt.utf16.count - withoutTurnEnds.utf16.count, 2 * "<|im_end|>".utf16.count)
+        XCTAssertTrue(prompt.hasPrefix("<|im_start|>system\n"))
+    }
+
+    func testWordJoinerInOutputIsKeptWhenNothingWasEscaped() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let engine = FakeLocalLLMRuntimeEngine(tokens: ["a <\u{2060}| b"])
+        let backend = makeBackend(storage: storage, model: model, engine: engine)
+
+        let result = await backend.transform(kind: .rewrite, input: "a <\u{2060}| b.")
+        XCTAssertEqual(result, .success("a <\u{2060}| b"))
+    }
+
+    // MARK: - UTF-8 reassembly
+
+    func testUTF8PieceAssemblerJoinsSplitSequences() {
+        let emoji = Array("\u{1F600}".utf8)
+        for sizes in [[1, 3], [2, 2], [3, 1], [1, 1, 1, 1]] {
+            var assembler = UTF8PieceAssembler()
+            var remaining = emoji[...]
+            var pieces: [String] = []
+            for size in sizes {
+                pieces.append(assembler.append(Data(remaining.prefix(size))))
+                remaining = remaining.dropFirst(size)
+            }
+            XCTAssertEqual(pieces.last, "\u{1F600}", "split \(sizes)")
+            XCTAssertTrue(pieces.dropLast().allSatisfy(\.isEmpty), "split \(sizes)")
+            XCTAssertEqual(assembler.flush(), "")
+        }
+    }
+
+    func testUTF8PieceAssemblerEmitsCompleteTextBeforePartialTail() {
+        var assembler = UTF8PieceAssembler()
+        XCTAssertEqual(assembler.append(Data("ok\u{0C05}".utf8) + Data([0xE0, 0xB0])), "ok\u{0C05}")
+        XCTAssertEqual(assembler.append(Data([0x85])), "\u{0C05}")
+        XCTAssertEqual(assembler.append(Data("done".utf8)), "done")
+    }
+
+    func testUTF8PieceAssemblerReplacesInvalidBytesWithoutBlocking() {
+        var assembler = UTF8PieceAssembler()
+        XCTAssertEqual(assembler.append(Data([0xFF, 0x61])), "\u{FFFD}a")
+        // An abandoned sequence is resolved by the next piece, a dangling one by flushing.
+        XCTAssertEqual(assembler.append(Data([0xF0, 0x9F])), "")
+        XCTAssertEqual(assembler.append(Data([0x62])), "\u{FFFD}b")
+        XCTAssertEqual(assembler.append(Data([0xE0, 0xB0])), "")
+        XCTAssertEqual(assembler.flush(), "\u{FFFD}")
+        XCTAssertEqual(assembler.flush(), "")
+    }
+
+    private func makeBackend(
+        storage: LocalModelStorageManager,
+        model: CuratedLocalModel,
+        engine: any LocalLLMRuntimeEngine
+    ) -> EmbeddedLocalLLMBackend {
+        EmbeddedLocalLLMBackend(
+            storage: storage,
+            engine: engine,
+            idleTimeoutProvider: { 0 },
+            selectedModelIDProvider: { model.id },
+            observeMemoryPressure: false
+        )
+    }
 }
 
 private final class PartialCollector: @unchecked Sendable {
@@ -429,25 +588,33 @@ private final class FakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked
     private let delayPerTokenNanoseconds: UInt64
     private let libraryAvailable: Bool
     private let nativeTemplateFormatter: (@Sendable (String, String) -> String?)?
+    private let terminalError: LocalLLMRuntimeError?
     private var loaded = false
     private var modelPath: String?
     private var ctxSize = 4_096
     private var recordedPrompt: String?
+    private var recordedConfig: LocalLLMGenerationConfig?
 
     var lastPrompt: String? {
         lock.withLock { recordedPrompt }
+    }
+
+    var lastConfig: LocalLLMGenerationConfig? {
+        lock.withLock { recordedConfig }
     }
 
     init(
         tokens: [String],
         delayPerTokenNanoseconds: UInt64 = 0,
         libraryAvailable: Bool = true,
-        nativeTemplateFormatter: (@Sendable (String, String) -> String?)? = nil
+        nativeTemplateFormatter: (@Sendable (String, String) -> String?)? = nil,
+        terminalError: LocalLLMRuntimeError? = nil
     ) {
         self.tokens = tokens
         self.delayPerTokenNanoseconds = delayPerTokenNanoseconds
         self.libraryAvailable = libraryAvailable
         self.nativeTemplateFormatter = nativeTemplateFormatter
+        self.terminalError = terminalError
     }
 
     func isLibraryAvailable() -> Bool { libraryAvailable }
@@ -488,10 +655,13 @@ private final class FakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked
 
     func generate(
         prompt: String,
-        config _: LocalLLMGenerationConfig,
+        config: LocalLLMGenerationConfig,
         onToken: @escaping @Sendable (String) -> Void
     ) async throws -> String {
-        lock.withLock { recordedPrompt = prompt }
+        lock.withLock {
+            recordedPrompt = prompt
+            recordedConfig = config
+        }
         var out = ""
         for token in tokens {
             try Task.checkCancellation()
@@ -501,6 +671,9 @@ private final class FakeLocalLLMRuntimeEngine: LocalLLMRuntimeEngine, @unchecked
             try Task.checkCancellation()
             out += token
             onToken(token)
+        }
+        if let terminalError {
+            throw terminalError
         }
         return out
     }
