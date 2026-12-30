@@ -139,8 +139,15 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
             }
 
             let content: [ContentBlock]
+            let stopReason: String?
+
+            enum CodingKeys: String, CodingKey {
+                case content
+                case stopReason = "stop_reason"
+            }
         }
-        guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
+        guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+              parsed.stopReason != "max_tokens" else {
             throw AITransformError.decodingFailure
         }
         let text = parsed.content
@@ -236,7 +243,7 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
         if decoded.safetyBlocked {
             throw AITransformError.guardrailViolation
         }
-        guard !decoded.text.isEmpty else {
+        guard !decoded.truncated, !decoded.text.isEmpty else {
             throw AITransformError.decodingFailure
         }
         return decoded.text
@@ -245,6 +252,7 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
     struct GeminiPayload {
         let text: String
         let safetyBlocked: Bool
+        let truncated: Bool
     }
 
     static func parseGeminiPayload(_ data: Data) throws -> GeminiPayload {
@@ -253,6 +261,8 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
                 struct Content: Decodable {
                     struct Part: Decodable {
                         let text: String?
+                        /// True for a thought summary: the model's reasoning, not its answer.
+                        let thought: Bool?
                     }
 
                     let parts: [Part]?
@@ -269,12 +279,19 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
             throw AITransformError.decodingFailure
         }
         guard let candidate = parsed.candidates?.first else {
-            return GeminiPayload(text: "", safetyBlocked: false)
+            return GeminiPayload(text: "", safetyBlocked: false, truncated: false)
         }
         let blockedReasons: Set<String> = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"]
         let isBlocked = candidate.finishReason.map { blockedReasons.contains($0) } ?? false
-        let text = (candidate.content?.parts ?? []).compactMap(\.text).joined()
-        return GeminiPayload(text: text, safetyBlocked: isBlocked)
+        let text = (candidate.content?.parts ?? [])
+            .filter { $0.thought != true }
+            .compactMap(\.text)
+            .joined()
+        return GeminiPayload(
+            text: text,
+            safetyBlocked: isBlocked,
+            truncated: candidate.finishReason == "MAX_TOKENS"
+        )
     }
 }
 
@@ -346,6 +363,8 @@ struct CloudStreamParser: Sendable {
     private var buffer = Data()
     private(set) var isDone = false
     private(set) var safetyBlocked = false
+    /// The provider reported an error or hit its token limit: the text so far is a fragment.
+    private(set) var endedIncomplete = false
 
     init(provider: CloudAIProvider) {
         self.provider = provider
@@ -357,6 +376,7 @@ struct CloudStreamParser: Sendable {
         case .openai, .openrouter:
             let deltas = openAIParser.consume(chunk)
             isDone = openAIParser.isDone
+            endedIncomplete = openAIParser.endedIncomplete
             return deltas
         case .anthropic, .gemini:
             guard !isDone, !chunk.isEmpty else { return [] }
@@ -378,6 +398,7 @@ struct CloudStreamParser: Sendable {
         case .openai, .openrouter:
             let deltas = openAIParser.finish()
             isDone = openAIParser.isDone
+            endedIncomplete = openAIParser.endedIncomplete
             return deltas
         case .anthropic, .gemini:
             guard !isDone, !buffer.isEmpty else {
@@ -432,6 +453,12 @@ struct CloudStreamParser: Sendable {
             struct Delta: Decodable {
                 let type: String?
                 let text: String?
+                let stopReason: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case type, text
+                    case stopReason = "stop_reason"
+                }
             }
 
             struct ContentBlock: Decodable {
@@ -445,6 +472,12 @@ struct CloudStreamParser: Sendable {
         }
 
         guard let event = try? JSONDecoder().decode(AnthropicEvent.self, from: data) else {
+            return nil
+        }
+        // `max_tokens` arrives on `message_delta`, before `message_stop`.
+        if event.type == "error" || event.delta?.stopReason == "max_tokens" {
+            endedIncomplete = true
+            isDone = true
             return nil
         }
         if event.type == "message_stop" {
@@ -477,6 +510,11 @@ struct CloudStreamParser: Sendable {
         }
         if payload.safetyBlocked {
             safetyBlocked = true
+            isDone = true
+            return nil
+        }
+        if payload.truncated {
+            endedIncomplete = true
             isDone = true
             return nil
         }
@@ -867,6 +905,7 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             let raw = try await executeWithRetry(
                 request: request,
                 adapter: adapter,
+                kind: kind,
                 input: trimmed,
                 streamPartials: streamPartials,
                 markdownPolicy: markdownPolicy,
@@ -919,6 +958,7 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
     private func executeWithRetry(
         request: URLRequest,
         adapter: any CloudAIProviderAdapter,
+        kind: AITransformKind,
         input: String,
         streamPartials: Bool,
         markdownPolicy: AIMarkdownPolicy,
@@ -944,9 +984,12 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
                     return try await executeStreaming(
                         request: request,
                         adapter: adapter,
-                        input: input,
-                        markdownPolicy: markdownPolicy,
-                        preservedConstructs: preservedConstructs,
+                        screen: AIStreamedPartialScreen(
+                            kind: kind,
+                            input: input,
+                            markdownPolicy: markdownPolicy,
+                            preservedConstructs: preservedConstructs
+                        ),
                         firstTokenTracker: firstTokenTracker,
                         onPartial: onPartial
                     )
@@ -974,9 +1017,7 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
     private func executeStreaming(
         request: URLRequest,
         adapter: any CloudAIProviderAdapter,
-        input: String,
-        markdownPolicy: AIMarkdownPolicy,
-        preservedConstructs: AIMarkdownConstruct,
+        screen: AIStreamedPartialScreen,
         firstTokenTracker: FirstTokenTracker,
         onPartial: @escaping @Sendable (String?) -> Void
     ) async throws -> String {
@@ -996,16 +1037,14 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             if parser.safetyBlocked {
                 throw AITransformError.guardrailViolation
             }
+            if parser.endedIncomplete {
+                throw AITransformError.decodingFailure
+            }
             guard !deltas.isEmpty else { continue }
             for delta in deltas {
                 accumulated.append(delta)
             }
-            let shown = AIMarkdownStripper.strip(
-                accumulated,
-                policy: markdownPolicy,
-                preservedConstructs: preservedConstructs
-            )
-            if AIStreamedPartial.isPublishable(shown, input: input) {
+            if let shown = screen.publishable(accumulated) {
                 firstTokenTracker.recordIfNeeded()
                 onPartial(shown)
             } else {
@@ -1020,16 +1059,14 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         if parser.safetyBlocked {
             throw AITransformError.guardrailViolation
         }
+        if parser.endedIncomplete {
+            throw AITransformError.decodingFailure
+        }
         if !trailing.isEmpty {
             for delta in trailing {
                 accumulated.append(delta)
             }
-            let shown = AIMarkdownStripper.strip(
-                accumulated,
-                policy: markdownPolicy,
-                preservedConstructs: preservedConstructs
-            )
-            if AIStreamedPartial.isPublishable(shown, input: input) {
+            if let shown = screen.publishable(accumulated) {
                 firstTokenTracker.recordIfNeeded()
                 onPartial(shown)
             } else {

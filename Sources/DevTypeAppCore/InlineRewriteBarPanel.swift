@@ -6,8 +6,8 @@ import ExpanderEngine
 /// Anchors below or above the active selection caret via `CaretAnchorResolver` (falling back to
 /// `FloatingPanelChrome.positionNearTop` when AX bounds are unavailable), streams word-level diffs
 /// via `AIPreviewWordDiff`, supports Replace, Copy, Retry, and Cancel, and offers a one-action
-/// Expand button that hands off directly to the `660x460` `AIPreviewPanel` without dropping
-/// already-generated text.
+/// Expand button that hands off directly to the `660x460` `AIPreviewPanel`, carrying a finished
+/// result over and rerunning an unfinished or failed one.
 ///
 /// The bar never becomes key, so its buttons need a pointer. People who work from the keyboard or
 /// an assistive technology get the full panel instead (see `shouldUseCompactBar`); for everyone
@@ -179,6 +179,10 @@ enum InlineRewriteBarPanel {
                 pendingRestoreSourceApp = nil
                 pendingOnCancel = nil
                 close()
+                // Expanding before success reruns in the full panel, which has to wait for the
+                // request `close()` just abandoned instead of being refused `.busy` by it.
+                let abandoned = supersededHandle
+                supersededHandle = nil
                 AIPreviewPanel.present(
                     input: input,
                     kind: kind,
@@ -194,7 +198,8 @@ enum InlineRewriteBarPanel {
                     onReplace: onReplace,
                     onCancel: savedOnCancel,
                     generationRunner: generationRunner,
-                    initialResult: currentResult.isEmpty ? nil : currentResult
+                    initialResult: currentResult.isEmpty ? nil : currentResult,
+                    superseding: abandoned
                 )
             },
             onCancel: {
@@ -347,6 +352,12 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
     private var supersededHandle: AITransformDiscardHandle?
     private var generation: UInt64 = 0
     private(set) var resultText = ""
+    /// The running generation has completed, so `resultText` can be replaced or copied and a
+    /// late partial can no longer overwrite it.
+    private var isFinished = false
+    /// The running generation completed with a usable result, the only text Expand may hand
+    /// to the full panel as finished.
+    private var didSucceed = false
     private(set) var didAnchorToCaret = false
     private var lastAnchorRect: CGRect?
     private var lastScreens: [CaretAnchorResolver.ScreenDescriptor] = []
@@ -638,8 +649,9 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
         superseded?.discard()
 
         partialCoalescer.cancel()
-        resultText = ""
-        diffTextView.textStorage?.setAttributedString(NSAttributedString())
+        isFinished = false
+        didSucceed = false
+        clearResult()
         statusLabel.stringValue = loc.s("ai.preview.waiting")
         statusLabel.isHidden = false
         if !DevTypeAccessibility.reduceMotion {
@@ -695,10 +707,11 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
     }
 
     private func showPartial(_ partial: String) {
-        guard isCurrent() else { return }
+        guard isCurrent(), !isFinished else { return }
+        // Replace and Copy stay disabled until completion: this text is still cut off, and the
+        // output guards have not judged it yet.
         resultText = partial
         renderWordDiff(for: partial)
-        setActionButtonsEnabled(!partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         repositionIfAnchored()
     }
 
@@ -714,17 +727,20 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
         if case .failure(.discarded) = result {
             return
         }
+        isFinished = true
 
         switch result {
         case .success(let text):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
+                clearResult()
                 statusLabel.stringValue = AITransformFlow.localizedError(.decodingFailure, loc: loc)
                 statusLabel.isHidden = false
                 setActionButtonsEnabled(false)
                 DevTypeAccessibility.announce(statusLabel.stringValue, priority: .high)
                 return
             }
+            didSucceed = true
             resultText = text
             renderWordDiff(for: text)
             statusLabel.isHidden = true
@@ -736,18 +752,23 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
             )
 
         case .failure(let error):
-            if error != .refusal, let pendingPartial, !pendingPartial.isEmpty {
+            if error.invalidatesPartial {
+                // A guard rejected this output, so none of it may stay on screen or insertable.
+                clearResult()
+            } else if let pendingPartial, !pendingPartial.isEmpty {
                 resultText = pendingPartial
                 renderWordDiff(for: pendingPartial)
-            } else if error == .refusal {
-                resultText = ""
-                diffTextView.textStorage?.setAttributedString(NSAttributedString())
             }
             statusLabel.stringValue = AITransformFlow.localizedError(error, loc: loc)
             statusLabel.isHidden = false
             setActionButtonsEnabled(!resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             DevTypeAccessibility.announce(statusLabel.stringValue, priority: .high)
         }
+    }
+
+    private func clearResult() {
+        resultText = ""
+        diffTextView.textStorage?.setAttributedString(NSAttributedString())
     }
 
     private func renderWordDiff(for updated: String) {
@@ -772,12 +793,14 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
     }
 
     @objc func handleReplaceAction() {
+        guard isFinished else { return }
         let trimmed = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         onReplace(resultText, sourceApp)
     }
 
     @objc func handleCopyAction() {
+        guard isFinished else { return }
         let trimmed = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if clipboardWriter(resultText) {
@@ -790,7 +813,8 @@ private final class InlineRewriteBarController: NSViewController, ThemeReactive 
     }
 
     @objc func handleExpandAction() {
-        onExpand(resultText)
+        // A partial or failed result reruns in the full panel, which would show it as ready.
+        onExpand(didSucceed ? resultText : "")
     }
 
     @objc func handleCancelAction() {

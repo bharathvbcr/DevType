@@ -425,7 +425,7 @@ extension AppDelegate {
             input: resolved.text,
             picked: picked,
             sourceApp: sourceApp,
-            forcePreview: picked.requiresPreview,
+            forcePreview: AITransformFlow.forcesPreview(picked: picked, source: resolved.source),
             replacing: resolved.replacement,
             nestedSnippetLookup: nestedSnippetLookup(),
             loc: loc,

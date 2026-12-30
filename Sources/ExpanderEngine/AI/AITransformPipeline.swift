@@ -1,7 +1,8 @@
 import Foundation
 
 /// Bounded surrounding writing context metadata (text immediately around the caret and/or
-/// sanitized active browser URL) passed into AI transform prompts without full-document reads.
+/// sanitized active browser URL) that accompanies an AI transform request. Request metadata
+/// only: `AITransformPipeline.resolvedInstructions` never writes it into the prompt.
 public struct AIWritingContext: Equatable, Sendable {
     public static let maxPreCaretCharacters = SelectionReader.defaultCaretPreCharacters
     public static let maxPostCaretCharacters = SelectionReader.defaultCaretPostCharacters
@@ -38,25 +39,6 @@ public struct AIWritingContext: Equatable, Sendable {
 
     public var isEmpty: Bool {
         preCaretText == nil && postCaretText == nil && browserURL == nil && appBundleID == nil
-    }
-
-    /// Renders a bounded, sanitized metadata section for system instructions, or `nil` when empty.
-    public func formattedPromptSection() -> String? {
-        var lines: [String] = []
-        if let browserURL {
-            lines.append("Active page: \(browserURL)")
-        } else if let appBundleID {
-            lines.append("Active app: \(appBundleID)")
-        }
-        if let preCaretText {
-            lines.append("Text before cursor: \(preCaretText)")
-        }
-        if let postCaretText {
-            lines.append("Text after cursor: \(postCaretText)")
-        }
-        guard !lines.isEmpty else { return nil }
-        return "Context metadata (for reference only — do not echo this metadata in your response):\n"
-            + lines.joined(separator: "\n")
     }
 
     /// Strips credentials, query parameters, and fragments from a browser URL and bounds its length.
@@ -173,13 +155,17 @@ public enum AITransformPipeline {
     }
 
     /// Resolves the canonical system instructions for a transform kind, optional app-intent
-    /// context, optional bounded local-only writing style summary, optional user custom prompt,
-    /// and optional bounded writing context metadata.
-    /// User `customInstructions` always stay after default intent steering.
+    /// context, optional bounded local-only writing style summary, and optional user custom
+    /// prompt. User `customInstructions` always stay after default intent steering.
+    ///
+    /// `writingContext` is accepted but never written into the prompt. It holds the user's own
+    /// surrounding text and page URL; small models copied those into their answers, and no
+    /// output check can tell copied prose from a legitimate result. `AppIntentContext` already
+    /// tells the model what kind of surface it is writing for.
     public static func resolvedInstructions(
         kind: AITransformKind,
         customInstructions: String?,
-        writingContext: AIWritingContext? = nil,
+        writingContext _: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
         styleContext: String? = nil
     ) -> String {
@@ -189,14 +175,11 @@ public enum AITransformPipeline {
            !steering.isEmpty {
             resolved += "\n\nContext: " + steering
         }
-        if let boundedStyle = boundedStyleInstructions(styleContext) {
+        if kind.acceptsStyleContext, let boundedStyle = boundedStyleInstructions(styleContext) {
             resolved += "\n\nLocal writing style preferences:\n" + boundedStyle
         }
         if let extra = AIActionSelection.normalized(customInstructions ?? "") {
             resolved += "\n\nAdditional instructions:\n" + extra
-        }
-        if let contextSection = writingContext?.formattedPromptSection() {
-            resolved += "\n\n" + contextSection
         }
         return resolved
     }
@@ -483,21 +466,22 @@ public enum AITransformPipeline {
                 intentContext: intentContext
             )
 
+            let screen = AIStreamedPartialScreen(
+                kind: kind,
+                input: input,
+                markdownPolicy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
             let raw = try await generateRaw(request) { cumulative in
                 guard streamPartials else { return }
-                let shown = AIMarkdownStripper.strip(
-                    cumulative,
-                    policy: markdownPolicy,
-                    preservedConstructs: preservedConstructs
-                )
-                onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+                onPartial(screen.publishable(cumulative))
             }
 
             try Task.checkCancellation()
 
             let unwrapped = AITransformText.sanitize(
                 AIPromptEcho.stripped(
-                    raw,
+                    AIModelScaffolding.stripped(raw, input: input),
                     input: input,
                     phrases: AIPromptLeakGuard.phrases(for: kind)
                 ),

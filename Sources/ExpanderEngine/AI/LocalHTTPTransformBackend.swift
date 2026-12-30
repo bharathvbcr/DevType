@@ -6,6 +6,9 @@ struct LocalLLMStreamParser: Sendable {
     let api: LocalLLMEndpointRoute.API
     private var buffer = Data()
     private(set) var isDone = false
+    /// The server reported an error, or stopped at its token limit. Either way the text so far
+    /// is a fragment and must not be delivered as the finished answer.
+    private(set) var endedIncomplete = false
 
     init(api: LocalLLMEndpointRoute.API) {
         self.api = api
@@ -61,9 +64,21 @@ struct LocalLLMStreamParser: Sendable {
             struct Message: Decodable { let content: String? }
             let message: Message?
             let done: Bool?
+            let doneReason: String?
+            let error: LocalLLMErrorField?
+
+            enum CodingKeys: String, CodingKey {
+                case message, done, error
+                case doneReason = "done_reason"
+            }
         }
         guard let data = line.data(using: .utf8),
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return nil
+        }
+        if chunk.error != nil || LocalLLMErrorField.isLengthStop(chunk.doneReason) {
+            endedIncomplete = true
+            isDone = true
             return nil
         }
         if chunk.done == true {
@@ -77,9 +92,21 @@ struct LocalLLMStreamParser: Sendable {
         struct Chunk: Decodable {
             let response: String?
             let done: Bool?
+            let doneReason: String?
+            let error: LocalLLMErrorField?
+
+            enum CodingKeys: String, CodingKey {
+                case response, done, error
+                case doneReason = "done_reason"
+            }
         }
         guard let data = line.data(using: .utf8),
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            return nil
+        }
+        if chunk.error != nil || LocalLLMErrorField.isLengthStop(chunk.doneReason) {
+            endedIncomplete = true
+            isDone = true
             return nil
         }
         if chunk.done == true {
@@ -123,17 +150,33 @@ struct LocalLLMStreamParser: Sendable {
                 }
             }
 
-            let choices: [Choice]
+            let choices: [Choice]?
+            let error: LocalLLMErrorField?
         }
 
         guard let data = payload.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode(SSEChunk.self, from: data),
-              let choice = parsed.choices.first else {
+              let parsed = try? JSONDecoder().decode(SSEChunk.self, from: data) else {
             return nil
         }
+        if parsed.error != nil || LocalLLMErrorField.isLengthStop(parsed.choices?.first?.finishReason) {
+            endedIncomplete = true
+            isDone = true
+            return nil
+        }
+        guard let choice = parsed.choices?.first else { return nil }
         let text = choice.delta?.content ?? choice.message?.content
         guard let text, !text.isEmpty else { return nil }
         return text
+    }
+}
+
+/// Presence of a non-null `error` in a response body. Servers send a string or an object, and
+/// only whether one was sent matters: its prose is third-party text that must not be shown.
+struct LocalLLMErrorField: Decodable, Sendable {
+    init(from _: Decoder) throws {}
+
+    static func isLengthStop(_ reason: String?) -> Bool {
+        CorrectionGenerationStop.classify(reason: reason) == .length
     }
 }
 
@@ -580,9 +623,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 raw = try await executeStreaming(
                     request: request,
                     route: route,
-                    input: trimmed,
-                    markdownPolicy: markdownPolicy,
-                    preservedConstructs: preservedConstructs,
+                    screen: AIStreamedPartialScreen(
+                        kind: kind,
+                        input: trimmed,
+                        markdownPolicy: markdownPolicy,
+                        preservedConstructs: preservedConstructs
+                    ),
                     firstTokenTracker: firstTokenTracker,
                     onPartial: onPartial
                 )
@@ -636,9 +682,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     private func executeStreaming(
         request: URLRequest,
         route: LocalLLMEndpointRoute,
-        input: String,
-        markdownPolicy: AIMarkdownPolicy,
-        preservedConstructs: AIMarkdownConstruct,
+        screen: AIStreamedPartialScreen,
         firstTokenTracker: FirstTokenTracker,
         onPartial: @escaping @Sendable (String?) -> Void
     ) async throws -> String {
@@ -654,16 +698,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         for try await chunk in chunks {
             try Task.checkCancellation()
             let deltas = parser.consume(chunk)
+            if parser.endedIncomplete { throw AITransformError.decodingFailure }
             guard !deltas.isEmpty else { continue }
             for delta in deltas {
                 accumulated.append(delta)
             }
-            let shown = AIMarkdownStripper.strip(
-                accumulated,
-                policy: markdownPolicy,
-                preservedConstructs: preservedConstructs
-            )
-            if AIStreamedPartial.isPublishable(shown, input: input) {
+            if let shown = screen.publishable(accumulated) {
                 firstTokenTracker.recordIfNeeded()
                 onPartial(shown)
             } else {
@@ -675,16 +715,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         }
 
         let trailing = parser.finish()
+        if parser.endedIncomplete { throw AITransformError.decodingFailure }
         if !trailing.isEmpty {
             for delta in trailing {
                 accumulated.append(delta)
             }
-            let shown = AIMarkdownStripper.strip(
-                accumulated,
-                policy: markdownPolicy,
-                preservedConstructs: preservedConstructs
-            )
-            if AIStreamedPartial.isPublishable(shown, input: input) {
+            if let shown = screen.publishable(accumulated) {
                 firstTokenTracker.recordIfNeeded()
                 onPartial(shown)
             } else {
@@ -814,7 +850,10 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .ollamaGenerate:
             body = [
                 "model": model,
-                "prompt": systemInstructions + "\n\n" + userPrompt,
+                // Separate fields: merged into one prompt, the instructions become part of the
+                // text the model continues.
+                "system": systemInstructions,
+                "prompt": userPrompt,
                 "stream": stream,
                 "options": [
                     "temperature": temperature
@@ -864,8 +903,15 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             struct Response: Decodable {
                 struct Message: Decodable { let content: String? }
                 let message: Message?
+                let doneReason: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case message
+                    case doneReason = "done_reason"
+                }
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  !LocalLLMErrorField.isLengthStop(parsed.doneReason),
                   let content = parsed.message?.content else {
                 throw AITransformError.decodingFailure
             }
@@ -873,8 +919,15 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .ollamaGenerate:
             struct Response: Decodable {
                 let response: String?
+                let doneReason: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case response
+                    case doneReason = "done_reason"
+                }
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  !LocalLLMErrorField.isLengthStop(parsed.doneReason),
                   let content = parsed.response else {
                 throw AITransformError.decodingFailure
             }
@@ -884,11 +937,18 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 struct Choice: Decodable {
                     struct Message: Decodable { let content: String? }
                     let message: Message?
+                    let finishReason: String?
+
+                    enum CodingKeys: String, CodingKey {
+                        case message
+                        case finishReason = "finish_reason"
+                    }
                 }
 
                 let choices: [Choice]
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
+                  !LocalLLMErrorField.isLengthStop(parsed.choices.first?.finishReason),
                   let content = parsed.choices.first?.message?.content else {
                 throw AITransformError.decodingFailure
             }
@@ -904,7 +964,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         preservedConstructs: AIMarkdownConstruct
     ) throws -> String {
         let strippedEcho = AIPromptEcho.stripped(
-            raw,
+            AIModelScaffolding.stripped(raw, input: input),
             input: input,
             phrases: AIPromptLeakGuard.phrases(for: kind)
         )

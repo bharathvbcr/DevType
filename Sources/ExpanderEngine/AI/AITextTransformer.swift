@@ -114,6 +114,19 @@ public enum AITransformError: Error, Equatable, Sendable {
     case egressBlocked(AIEgressBlockReason)
     case unknown(String)
 
+    /// Whether this failure condemns the text itself, so nothing already streamed may stay
+    /// on screen or be offered to Replace. The model answered, and the answer was rejected
+    /// as not being a transform of the selection. Transport and availability failures say
+    /// nothing about the text that arrived before them, so a useful partial survives those.
+    public var invalidatesPartial: Bool {
+        switch self {
+        case .refusal, .promptEcho, .languageDrift, .unexpectedRewrite:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// `ModelManagerServices.ModelManagerError` 1013, anywhere in the error's wrapped causes.
     ///
     /// Observed 2026-10-01 on macOS 27.0.1 as the leaf of
@@ -674,8 +687,13 @@ public enum AIPromptEcho: Sendable {
     /// "Proofread the text below." rather than the whole line.
     public static func phrases(framing: String) -> [String] {
         var found: Set<String> = []
-        for line in framing.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // Prompt literals are hard-wrapped, and a wrap is not a sentence end. Splitting on it
+        // registered fragments such as "stays as it is" as prompt text, and the strip then cut
+        // those ordinary words off the end of correct answers. Only a blank line separates.
+        for paragraph in framing.components(separatedBy: "\n\n") {
+            let trimmed = paragraph
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
             // Sentence terminators delimit echoable clauses; they are formatting, so
             // they never join two words of one phrase.
@@ -767,10 +785,16 @@ public enum AIPromptEcho: Sendable {
         phrases: [String]
     ) -> Bool {
         let inputNormalized = normalized(input)
-        let outputNormalized = normalized(output)
-        return phrases.contains { phrase in
-            !inputNormalized.contains(phrase) && outputNormalized.contains(phrase)
-        }
+        return contaminated(
+            normalizedOutput: normalized(output),
+            activePhrases: phrases.filter { !inputNormalized.contains($0) }
+        )
+    }
+
+    /// Whole words only: "retransform this text" does not quote "transform this text".
+    static func contaminated(normalizedOutput: String, activePhrases: [String]) -> Bool {
+        let padded = " " + normalizedOutput + " "
+        return activePhrases.contains { padded.contains(" " + $0 + " ") }
     }
 
     /// Cuts `phrase` off the start of `text`, or nil when it does not start with it.
@@ -804,6 +828,8 @@ public enum AIPromptEcho: Sendable {
             if accumulated.count >= phrase.count {
                 guard accumulated == phrase else { return nil }
                 var remainder = text[text.index(after: index)...]
+                // A phrase that ends mid-word is the author's longer word, not an echo.
+                if let next = remainder.first, next.isLetter || next.isNumber { return nil }
                 // The echo's own sentence period: consume only when terminal.
                 if remainder.first == "." {
                     let next = remainder.index(after: remainder.startIndex)
@@ -1775,6 +1801,12 @@ public actor AITextTransformer {
                 metrics: &metrics
             )
         } else if streamPartials {
+            let screen = AIStreamedPartialScreen(
+                kind: kind,
+                input: input,
+                markdownPolicy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
             let stream = session.streamResponse(to: Prompt(prompt), options: options)
             var lastText = ""
             for try await snapshot in stream {
@@ -1786,17 +1818,12 @@ public actor AITextTransformer {
                 // A useful partial is what the preview keeps, and Replace stays enabled
                 // on it when generation then fails for a reason other than refusal. A
                 // snapshot that already reads as refusal prose is not one of those:
-                // publishing it would let Replace inject the refusal. Withhold it (`nil`
-                // is ignored) and leave whatever is already on screen; the completion
-                // path clears a refusal. The gate sees the same stripped text the
-                // preview would show. It does not replace the screen below, which still
-                // runs after sanitize and strip so a fenced refusal still throws.
-                let shown = AIMarkdownStripper.strip(
-                    lastText,
-                    policy: markdownPolicy,
-                    preservedConstructs: preservedConstructs
-                )
-                if AIStreamedPartial.isPublishable(shown, input: input) {
+                // publishing it would let Replace inject the refusal, and the same goes for
+                // an echoed prompt or a wrong script. Withhold it (`nil` is ignored) and
+                // leave whatever is already on screen; the completion path clears rejected
+                // output. This does not replace the checks below, which still run after
+                // sanitize and strip so a fenced refusal still throws.
+                if let shown = screen.publishable(lastText) {
                     metrics.recordFirstTokenIfNeeded()
                     onPartial(shown)
                 } else {
@@ -1815,7 +1842,7 @@ public actor AITextTransformer {
         // and `sanitize`'s "did the input have one" test would misfire.
         let unwrapped = AITransformText.sanitize(
             AIPromptEcho.stripped(
-                raw,
+                AIModelScaffolding.stripped(raw, input: input),
                 input: input,
                 phrases: AIPromptLeakGuard.phrases(for: kind)
             ),

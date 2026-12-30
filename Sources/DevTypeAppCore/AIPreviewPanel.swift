@@ -134,9 +134,13 @@ enum AIPreviewPanel {
         availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
         speechController: VoiceSpeechController = .shared,
-        initialResult: String? = nil
+        initialResult: String? = nil,
+        superseding: AITransformDiscardHandle? = nil
     ) {
         if isOpen { close() }
+        // The compact bar's Expand hands over the request it abandoned, so a rerun here
+        // queues behind that unwind the same way a reopened preview does.
+        if let superseding { supersededHandle = superseding }
         let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         open(
             input: input,
@@ -939,9 +943,10 @@ private final class AIPreviewController: NSViewController {
     )
     /// The request whose partials the coalescer is currently carrying.
     private var partialGeneration: UInt64 = 0
-    /// Set when this generation failed as a refusal, so a partial that arrives after
-    /// the completion cannot put the refusal back on screen. Other failures do not set it.
-    private var refusalGeneration: UInt64?
+    /// Set when this generation's output was rejected (`invalidatesPartial`), so a partial
+    /// that arrives after the completion cannot put it back on screen. Other failures do
+    /// not set it.
+    private var rejectedGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
     private let intentContext: AppIntentContext?
@@ -1869,9 +1874,9 @@ private final class AIPreviewController: NSViewController {
 
     private func applyPartial(_ partial: String?, generation: UInt64) {
         guard isLive(generation), let partial else { return }
-        // A refusal completion already cleared this generation. A later snapshot must
-        // not put the refusal back; other failures still accept a late partial.
-        guard refusalGeneration != generation else { return }
+        // A rejected completion already cleared this generation. A later snapshot must
+        // not put that text back; other failures still accept a late partial.
+        guard rejectedGeneration != generation else { return }
         partialGeneration = generation
         partialCoalescer.offer(partial)
     }
@@ -1879,7 +1884,7 @@ private final class AIPreviewController: NSViewController {
     /// Applies the newest queued partial. Growth is appended to the text storage, which lays
     /// out only the new tail; a revision of earlier text replaces the view.
     private func showPartial(_ partial: String, isStreaming: Bool = true) {
-        guard isLive(partialGeneration), refusalGeneration != partialGeneration else { return }
+        guard isLive(partialGeneration), rejectedGeneration != partialGeneration else { return }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
             if !tail.isEmpty {
@@ -1907,10 +1912,11 @@ private final class AIPreviewController: NSViewController {
         // with no text, no spinner and nothing on the way.
         guard isLive(generation) else { return }
         // A success replaces the text with its exact result, so a queued partial is dropped.
-        // A failure other than refusal keeps the streamed text for Replace/Copy — and the
-        // newest partial may still be queued when the completion task overtakes the
-        // coalescer's turn. A refusal is not insertable: that partial is not shown, and
-        // anything already on screen is cleared. The error label stays.
+        // A transport or availability failure keeps the streamed text for Replace/Copy — and
+        // the newest partial may still be queued when the completion task overtakes the
+        // coalescer's turn. Output a guard rejected (refusal, prompt echo, language drift,
+        // unexpected rewrite) is not insertable: that partial is not shown, and anything
+        // already on screen is cleared. The error label stays.
         let unshownPartial = partialCoalescer.takePending()
         discardHandle = nil
 
@@ -1943,9 +1949,9 @@ private final class AIPreviewController: NSViewController {
                 postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
             }
         case .failure(let error):
-            if error == .refusal {
+            if error.invalidatesPartial {
                 speechSession.stop()
-                refusalGeneration = generation
+                rejectedGeneration = generation
                 resultText = ""
                 setPlainResultText("")
                 showingDiff = false

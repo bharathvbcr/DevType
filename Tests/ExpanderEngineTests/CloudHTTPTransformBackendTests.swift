@@ -368,6 +368,29 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
         }
         return (partialsBox.values, final)
     }
+
+    // MARK: - Fragments and reasoning
+
+    func testStreamParserFlagsTruncatedAndErroredStreams() {
+        let cases: [(CloudAIProvider, String)] = [
+            (.anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n"),
+            (.anthropic, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n"),
+            (.gemini, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n"),
+            (.openai, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n")
+        ]
+        for (provider, line) in cases {
+            var parser = CloudStreamParser(provider: provider)
+            XCTAssertEqual(parser.consume(Data(line.utf8)), [], line)
+            XCTAssertTrue(parser.endedIncomplete, line)
+        }
+    }
+
+    func testGeminiThoughtPartsAreNotTheAnswer() throws {
+        let body = "{\"candidates\":[{\"content\":{\"parts\":["
+            + "{\"text\":\"Thinking about it\",\"thought\":true},{\"text\":\"Hello.\"}]},"
+            + "\"finishReason\":\"STOP\"}]}"
+        XCTAssertEqual(try GeminiCloudAdapter.parseGeminiPayload(Data(body.utf8)).text, "Hello.")
+    }
 }
 
 private actor SpyBackend: AITransformBackend {
