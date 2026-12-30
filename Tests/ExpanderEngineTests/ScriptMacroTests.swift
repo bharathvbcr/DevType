@@ -423,7 +423,7 @@ final class ScriptMacroTests: XCTestCase {
 
         let template = "%filltext:name=Name:default=Ada% "
             + "%fillcond:name=Mode:default=Run%"
-            + "%fillbranch:Run%Out: %shell:printf 'hi-%s' \"$DEVTYPE_FILL_NAME\"%"
+            + "%fillbranch:Run%Out: {{shell:printf 'hi-%s' \"$DEVTYPE_FILL_NAME\"}}"
             + "%fillbranch:Skip%Plain: {{shell:printf 'should-not-run'}}"
             + "%fillbranch:None%No script"
             + "%fillcondend%"

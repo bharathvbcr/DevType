@@ -115,7 +115,7 @@ final class ScriptMacroDeliverySurfaceTests: XCTestCase {
 
         let template = "%filltext:name=Env:default=dev% "
             + "%fillcond:name=Action:default=Deploy%"
-            + "%fillbranch:Deploy%Deploy: %shell:printf 'env=%s' \"$DEVTYPE_FILL_ENV\"%"
+            + "%fillbranch:Deploy%Deploy: {{shell:printf 'env=%s' \"$DEVTYPE_FILL_ENV\"}}"
             + "%fillbranch:Audit%Audit: {{shell:printf 'audit-only'}}"
             + "%fillcondend%"
         let snippet = SnippetModel(title: "Deploy Helper", triggerKeyword: "", replacementText: template)
@@ -151,7 +151,7 @@ final class ScriptMacroDeliverySurfaceTests: XCTestCase {
         XCTAssertEqual(observedAllowInitialThirdApp, true)
         XCTAssertEqual(
             executedCommands.value,
-            [ScriptCommandDescriptor(kind: .shell, command: "printf 'env=%s' \"$DEVTYPE_FILL_ENV\"", syntax: .textExpander)]
+            [ScriptCommandDescriptor(kind: .shell, command: "printf 'env=%s' \"$DEVTYPE_FILL_ENV\"", syntax: .mustache)]
         )
         XCTAssertEqual(capturedFillInputs.value["Env"], "prod")
         XCTAssertEqual(capturedFillInputs.value["Action"], "Deploy")
@@ -401,11 +401,12 @@ final class ScriptMacroDeliverySurfaceTests: XCTestCase {
             gate: gate,
             preferenceEnabled: true,
             pendingMigration: { [] },
-            scriptCoordinator: coordinator
-        ) { result in
-            secretResult = result
-            secretExp.fulfill()
-        }
+            scriptCoordinator: coordinator,
+            completion: { result in
+                secretResult = result
+                secretExp.fulfill()
+            }
+        )
         waitForExpectations(timeout: 5)
 
         XCTAssertEqual(secretResult, .success(.secret(literalValue)))
