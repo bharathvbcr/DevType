@@ -264,10 +264,18 @@ extension AppDelegate {
             return
         }
         // An unclean exit with no validated .ips (Force Quit, kill, power loss, a debugger stop)
-        // is not a crash worth interrupting launch for. It stays in Diagnostics > Crash History.
+        // is not a crash worth interrupting launch for. However, macOS ReportCrash can finish
+        // writing the .ips shortly after a fast relaunch, so watch DiagnosticReports briefly
+        // before marking the incident handled.
         guard CrashReporterWindowController.shouldAutoPresent(
-            ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: incident)
+            ipsStatus: CrashBundleExporter.inspectIPSAttachment(
+                for: incident,
+                diagnosticReportsDirectory: crashReporterDiagnosticReportsDirectory
+            )
         ) else {
+            if incident.ipsFilename == nil, startLateCrashReportWatcherIfNeeded(for: incident) {
+                return
+            }
             deferredCrashIncident = nil
             UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
             DevTypeLog.app.info(
@@ -275,6 +283,7 @@ extension AppDelegate {
             )
             return
         }
+        stopLateCrashReportWatcher()
         if isOnboardingVisible || onboardingPresentationInFlight || isPermissionRecoveryVisible {
             deferredCrashIncident = incident
             DevTypeLog.app.info(
@@ -284,7 +293,48 @@ extension AppDelegate {
         }
         deferredCrashIncident = nil
         UncleanExitSentinel.markPendingCrashIncidentHandled(id: incident.id)
-        openCrashReporter(for: incident)
+        if let crashReporterPresenter {
+            crashReporterPresenter(incident)
+        } else {
+            openCrashReporter(for: incident)
+        }
+    }
+
+    /// Starts the short-lived `DiagnosticReports` watcher if this incident has not yet been
+    /// watched. Returns `true` when watching is active, or `false` when watcher setup is skipped
+    /// (for example, when `DiagnosticReports` is missing or unreadable).
+    func startLateCrashReportWatcherIfNeeded(for incident: CrashIncidentRecord) -> Bool {
+        if let activeWatcher = lateCrashReportWatcher, activeWatcher.incidentID == incident.id {
+            return true
+        }
+        guard watchedCrashIncidentID != incident.id else {
+            return false
+        }
+        watchedCrashIncidentID = incident.id
+        let incidentID = incident.id
+        guard let watcher = lateCrashReportWatcherFactory(incident, { [weak self] matchedIncident in
+            guard let self else { return }
+            self.lateCrashReportWatcher = nil
+            if let matchedIncident {
+                self.deferredCrashIncident = matchedIncident
+                self.presentCrashReporterIfNeeded()
+            } else {
+                self.deferredCrashIncident = nil
+                UncleanExitSentinel.markPendingCrashIncidentHandled(id: incidentID)
+                DevTypeLog.app.info(
+                    "[Diagnostics] late crash report watch window expired without a matching report"
+                )
+            }
+        }) else {
+            return false
+        }
+        lateCrashReportWatcher = watcher
+        return true
+    }
+
+    func stopLateCrashReportWatcher() {
+        lateCrashReportWatcher?.cancel()
+        lateCrashReportWatcher = nil
     }
 
     func openCrashReporter(for incident: CrashIncidentRecord) {
