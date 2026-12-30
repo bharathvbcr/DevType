@@ -124,6 +124,8 @@ extension AppDelegate {
                 }
             case .copy(let trigger):
                 performCopyURL(trigger: trigger, origin: origin)
+            case .subscribe(let urlString, let name):
+                performSubscribeURL(urlString: urlString, name: name, origin: origin)
             }
             return true
         }
@@ -190,6 +192,34 @@ extension AppDelegate {
                 title: loc.s("url.refuse.ambiguous"),
                 message: loc.s("url.refuse.ambiguous")
             )
+        }
+    }
+
+    /// Confirms the remote host and URL before starting any network fetch for `devtype://subscribe`.
+    private func performSubscribeURL(urlString: String, name: String?, origin: String?) {
+        DevTypeLog.app.info(
+            "\(DevTypeURLAudit.line(action: "subscribe", result: "needs-confirm", originBundleIdentifier: origin), privacy: .public)"
+        )
+        let host = URL(string: urlString)?.host ?? urlString
+        DevTypeAlert.confirm(
+            title: loc.s("url.confirm.subscribe.title"),
+            message: loc.s("url.confirm.subscribe.message", host, urlString),
+            confirmTitle: loc.s("url.confirm.subscribe.action")
+        ) { [weak self] in
+            Task { @MainActor in
+                do {
+                    _ = try await RemoteSubscriptionManager.shared.subscribe(
+                        urlString: urlString,
+                        displayName: name
+                    )
+                } catch {
+                    guard let self else { return }
+                    DevTypeAlert.warn(
+                        title: self.loc.s("url.confirm.subscribe.title"),
+                        message: error.localizedDescription
+                    )
+                }
+            }
         }
     }
 }
