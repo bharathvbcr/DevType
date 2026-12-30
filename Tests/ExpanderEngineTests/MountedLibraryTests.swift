@@ -421,6 +421,180 @@ final class MountedLibraryTests: XCTestCase {
         )
         XCTAssertEqual(resolvedRTFD?.standardizedFileURL, rtfdPkg.resolvingSymlinksInPath().standardizedFileURL)
     }
+
+    func testMountConflictDetectionPreviewAndResolutionRestoresLiveStatus() throws {
+        let (_, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let jsonURL = tempRoot.appendingPathComponent("SharedTeam/team.json")
+        let sharedID = UUID()
+        let groupID = UUID()
+        let localSnippet = SnippetModel(
+            id: sharedID,
+            title: ";deploy",
+            triggerKeyword: ";deploy",
+            replacementText: "Local Deploy"
+        )
+        let localGroup = SnippetGroup(id: groupID, name: "Team", snippets: [localSnippet])
+        try writeSingleJSON(at: jsonURL, groups: [localGroup])
+
+        let record = try coordinator.mount(url: jsonURL, displayName: "Shared Team", accessMode: .readWrite)
+        XCTAssertEqual(coordinator.mountStates().first?.status, .available)
+
+        // Simulate a concurrent Dropbox conflict copy.
+        let remoteSnippet = SnippetModel(
+            id: sharedID,
+            title: ";deploy",
+            triggerKeyword: ";deploy",
+            replacementText: "Remote Deploy"
+        )
+        let remoteGroup = SnippetGroup(id: groupID, name: "Team", snippets: [remoteSnippet])
+        let conflictURL = jsonURL.deletingLastPathComponent()
+            .appendingPathComponent("team (Teammate's conflicted copy 2026-12-29).json")
+        try writeSingleJSON(at: conflictURL, groups: [remoteGroup])
+
+        coordinator.reloadMount(id: record.id)
+
+        XCTAssertEqual(coordinator.mountStates().first?.status, .conflicted(versionCount: 1))
+        XCTAssertTrue(coordinator.mountedGroups().isEmpty)
+        XCTAssertEqual(coordinator.pendingConflicts(forMountID: record.id).count, 1)
+
+        let mergePreview = try XCTUnwrap(coordinator.previewThreeWayConflictMerge(forMountID: record.id))
+        XCTAssertEqual(mergePreview.conflictCount, 1)
+        XCTAssertNotNil(coordinator.previewConflictDiff(forMountID: record.id))
+
+        var listenerCallCount = 0
+        let token = coordinator.addChangeListener {
+            listenerCallCount += 1
+        }
+        defer { coordinator.removeChangeListener(token: token) }
+
+        let outcome = coordinator.resolveConflicts(
+            forMountID: record.id,
+            keeping: .selective([sharedID: .remote])
+        )
+        XCTAssertTrue(outcome.didAdopt)
+        XCTAssertGreaterThanOrEqual(listenerCallCount, 1)
+        XCTAssertEqual(coordinator.mountStates().first?.status, .available)
+        XCTAssertTrue(coordinator.pendingConflicts(forMountID: record.id).isEmpty)
+
+        let restoredGroups = coordinator.mountedGroups()
+        XCTAssertEqual(restoredGroups.count, 1)
+        XCTAssertEqual(restoredGroups[0].snippets.first?.replacementText, "Remote Deploy")
+    }
+
+    func testReadOnlyMountBlocksConflictResolutionAndBackupRestore() throws {
+        let (_, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let jsonURL = tempRoot.appendingPathComponent("ReadOnlyTeam/team.json")
+        let snippetID = UUID()
+        let groupID = UUID()
+        let original = SnippetGroup(
+            id: groupID,
+            name: "Subscribed",
+            snippets: [SnippetModel(id: snippetID, title: ";ro", triggerKeyword: ";ro", replacementText: "V1")]
+        )
+        try writeSingleJSON(at: jsonURL, groups: [original])
+
+        let record = try coordinator.mount(url: jsonURL, displayName: "Subscribed Team", accessMode: .readWrite)
+
+        // Create a backup by editing once while read-write, then switch to read-only.
+        let edited = SnippetGroup(
+            id: groupID,
+            name: "Subscribed",
+            snippets: [SnippetModel(id: snippetID, title: ";ro", triggerKeyword: ";ro", replacementText: "V2")]
+        )
+        let entry = try XCTUnwrap(coordinator.mountEntry(for: record.id))
+        let mountStore = try XCTUnwrap(entry.store)
+        XCTAssertTrue(mountStore.saveGroups([edited]).didSave)
+
+        let backups = coordinator.libraryBackups(forMountID: record.id)
+        let firstBackup = try XCTUnwrap(backups.first)
+
+        // Switch mount to read-only and inject a conflict copy.
+        try coordinator.setAccessMode(.readOnly, for: record.id)
+        let conflictURL = jsonURL.deletingLastPathComponent()
+            .appendingPathComponent("team (Other's conflicted copy 2026-12-29).json")
+        try writeSingleJSON(at: conflictURL, groups: [original])
+        coordinator.reloadMount(id: record.id)
+
+        XCTAssertEqual(coordinator.mountStates().first?.status, .conflicted(versionCount: 1))
+
+        let resolveOutcome = coordinator.resolveConflicts(forMountID: record.id, keeping: .local)
+        XCTAssertFalse(resolveOutcome.didAdopt)
+
+        let fullRestoreResult = coordinator.restoreLibrary(forMountID: record.id, fromBackup: firstBackup.url)
+        XCTAssertFalse(fullRestoreResult.didRestore)
+
+        let selectiveRestoreResult = coordinator.restoreSnippets(
+            forMountID: record.id,
+            fromBackup: firstBackup.url,
+            snippetIDs: [snippetID]
+        )
+        XCTAssertFalse(selectiveRestoreResult.didRestore)
+
+        // Conflict remains unresolved and disk file remains untouched.
+        XCTAssertEqual(coordinator.mountStates().first?.status, .conflicted(versionCount: 1))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: conflictURL.path))
+    }
+
+    func testPerMountBackupListPreviewAndFullAndSelectiveRestore() throws {
+        let (_, coordinator, _) = try makePrimaryAndCoordinator()
+
+        let jsonURL = tempRoot.appendingPathComponent("BackupTeam/team.json")
+        let snippetA = SnippetModel(id: UUID(), title: ";a", triggerKeyword: ";a", replacementText: "Alpha V1")
+        let snippetB = SnippetModel(id: UUID(), title: ";b", triggerKeyword: ";b", replacementText: "Beta V1")
+        let groupID = UUID()
+        let v1 = SnippetGroup(id: groupID, name: "Team", snippets: [snippetA, snippetB])
+        try writeSingleJSON(at: jsonURL, groups: [v1])
+
+        let record = try coordinator.mount(url: jsonURL, displayName: "Backup Team", accessMode: .readWrite)
+        XCTAssertTrue(coordinator.hasBackingStore(forMountID: record.id))
+        let backupDir = try XCTUnwrap(coordinator.backupDirectory(forMountID: record.id))
+        XCTAssertTrue(backupDir.path.contains("MountedLibraries/\(record.id.uuidString)/Backups"))
+
+        // Mutate via mount store to generate a rolling backup of V1.
+        let mountStore = try XCTUnwrap(coordinator.mountEntry(for: record.id)?.store)
+        let v2 = SnippetGroup(
+            id: groupID,
+            name: "Team",
+            snippets: [
+                SnippetModel(id: snippetA.id, title: ";a", triggerKeyword: ";a", replacementText: "Alpha V2"),
+                SnippetModel(id: snippetB.id, title: ";b", triggerKeyword: ";b", replacementText: "Beta V2")
+            ]
+        )
+        XCTAssertTrue(mountStore.saveGroups([v2]).didSave)
+
+        let backups = coordinator.libraryBackups(forMountID: record.id)
+        let v1Backup = try XCTUnwrap(backups.first)
+        let diff = try coordinator.previewBackupRestoreDiff(forMountID: record.id, fromBackup: v1Backup.url).get()
+        XCTAssertEqual(diff.modifiedCount, 2)
+
+        var listenerNotifications = 0
+        let token = coordinator.addChangeListener {
+            listenerNotifications += 1
+        }
+        defer { coordinator.removeChangeListener(token: token) }
+
+        // Selective restore only restores snippetA back to V1 while keeping snippetB at V2.
+        let selective = coordinator.restoreSnippets(
+            forMountID: record.id,
+            fromBackup: v1Backup.url,
+            snippetIDs: [snippetA.id]
+        )
+        XCTAssertTrue(selective.didRestore)
+        XCTAssertGreaterThanOrEqual(listenerNotifications, 1)
+
+        let afterSelective = coordinator.mountedGroups().flatMap(\.snippets)
+        XCTAssertEqual(afterSelective.first(where: { $0.id == snippetA.id })?.replacementText, "Alpha V1")
+        XCTAssertEqual(afterSelective.first(where: { $0.id == snippetB.id })?.replacementText, "Beta V2")
+
+        // Full restore restores both snippetA and snippetB to V1.
+        let full = coordinator.restoreLibrary(forMountID: record.id, fromBackup: v1Backup.url)
+        XCTAssertTrue(full.didRestore)
+        let afterFull = coordinator.mountedGroups().flatMap(\.snippets)
+        XCTAssertEqual(afterFull.first(where: { $0.id == snippetA.id })?.replacementText, "Alpha V1")
+        XCTAssertEqual(afterFull.first(where: { $0.id == snippetB.id })?.replacementText, "Beta V1")
+    }
 }
 
 private extension SnippetModel {

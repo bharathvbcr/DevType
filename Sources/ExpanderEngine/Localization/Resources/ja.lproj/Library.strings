@@ -581,6 +581,13 @@
 "library.diff.conflict.twoWayNotice" = "以前の同期スナップショットが見つかりません。項目ごとにローカル・リモート・両方保持を選択してください。";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
+"library.banner.resolve" = "解決…";
+"library.mountConflict.banner.single" = "「%@」で同期の競合 — %d件の未解決バージョンがあります。";
+"library.mountConflict.banner.multiple" = "「%@」および他%d件のマウント済みフォルダで同期の競合があります。";
+"library.mountConflict.title" = "同期の競合 — %@";
+"library.mountConflict.body" = "「%@」に%d件の未解決の競合バージョンがあります。採用するコピーを選択してください。";
+"library.diff.conflict.title.mount" = "同期の競合を確認 — %@";
+"library.diff.restore.title.mount" = "バックアップの復元を確認 — %@";
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
@@ -1084,6 +1091,7 @@
 /* MARK: - Mounted Shared & Subscribed Folders */
 "manager.sidebar.section.mountedFolders" = "共有・購読フォルダ";
 "mount.action.publishGroup" = "グループを共有フォルダに公開…";
+"mount.action.openPreferences" = "設定でマウント済みフォルダを管理…";
 "mount.action.unmount" = "フォルダのマウントを解除";
 "mount.badge.readOnly.tooltip" = "読み取り専用の購読フォルダ: %@";
 "mount.error.readOnly" = "「%@」は読み取り専用でマウントされています。編集するには環境設定で読み書き可能に切り替えてください。";
@@ -1100,6 +1108,12 @@
 "mount.publish.secretsOmitted.title" = "シークレットを除外しました";
 "mount.publish.title" = "グループを共有フォルダに公開";
 "mount.readOnly.title" = "読み取り専用の購読フォルダ";
+"mount.readOnly.resolvePrompt.title" = "書き込み権限が必要です";
+"mount.readOnly.resolvePrompt.message" = "「%@」は読み取り専用でマウントされています。同期の競合を解決してディスクに書き込むには、読み書きモードに切り替えてください。";
+"mount.readOnly.resolvePrompt.action" = "読み書きに切り替えて解決";
+"mount.readOnly.restorePrompt.title" = "書き込み権限が必要です";
+"mount.readOnly.restorePrompt.message" = "「%@」は読み取り専用でマウントされています。バックアップをディスクに復元するには、読み書きモードに切り替えてください。";
+"mount.readOnly.restorePrompt.action" = "読み書きに切り替えて復元";
 "mount.status.conflicted" = "%d 件の未解決の同期競合";
 "mount.status.disabled" = "無効";
 "mount.status.error" = "エラー";

@@ -581,6 +581,13 @@
 "library.diff.conflict.twoWayNotice" = "이전 동기화 스냅샷이 없습니다. 각 항목에 대해 로컬, 원격 또는 둘 다 유지를 선택하세요.";
 "library.banner.details" = "자세히…";
 "library.banner.dismiss" = "닫기";
+"library.banner.resolve" = "해결…";
+"library.mountConflict.banner.single" = "“%@”에서 동기화 충돌 — 해결되지 않은 버전 %d개.";
+"library.mountConflict.banner.multiple" = "“%@” 및 다른 마운트된 폴더 %d개에서 동기화 충돌이 발생했습니다.";
+"library.mountConflict.title" = "동기화 충돌 — %@";
+"library.mountConflict.body" = "“%@”에 해결되지 않은 동기화 충돌 버전이 %d개 있습니다. 유지할 복사본을 선택하세요.";
+"library.diff.conflict.title.mount" = "동기화 충돌 검토 — %@";
+"library.diff.restore.title.mount" = "백업 복원 검토 — %@";
 "export.title" = "스니펫 내보내기";
 "export.prompt" = "내보내기";
 "export.format" = "형식";
@@ -1084,6 +1091,7 @@
 /* MARK: - Mounted Shared & Subscribed Folders */
 "manager.sidebar.section.mountedFolders" = "공유 및 구독 폴더";
 "mount.action.publishGroup" = "그룹을 공유 폴더에 게시…";
+"mount.action.openPreferences" = "설정에서 마운트된 폴더 관리…";
 "mount.action.unmount" = "폴더 마운트 해제";
 "mount.badge.readOnly.tooltip" = "읽기 전용 구독 폴더: %@";
 "mount.error.readOnly" = "\"%@\"은(는) 읽기 전용으로 마운트되어 있습니다. 변경하려면 환경설정에서 읽기/쓰기로 전환하세요.";
@@ -1100,6 +1108,12 @@
 "mount.publish.secretsOmitted.title" = "비밀 항목 제외됨";
 "mount.publish.title" = "그룹을 공유 폴더에 게시";
 "mount.readOnly.title" = "읽기 전용 구독 폴더";
+"mount.readOnly.resolvePrompt.title" = "쓰기 권한이 필요합니다";
+"mount.readOnly.resolvePrompt.message" = "“%@” 폴더가 읽기 전용으로 마운트되어 있습니다. 동기화 충돌을 해결하고 디스크에 저장하려면 읽기/쓰기 모드로 전환하세요.";
+"mount.readOnly.resolvePrompt.action" = "읽기/쓰기로 전환 후 해결";
+"mount.readOnly.restorePrompt.title" = "쓰기 권한이 필요합니다";
+"mount.readOnly.restorePrompt.message" = "“%@” 폴더가 읽기 전용으로 마운트되어 있습니다. 이 백업을 디스크에 복원하려면 읽기/쓰기 모드로 전환하세요.";
+"mount.readOnly.restorePrompt.action" = "읽기/쓰기로 전환 후 복원";
 "mount.status.conflicted" = "해결되지 않은 동기화 충돌 %d건";
 "mount.status.disabled" = "비활성화됨";
 "mount.status.error" = "오류";

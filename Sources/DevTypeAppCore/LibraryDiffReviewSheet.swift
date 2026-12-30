@@ -51,6 +51,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         from window: NSWindow?,
         mode: Mode,
         diff: LibraryDiff,
+        targetDisplayName: String? = nil,
         onAction: @escaping (Action) -> Void
     ) {
         if presenter.isOpen { return }
@@ -58,6 +59,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         let vc = LibraryDiffReviewSheet(
             mode: mode,
             diff: diff,
+            targetDisplayName: targetDisplayName,
             onAction: onAction,
             onDismiss: { afterDismiss in
                 presenter.dismiss(afterDismiss: afterDismiss)
@@ -92,6 +94,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     let mode: Mode
     let diff: LibraryDiff
+    let targetDisplayName: String?
     private let onAction: (Action) -> Void
     private let onDismiss: (((() -> Void)?) -> Void)?
     private let loc = LocalizationManager.shared
@@ -153,8 +156,14 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     var sheetTitle: String {
         switch mode {
         case .conflictResolution:
+            if let targetDisplayName, !targetDisplayName.isEmpty {
+                return loc.s("library.diff.conflict.title.mount", targetDisplayName)
+            }
             return loc.s("library.diff.conflict.title")
         case .backupRestore:
+            if let targetDisplayName, !targetDisplayName.isEmpty {
+                return loc.s("library.diff.restore.title.mount", targetDisplayName)
+            }
             return loc.s("library.diff.restore.title")
         }
     }
@@ -177,11 +186,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     init(
         mode: Mode,
         diff: LibraryDiff,
+        targetDisplayName: String? = nil,
         onAction: @escaping (Action) -> Void,
         onDismiss: (((() -> Void)?) -> Void)? = nil
     ) {
         self.mode = mode
         self.diff = diff
+        self.targetDisplayName = targetDisplayName
         self.onAction = onAction
         self.onDismiss = onDismiss
         self.filterChipBar = AccessibleFilterChipBar<ChangeFilter>(
