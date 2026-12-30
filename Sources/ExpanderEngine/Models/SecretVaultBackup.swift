@@ -482,20 +482,18 @@ public enum SecretVaultBackup {
             if case .overwrite(let model, _) = action { return model.id }
             return nil
         }
-        let previousSnapshot: SecretStore.ValueSnapshot
-        do {
-            previousSnapshot = try resolvedSecretStore.snapshotVaultValues(for: overwrittenIDs)
-        } catch SecretStore.SnapshotError.unreadableValues {
-            throw VaultError.secretStoreWriteFailed
-        }
+        // An unreadable prior value does not stop an explicit overwrite: a damaged local vault is
+        // exactly when the backup is needed. It has nothing to put back, so a rollback leaves the
+        // staged value in place instead of deleting the entry.
+        let previousSnapshot = resolvedSecretStore.snapshotVaultValues(for: overwrittenIDs)
 
         var appliedActions: [PlannedAction] = []
         func rollbackValues() {
             for applied in appliedActions.reversed() {
                 switch applied {
-                case .overwrite(let model, _):
+                case .overwrite(let model, let value):
                     if let previous = previousSnapshot.values[model.id] {
-                        _ = resolvedSecretStore.store(previous, for: model.id)
+                        resolvedSecretStore.revertStagedValue(value, to: previous, for: model.id)
                     }
                 case .insert(let model, _), .duplicate(let model, _):
                     _ = resolvedSecretStore.remove(for: model.id)

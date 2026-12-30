@@ -268,33 +268,30 @@ public final class SecretStore {
         return resolved
     }
 
-    /// Result of a strict bulk snapshot lookup for transactional preflight and rollback.
+    /// Bulk snapshot of prior values for transactional writes and rollback. Every requested ID
+    /// lands in exactly one of the three sets.
     public struct ValueSnapshot: Equatable {
         /// Prior values for IDs that existed and were readable.
         public let values: [UUID: String]
         /// IDs confirmed absent from the backing store.
         public let absentIDs: Set<UUID>
+        /// IDs whose value may exist but could not be read (damaged archive, locked key). There is
+        /// nothing to put back for these, and they must never be mistaken for absent ones.
+        public let unreadableIDs: Set<UUID>
 
-        public init(values: [UUID: String], absentIDs: Set<UUID>) {
+        public init(values: [UUID: String], absentIDs: Set<UUID>, unreadableIDs: Set<UUID> = []) {
             self.values = values
             self.absentIDs = absentIDs
+            self.unreadableIDs = unreadableIDs
         }
     }
 
-    /// Value-free error for strict snapshot lookups. Carries only a count — never secret
-    /// values, titles, or UUIDs.
-    public enum SnapshotError: Error, Equatable {
-        case unreadableValues(count: Int)
-    }
-
-    /// Strict bulk value lookup for transactional preflight and rollback snapshots.
-    /// Distinguishes absent keys from unreadable keys and fails closed when any existing
-    /// secret cannot be read cleanly.
-    public func snapshotVaultValues(for ids: [UUID]) throws -> ValueSnapshot {
+    /// Bulk value lookup for transactional writes that keeps absent and unreadable IDs apart.
+    public func snapshotVaultValues(for ids: [UUID]) -> ValueSnapshot {
         var resolved: [UUID: String] = [:]
         var absent: Set<UUID> = []
+        var unreadable: Set<UUID> = []
         var seen: Set<UUID> = []
-        var unreadableCount = 0
         for id in ids {
             guard seen.insert(id).inserted else { continue }
             switch backing.lookupValue(account: Self.account(for: id)) {
@@ -303,13 +300,26 @@ public final class SecretStore {
             case .absent:
                 absent.insert(id)
             case .unreadable:
-                unreadableCount += 1
+                unreadable.insert(id)
             }
         }
-        guard unreadableCount == 0 else {
-            throw SnapshotError.unreadableValues(count: unreadableCount)
+        return ValueSnapshot(values: resolved, absentIDs: absent, unreadableIDs: unreadable)
+    }
+
+    /// Undoes one staged write, but only while the store still holds exactly what was staged. A
+    /// value the user saved in the meantime is newer than both and is left alone.
+    /// `previous == nil` removes the staged value. Callers hold an orphan-purge lease for `id`.
+    func revertStagedValue(_ staged: String, to previous: String?, for id: UUID) {
+        let revert = {
+            guard self.secret(for: id) == staged else { return }
+            if let previous {
+                _ = self.store(previous, for: id)
+            } else {
+                _ = self.remove(for: id)
+            }
         }
-        return ValueSnapshot(values: resolved, absentIDs: absent)
+        // Backings without a value transaction still get the comparison, just not atomically.
+        if !performExclusiveTransaction(revert) { revert() }
     }
 
     /// Durable storage for secret-sync deletion tombstones, sealed inside the local archive under
@@ -504,7 +514,7 @@ public final class SecretStore {
 public typealias SyncTombstoneMap = [String: [UUID: Date]]
 
 /// Outcome of a strict single-account value lookup that distinguishes absent keys from
-/// unreadable, locked, or corrupted keys so rollback preflight can fail closed.
+/// unreadable, locked, or corrupted keys, so rollback never deletes what it could not read.
 public enum SecretLookupResult: Equatable {
     case present(String)
     case absent
@@ -2687,6 +2697,11 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             diagnostics.record(.failed(errSecIO))
             return .unreadable
         case .unreadable:
+            // Same source as `value(account:)`: a keychain copy still reads. It is not
+            // consolidated here, because that would move the damaged archive aside.
+            if case .present(let value) = tier.lookupValue(account: account) {
+                return .present(value)
+            }
             diagnostics.note("secret read refused — archive unreadable", account: account)
             diagnostics.record(.failed(errSecIO))
             return .unreadable

@@ -121,6 +121,7 @@
 "secrets.syncVault.passphrase.unlock.message" = "Enter your secret sync passphrase to reconcile secrets from this .devtype package into your local vault.";
 "secrets.syncVault.enabled.toast" = "Encrypted secret sync enabled (%@ records)";
 "secrets.syncVault.unlocked.toast" = "Secrets reconciled (%@ records)";
+"secrets.syncVault.unreadable.note" = "unreadable, not synced: %@";
 "secrets.syncVault.synced.toast" = "Secrets synced (%@ records)";
 "secrets.syncVault.disable.title" = "Disable Encrypted Secret Sync?";
 "secrets.syncVault.disable.message" = "This removes secrets.syncvault from the .devtype package. Your local secrets on this Mac are not deleted.";

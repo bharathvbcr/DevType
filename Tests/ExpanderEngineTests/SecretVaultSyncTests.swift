@@ -901,6 +901,7 @@ final class SecretVaultSyncTests: XCTestCase {
             lock.lock(); defer { lock.unlock() }
             setAccounts.append(account)
             if failSetForAccounts.contains(account) { return errSecAuthFailed }
+            unreadableAccounts.remove(account)
             storage[account] = value
             return errSecSuccess
         }
@@ -929,7 +930,7 @@ final class SecretVaultSyncTests: XCTestCase {
         }
     }
 
-    func testApplyLocalChangesAbortsBeforeStagingWhenUpdatedSecretIsUnreadableAndNeverDeletesIt() throws {
+    func testFailedApplyNeverDeletesUpdatedSecretThatWasUnreadable() throws {
         defer { SecretSyncVault.resetSessionForTesting() }
         let t1 = Date(timeIntervalSince1970: 1_700_000_000)
         let t2 = Date(timeIntervalSince1970: 1_700_000_100)
@@ -939,21 +940,21 @@ final class SecretVaultSyncTests: XCTestCase {
         let updatedSecret = SecretModel(id: existingID, title: "Updated Remote", label: "v2", createdAt: t1, updatedAt: t2)
         let failingInsert = SecretModel(id: failingInsertID, title: "Failing Insert", label: "new", createdAt: t2, updatedAt: t2)
 
-        let backing = SyncRollbackProbeBackingStore(
-            seed: [existingID.uuidString: "local-prior-value"],
-            unreadableAccounts: [],
-            failSetForAccounts: [failingInsertID.uuidString]
-        )
+        let backing = SyncRollbackProbeBackingStore(failSetForAccounts: [failingInsertID.uuidString])
         let secretStore = SecretStore(backing: backing)
-        let fixture = try makePackage(named: "UnreadableUpdate", secretStore: secretStore, secrets: [(existingSecret, "local-prior-value")])
-
-        // Mark the existing secret unreadable before applyLocalChanges runs.
+        let fixture = try makePackage(
+            named: "UnreadableUpdate",
+            secretStore: secretStore,
+            secrets: [(existingSecret, "local-prior-value")]
+        )
         backing.unreadableAccounts.insert(existingID.uuidString)
-        let setCountBefore = backing.setAccounts.count
 
         let plan = SecretSyncVault.ReconciliationPlan(
-            inserts: [.live(secret: failingInsert, value: "insert-value")],
-            updates: [.live(secret: updatedSecret, value: "remote-v2-value")],
+            inserts: [],
+            updates: [
+                .live(secret: updatedSecret, value: "remote-v2-value"),
+                .live(secret: failingInsert, value: "insert-value")
+            ],
             deletes: [],
             mergedRecords: [
                 .live(secret: updatedSecret, value: "remote-v2-value"),
@@ -972,10 +973,154 @@ final class SecretVaultSyncTests: XCTestCase {
             XCTAssertEqual(error as? SecretSyncVault.SyncError, .secretStoreWriteFailed)
         }
 
-        XCTAssertEqual(backing.setAccounts.count, setCountBefore, "applyLocalChanges must abort before staging writes")
-        XCTAssertTrue(backing.deletedAccounts.isEmpty, "Unreadable updated secret must never be deleted on rollback")
+        XCTAssertFalse(backing.deletedAccounts.contains(existingID.uuidString))
         XCTAssertTrue(backing.contains(account: existingID.uuidString))
         XCTAssertEqual(fixture.snippetStore.loadSecrets().first?.title, "Existing Local")
+    }
+
+    func testUnreadableLocalSecretsAreRepairedOrReportedWithoutStoppingSync() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_200)
+        let passphrase = "unreadable-repair-passphrase"
+        let repairable = SecretModel(id: UUID(), title: "Repairable", label: "a", createdAt: t1, updatedAt: t1)
+        let localOnly = SecretModel(id: UUID(), title: "Local Only", label: "b", createdAt: t1, updatedAt: t1)
+        let locallyNewer = SecretModel(id: UUID(), title: "Locally Newer", label: "c", createdAt: t1, updatedAt: t2)
+        let healthy = SecretModel(id: UUID(), title: "Healthy", label: "d", createdAt: t1, updatedAt: t2)
+        var remoteOlder = locallyNewer
+        remoteOlder.updatedAt = t1
+
+        let backing = SyncRollbackProbeBackingStore()
+        let secretStore = SecretStore(backing: backing)
+        let fixture = try makePackage(
+            named: "UnreadableRepair",
+            secretStore: secretStore,
+            secrets: [(repairable, "x"), (localOnly, "x"), (locallyNewer, "x"), (healthy, "healthy-value")]
+        )
+        try SecretSyncVault.writeEncryptedVault(
+            SecretSyncVault.encrypt(
+                records: [
+                    .live(secret: repairable, value: "synced-value"),
+                    .live(secret: remoteOlder, value: "older-value")
+                ],
+                passphrase: passphrase,
+                iterations: SecretSyncVault.minimumIterations,
+                now: t1
+            ),
+            in: fixture.packageURL
+        )
+        let damaged = [repairable, localOnly, locallyNewer].map(\.id.uuidString)
+        backing.unreadableAccounts = Set(damaged)
+
+        let result = try SecretSyncVault.reconcileFromPackage(
+            at: fixture.packageURL,
+            passphrase: passphrase,
+            snippetStore: fixture.snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t3
+        )
+
+        XCTAssertEqual(result.updated, 1)
+        XCTAssertEqual(result.deleted, 0)
+        XCTAssertEqual(result.unreadable, 2)
+        XCTAssertEqual(secretStore.secret(for: repairable.id), "synced-value")
+        XCTAssertEqual(
+            backing.unreadableAccounts,
+            [localOnly.id.uuidString, locallyNewer.id.uuidString],
+            "A newer local record must not be replaced by an older synced copy"
+        )
+        XCTAssertTrue(backing.deletedAccounts.isEmpty)
+        XCTAssertEqual(fixture.snippetStore.loadSecrets().count, 4)
+
+        let published = try SecretSyncVault.decrypt(
+            SecretSyncVault.readEncryptedVault(in: fixture.packageURL),
+            passphrase: passphrase
+        )
+        XCTAssertEqual(
+            Set(published.records.map(\.id)),
+            Set([repairable.id, locallyNewer.id, healthy.id]),
+            "The healthy secret must still sync, and unreadable ones must not become deletions"
+        )
+        XCTAssertFalse(published.records.contains(where: \.isDeleted))
+    }
+
+    func testCompensatingRollbackKeepsEditsMadeWhilePublishing() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_200)
+        let passphrase = "concurrent-edit-passphrase"
+        let edited = SecretModel(id: UUID(), title: "Edited", label: "v1", createdAt: t1, updatedAt: t1)
+        let untouched = SecretModel(id: UUID(), title: "Untouched", label: "v1", createdAt: t1, updatedAt: t1)
+        let localNewer = SecretModel(id: UUID(), title: "Local Newer", label: "v1", createdAt: t1, updatedAt: t1)
+        let added = SecretModel(id: UUID(), title: "Added Meanwhile", label: "new", createdAt: t3, updatedAt: t3)
+
+        let backing = SyncRollbackProbeBackingStore()
+        let secretStore = SecretStore(backing: backing)
+        let fixture = try makePackage(
+            named: "ConcurrentEdit",
+            secretStore: secretStore,
+            secrets: [(edited, "edited-v1"), (untouched, "untouched-v1"), (localNewer, "local-only")]
+        )
+        var remoteEdited = edited
+        remoteEdited.title = "Edited Remote"
+        remoteEdited.updatedAt = t2
+        var remoteUntouched = untouched
+        remoteUntouched.title = "Untouched Remote"
+        remoteUntouched.updatedAt = t2
+        try SecretSyncVault.writeEncryptedVault(
+            SecretSyncVault.encrypt(
+                records: [
+                    .live(secret: remoteEdited, value: "edited-v2"),
+                    .live(secret: remoteUntouched, value: "untouched-v2")
+                ],
+                passphrase: passphrase,
+                iterations: SecretSyncVault.minimumIterations,
+                now: t2
+            ),
+            in: fixture.packageURL
+        )
+
+        SecretSyncVault.writeEncryptedVaultOverride = { _, _ in
+            _ = secretStore.store("added-value", for: added.id)
+            _ = secretStore.store("edited-v3", for: edited.id)
+            _ = fixture.snippetStore.mutateGroups { groups in
+                var document = SnippetDocument(groups: groups)
+                guard let index = document.secrets.firstIndex(where: { $0.id == edited.id }) else { return false }
+                document.secrets[index].title = "Edited By User"
+                document.secrets[index].updatedAt = t3
+                document.secrets.append(added)
+                groups = document.transactionGroups
+                return true
+            }
+            throw SecretSyncVault.SyncError.ioFailed
+        }
+
+        XCTAssertThrowsError(
+            try SecretSyncVault.reconcileFromPackage(
+                at: fixture.packageURL,
+                passphrase: passphrase,
+                snippetStore: fixture.snippetStore,
+                secretStore: secretStore,
+                iterations: SecretSyncVault.minimumIterations,
+                now: t3
+            )
+        ) { error in
+            XCTAssertEqual(error as? SecretSyncVault.SyncError, .ioFailed)
+        }
+
+        let titles = Dictionary(uniqueKeysWithValues: fixture.snippetStore.loadSecrets().map { ($0.id, $0.title) })
+        XCTAssertEqual(titles, [
+            edited.id: "Edited By User",
+            untouched.id: "Untouched",
+            localNewer.id: "Local Newer",
+            added.id: "Added Meanwhile"
+        ])
+        XCTAssertEqual(secretStore.secret(for: edited.id), "edited-v3")
+        XCTAssertEqual(secretStore.secret(for: untouched.id), "untouched-v1")
+        XCTAssertEqual(secretStore.secret(for: added.id), "added-value")
     }
 
     func testApplyAndPublishCompensatesLocalChangesAndDefersDeletesWhenRemoteVaultWriteFails() throws {
