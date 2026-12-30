@@ -1110,7 +1110,7 @@ final class RTFDRichTextTests: XCTestCase {
         doc.append(NSAttributedString(string: " %fillpart:name=Details:default=yes%%fillpopup:name=Tier:Pro:Free%%fillpartend%"))
 
         let rtfdFields = RTFDRichTextCompiler.fillFields(in: doc)
-        let parserFields = MacroParser.fillFields(in: doc.string)
+        let parserFields = MacroParser.fillFields(in: MacroParser.parse(doc.string))
         XCTAssertEqual(rtfdFields, parserFields)
     }
 
@@ -1131,7 +1131,7 @@ final class RTFDRichTextTests: XCTestCase {
 
         let fields = RTFDRichTextCompiler.fillFields(in: parent, richLookup: richLookup)
         XCTAssertEqual(fields.count, 1)
-        XCTAssertEqual(fields.first?.label, "Client")
+        XCTAssertEqual(fields.first?.name, "Client")
 
         let compiled = RTFDRichTextCompiler.compile(
             attributedString: parent,
