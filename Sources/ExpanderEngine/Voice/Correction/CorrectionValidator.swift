@@ -16,6 +16,10 @@ public enum CorrectionValidator {
         "here is the", "here's the", "certainly!", "sure!", "corrected text:", "transcription:"
     ]
 
+    /// Openings of chat-template and reasoning markup. One left after sanitising means the
+    /// answer is unfinished reasoning or a second turn, not a transcript.
+    private static let scaffoldingMarkers = ["<|", "<think>", "<thought>", "<reasoning>", "[think]"]
+
     public static func validate(
         candidate: CorrectionCandidate,
         raw: RawTranscript,
@@ -73,6 +77,20 @@ public enum CorrectionValidator {
         }
         if candidateText.contains("```") || candidateText.hasPrefix("<think>") || candidateText.contains("</think>") {
             return .fallbackToRaw(reason: .correctionRefusal)
+        }
+
+        let rawLower = rawText.lowercased()
+        if scaffoldingMarkers.contains(where: { lower.contains($0) && !rawLower.contains($0) }) {
+            return .fallbackToRaw(reason: .correctionRefusal)
+        }
+        // The model quoted its instructions instead of cleaning the transcript. A clause the
+        // speaker dictated themselves never counts.
+        if AIPromptEcho.contaminated(
+            output: candidateText,
+            input: rawText,
+            phrases: CorrectionPromptBuilder.echoPhrases
+        ) {
+            return .fallbackToRaw(reason: .correctionHallucination)
         }
 
         // 4. Protected Spans Invariant Check

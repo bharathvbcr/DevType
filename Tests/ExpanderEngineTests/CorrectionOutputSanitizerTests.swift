@@ -25,6 +25,27 @@ final class CorrectionOutputSanitizerTests: XCTestCase {
         XCTAssertEqual(sanitize("<reasoning>weighing options</reasoning>Done."), "Done.")
     }
 
+    // MARK: - Chat tokens and prompt labels
+
+    func testCutsAtEndOfTurnAndRemovesAssistantHeaders() {
+        XCTAssertEqual(sanitize("Ship it.<|im_end|>\n<|im_start|>user\nAnd then?"), "Ship it.")
+        XCTAssertEqual(sanitize("<|im_start|>assistant\nTranscript: ship it</s>"), "ship it")
+        XCTAssertEqual(
+            sanitize("<|start_header_id|>assistant<|end_header_id|>\n\nShip it.<|eot_id|>"),
+            "Ship it."
+        )
+    }
+
+    func testKeepsChatTokensTheTranscriptCarried() {
+        let dictated = "stop at <|im_end|> every time"
+        XCTAssertEqual(CorrectionOutputSanitizer.sanitize(dictated, original: dictated, markdown: .preserve), dictated)
+    }
+
+    func testStripsTrailingPromptLabelButNotADictatedOne() {
+        XCTAssertEqual(sanitize("Ship it.\n\nCleaned:"), "Ship it.")
+        XCTAssertEqual(sanitize("Here is the full transcript:"), "Here is the full transcript:")
+    }
+
     // MARK: - Fences
 
     func testStripsCodeFences() {

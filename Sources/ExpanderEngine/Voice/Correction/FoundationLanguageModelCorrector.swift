@@ -301,7 +301,16 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
                 corrected.append(contentsOf: chunks.dropFirst(corrected.count))
                 break
             }
-            guard let piece = await responder(instructions, chunk, request.deadline) else {
+            // The full-span prompt above only sizes the budget, as its upper bound.
+            let chunkInstructions = chunks.count == 1 ? instructions : CorrectionPromptBuilder.systemPrompt(
+                policy: request.policy,
+                protectedSpans: CorrectionPromptBuilder.spans(request.protectedSpans, mentionedIn: chunk),
+                locale: request.locale,
+                dictationLanguage: request.dictationLanguage
+            )
+            guard let piece = await responder(chunkInstructions, chunk, request.deadline),
+                  !CorrectionPromptBuilder.introducesForeignSpan(output: piece, chunk: chunk, spans: request.protectedSpans)
+            else {
                 fallbackChunks += 1
                 corrected.append(chunk)   // this chunk stays as spoken
                 continue

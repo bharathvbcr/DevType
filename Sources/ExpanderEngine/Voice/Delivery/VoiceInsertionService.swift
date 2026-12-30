@@ -119,6 +119,22 @@ public final class VoiceInsertionService {
         }
     }
 
+    /// What the last finished dictation put into a document.
+    public struct LastInsertion: Equatable, Sendable {
+        public let text: String
+        public let processIdentifier: Int32
+    }
+
+    /// Survives `beginSession`: "proofread final insertion" is itself a dictation, so by the
+    /// time it is parsed the session that typed the text is gone. Memory only.
+    public private(set) var lastInsertion: LastInsertion?
+
+    private func recordInsertion(into lease: TargetLease) {
+        let text = reconciler.ownedText
+        guard !text.isEmpty else { return }
+        lastInsertion = LastInsertion(text: text, processIdentifier: lease.processIdentifier)
+    }
+
     /// Clears all ownership. Called when a dictation starts, so a new session never
     /// believes it owns text left over from the last one.
     public func beginSession(targetLease: TargetLease? = nil) {
@@ -360,6 +376,7 @@ public final class VoiceInsertionService {
                 VoiceDiagnosticsRecorder.shared.record("deliver.suppressed", cumulative: trimmed, suppressed: true)
                 return result(.failed)
             }
+            recordInsertion(into: targetLease)
             return result(.settledUnverifiedPaste, length: reconciler.ownedText.count)
         }
         VoiceDiagnosticsRecorder.shared.record("deliver.final", cumulative: trimmed,
@@ -371,6 +388,7 @@ public final class VoiceInsertionService {
         switch outcome {
         case .succeeded, .degradedAXOnly, .postedUnverified:
             reconciler.commitBoundary()
+            recordInsertion(into: targetLease)
             let quality: DeliveryEvidenceQuality = outcome == .postedUnverified ? .settledUnverifiedPaste : .verifiedDirectAX
             return result(quality, length: reconciler.ownedText.count)
         case .refused, .failedSilent:

@@ -120,12 +120,16 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                 break
             }
 
+            // Naming another chunk's terms here would ask for text this chunk does not contain.
+            let spans = chunks.count == 1
+                ? request.protectedSpans
+                : CorrectionPromptBuilder.spans(request.protectedSpans, mentionedIn: chunk)
             let result = await AITextTransformer.shared.transform(
                 kind: kind,
                 input: chunk,
                 customInstructions: CorrectionPromptBuilder.systemPrompt(
                     policy: request.policy,
-                    protectedSpans: request.protectedSpans,
+                    protectedSpans: spans,
                     locale: request.locale,
                     dictationLanguage: request.dictationLanguage
                 )
@@ -143,7 +147,10 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                     markdown: .preserve
                 )
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                corrected.append(cleaned.isEmpty ? chunk : cleaned)
+                let isUsable = !cleaned.isEmpty && !CorrectionPromptBuilder.introducesForeignSpan(
+                    output: cleaned, chunk: chunk, spans: request.protectedSpans
+                )
+                corrected.append(isUsable ? cleaned : chunk)
             case .failure(let error):
                 DevTypeLog.voice.info("[Voice] \(self.kind.rawValue) pass declined: \(error.localizedDescription)")
                 corrected.append(chunk)   // this chunk stays as spoken

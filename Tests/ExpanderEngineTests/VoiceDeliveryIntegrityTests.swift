@@ -24,6 +24,31 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
         }
     }
 
+    /// "Proofread final insertion" is parsed in a later session, so the record has to outlive
+    /// `beginSession` and must not name text that never reached the document.
+    @MainActor
+    func testLastInsertionSurvivesTheNextSessionAndIgnoresFailedDelivery() async {
+        var outcome = PermissionCoordinator.InjectOutcome.postedUnverified
+        let service = VoiceInsertionService(submit: { _, completion in completion(outcome) })
+        let lease = TargetLease(bundleIdentifier: nil, processIdentifier: 0)
+        XCTAssertNil(service.lastInsertion)
+
+        service.beginSession()
+        _ = await service.deliver(text: "their going home", targetLease: lease,
+                                  sessionID: VoiceSessionID(), generation: SessionGeneration(rawValue: 1))
+        service.beginSession()
+        service.applyLiveSegment(SpeechSegment(segmentID: "command", text: "proofread final insertion"))
+        service.rollback()
+        XCTAssertEqual(service.lastInsertion?.text, "their going home")
+        XCTAssertEqual(service.lastInsertion?.processIdentifier, 0)
+
+        outcome = .failedSilent
+        service.beginSession()
+        _ = await service.deliver(text: "never landed", targetLease: lease,
+                                  sessionID: VoiceSessionID(), generation: SessionGeneration(rawValue: 2))
+        XCTAssertEqual(service.lastInsertion?.text, "their going home")
+    }
+
     @MainActor
     func testLiveRevisionsWaitForPriorEditInsteadOfSupersedingIt() async {
         var edits: [VoiceReconciledEdit] = []

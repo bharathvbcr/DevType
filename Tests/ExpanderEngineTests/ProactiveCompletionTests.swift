@@ -102,6 +102,101 @@ final class ProactiveCompletionContractAndAssemblerTests: XCTestCase {
         )
     }
 
+    func testSanitizeStripsLongAndRespacedEchoes() {
+        let typed = "The committee has reviewed every proposal that was submitted during the spring session and"
+        XCTAssertGreaterThan(typed.count, 64)
+        XCTAssertEqual(
+            ProactiveCompletionContract.sanitizeAndValidate(typed + " will vote soon.", prefix: typed + " "),
+            .success("will vote soon.")
+        )
+        let respaced = typed.uppercased().replacingOccurrences(of: " ", with: "  ")
+        XCTAssertEqual(
+            ProactiveCompletionContract.sanitizeAndValidate(respaced + " will vote soon.", prefix: typed + " "),
+            .success("will vote soon.")
+        )
+        // A shared run inside a word is not an echo.
+        XCTAssertEqual(
+            ProactiveCompletionContract.sanitizeAndValidate("thatched roofs", prefix: "we did that "),
+            .success("thatched roofs")
+        )
+    }
+
+    func testSanitizeRejectsRepeatFromTheMiddleOfThePrefix() {
+        XCTAssertEqual(
+            ProactiveCompletionContract.sanitizeAndValidate(
+                "The quarterly numbers look strong",
+                prefix: "The quarterly numbers look strong this year. We should "
+            ),
+            .failure(.repeatsPrefix)
+        )
+    }
+
+    func testSanitizeSeparatesContinuationFromTheTypedWord() {
+        let cases: [(prefix: String, raw: String, expected: String)] = [
+            ("send it", "to the team", " to the team"),
+            ("send it ", " to the team ", "to the team"),
+            ("Done.", "Then we go.", " Then we go."),
+            ("Done", ", then we go", ", then we go"),
+            ("send the quart", "quarterly report", "erly report"),
+            ("he said \"", "yes", "yes"),
+            ("meet at 5:", "30 sharp", "30 sharp"),
+            ("これは本", "です。", "です。")
+        ]
+        for item in cases {
+            XCTAssertEqual(
+                ProactiveCompletionContract.sanitizeAndValidate(item.raw, prefix: item.prefix),
+                .success(item.expected),
+                item.prefix
+            )
+        }
+    }
+
+    func testSanitizeRejectsTheReferenceSectionButNotItsContent() {
+        let context = ProactiveCompletionContext(
+            typedTail: "Best ",
+            effectivePrefix: "Best ",
+            bundleID: "com.apple.Notes",
+            windowTitle: "Release Notes Q3",
+            browserURL: "https://example.com/a",
+            snippetHints: [ProactiveCompletionSnippetHint(trigger: ";sig", body: "Best regards, the whole team")]
+        )
+        for leak in [
+            "app=com.apple.Notes",
+            "window=Release Notes Q3",
+            "url=https://example.com/a",
+            "- ;sig: Best regards, the"
+        ] {
+            XCTAssertEqual(
+                ProactiveCompletionContract.sanitizeAndValidate(leak, context: context),
+                .failure(.promptLeak),
+                leak
+            )
+        }
+        XCTAssertEqual(
+            ProactiveCompletionContract.sanitizeAndValidate("Best regards, the whole team", context: context),
+            .success("regards, the whole team")
+        )
+    }
+
+    /// The typed buffer spans fields and sent messages; the field does not.
+    func testReadableFieldWinsOverTheTypedBuffer() {
+        let cases: [(typed: String, field: String?, expected: String)] = [
+            ("sent message there", "Fresh note ", "Fresh note "),
+            ("old text\rHello wor", "Hello wo", "Hello wor"),
+            ("first\rHello world ", "Dear Bob,\nHello world ", "Dear Bob,\nHello world "),
+            ("sent message\rHel", nil, "Hel"),
+            ("sent message\r", nil, ""),
+            ("Hello world ", nil, "Hello world ")
+        ]
+        for item in cases {
+            XCTAssertEqual(
+                ProactiveCompletionContextAssembler.effectivePrefix(typedTail: item.typed, axPrefix: item.field),
+                item.expected,
+                item.typed
+            )
+        }
+    }
+
     func testNextWordChunkSplitsSequentially() {
         let first = ProactiveCompletionContract.nextWordChunk(from: "to the team tomorrow.")
         XCTAssertEqual(first.accepted, "to ")
@@ -274,6 +369,29 @@ final class ProactiveCompletionSchedulerAndRouterTests: XCTestCase {
         XCTAssertEqual(local3.callCount, 1)
     }
 
+    func testRouterSendsOnlyThePrefixAsInput() async {
+        let backend = ProactiveStubBackend(backendID: "apple", available: true, reply: "the attached diff.")
+        let router = AITransformRouter(
+            appleBackend: backend,
+            embeddedBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .appleIntelligence }
+        )
+        _ = await router.completeProactively(context: ProactiveCompletionContext(
+            typedTail: "Please review ",
+            effectivePrefix: "Please review ",
+            bundleID: "com.apple.Notes",
+            windowTitle: "Release Notes",
+            repetitionHints: ["please review the pull request"]
+        ))
+
+        XCTAssertEqual(backend.lastRequest?.input, "Please review ")
+        let instructions = backend.lastRequest?.instructions ?? ""
+        XCTAssertTrue(instructions.hasPrefix(ProactiveCompletionContract.systemInstructions))
+        XCTAssertTrue(instructions.contains("window=Release Notes"))
+        XCTAssertTrue(instructions.contains("please review the pull request"))
+    }
+
     func testRouterSingleFlightCancelsSupersededRequest() async {
         let context = ProactiveCompletionContext(
             typedTail: "Drafting update ",
@@ -412,7 +530,10 @@ private final class ProactiveStubBackend: AITransformBackend, @unchecked Sendabl
     private let lock = UnfairLock()
     private var _callCount = 0
 
+    private var _lastRequest: (input: String, instructions: String?)?
+
     var callCount: Int { lock.withLock { _callCount } }
+    var lastRequest: (input: String, instructions: String?)? { lock.withLock { _lastRequest } }
 
     init(backendID: String, available: Bool, reply: String) {
         self.backendID = backendID
@@ -433,7 +554,10 @@ private final class ProactiveStubBackend: AITransformBackend, @unchecked Sendabl
         completionQueue: DispatchQueue,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
-        lock.withLock { _callCount += 1 }
+        lock.withLock {
+            _callCount += 1
+            _lastRequest = (input, customInstructions)
+        }
         let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
         let handle = AITransformDiscardHandle(once: once)
         let text = reply
