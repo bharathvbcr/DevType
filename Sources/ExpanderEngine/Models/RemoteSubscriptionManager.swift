@@ -307,6 +307,11 @@ public final class RemoteSubscriptionManager {
     public static let shared = RemoteSubscriptionManager()
 
     public static let defaultMaxDownloadBytes = SnippetImporter.SnippetImportLimits.maxSourceFileBytes
+    /// Delay before an already overdue refresh runs, so launch and wake stay quiet and the
+    /// network has a moment to come up.
+    static let defaultOverdueRefreshDelay: TimeInterval = 30
+    /// Longest wait before retrying a scheduled refresh that failed (for example, offline at wake).
+    static let failedRefreshRetryInterval: TimeInterval = 3_600
     private static let snapshotFileName = "snapshot.json"
     private static let stagingDirectoryName = "staging"
 
@@ -316,6 +321,8 @@ public final class RemoteSubscriptionManager {
     private let transport: RemoteSubscriptionTransport
     private let maxDownloadBytes: Int
     private let resourceLimits: SnippetImporter.ResourceLimits
+    private let schedulerEnabled: Bool
+    private let overdueRefreshDelay: TimeInterval
     private let schedulerQueue = DispatchQueue(label: "devtype.remoteSubscriptions.scheduler", qos: .utility)
 
     private var cachedGroupsByID: [UUID: [SnippetGroup]] = [:]
@@ -324,7 +331,7 @@ public final class RemoteSubscriptionManager {
     private var scheduledTimers: [UUID: DispatchSourceTimer] = [:]
     private var changeListeners: [UUID: () -> Void] = [:]
 
-    public init(
+    public convenience init(
         registry: RemoteSubscriptionRegistry = .shared,
         subscriptionsRoot: URL = SupportDirectory.remoteSubscriptions,
         transport: RemoteSubscriptionTransport = URLSessionRemoteSubscriptionTransport(),
@@ -332,12 +339,34 @@ public final class RemoteSubscriptionManager {
         resourceLimits: SnippetImporter.ResourceLimits = .production,
         startScheduler: Bool = true
     ) {
+        self.init(
+            registry: registry,
+            subscriptionsRoot: subscriptionsRoot,
+            transport: transport,
+            maxDownloadBytes: maxDownloadBytes,
+            resourceLimits: resourceLimits,
+            startScheduler: startScheduler,
+            overdueRefreshDelay: Self.defaultOverdueRefreshDelay
+        )
+    }
+
+    init(
+        registry: RemoteSubscriptionRegistry,
+        subscriptionsRoot: URL,
+        transport: RemoteSubscriptionTransport,
+        maxDownloadBytes: Int,
+        resourceLimits: SnippetImporter.ResourceLimits,
+        startScheduler: Bool,
+        overdueRefreshDelay: TimeInterval
+    ) {
         self.registry = registry
         self.subscriptionsRoot = subscriptionsRoot
         self.transport = transport
         self.maxDownloadBytes = maxDownloadBytes
         self.resourceLimits = resourceLimits
-        bootstrapFromRegistry(startScheduler: startScheduler)
+        self.schedulerEnabled = startScheduler
+        self.overdueRefreshDelay = overdueRefreshDelay
+        bootstrapFromRegistry()
     }
 
     deinit {
@@ -397,7 +426,7 @@ public final class RemoteSubscriptionManager {
 
     // MARK: - Bootstrap & Scheduling
 
-    private func bootstrapFromRegistry(startScheduler: Bool) {
+    private func bootstrapFromRegistry() {
         let records = registry.records()
         for record in records {
             if let loaded = loadSnapshotGroups(for: record.id) {
@@ -405,29 +434,65 @@ public final class RemoteSubscriptionManager {
                 cachedGroupsByID[record.id] = loaded
                 lock.unlock()
             }
-            if startScheduler {
-                rescheduleTimer(for: record)
-            }
+            rescheduleTimer(for: record)
         }
     }
 
-    private func rescheduleTimer(for record: RemoteSubscriptionRecord) {
-        cancelTimer(for: record.id)
+    /// Seconds until `record` is next due, measured from its persisted `lastAttemptAt` so the
+    /// schedule survives relaunch. Returns `nil` when it never refreshes automatically.
+    static func nextRefreshDelay(
+        for record: RemoteSubscriptionRecord,
+        now: Date = Date(),
+        overdueDelay: TimeInterval = defaultOverdueRefreshDelay
+    ) -> TimeInterval? {
         guard record.isEnabled, let interval = record.refreshInterval.timeInterval else {
+            return nil
+        }
+        guard let lastAttemptAt = record.lastAttemptAt else {
+            return overdueDelay
+        }
+        var wait = interval
+        if case .failed = record.syncStatus {
+            wait = min(interval, failedRefreshRetryInterval)
+        }
+        let remaining = lastAttemptAt.addingTimeInterval(wait).timeIntervalSince(now)
+        // The upper bound covers a system clock that was moved backwards.
+        return min(max(remaining, overdueDelay), wait)
+    }
+
+    private func rescheduleTimer(for record: RemoteSubscriptionRecord) {
+        guard schedulerEnabled,
+              let delay = Self.nextRefreshDelay(for: record, overdueDelay: overdueRefreshDelay) else {
+            cancelTimer(for: record.id)
             return
         }
+        // One shot on the wall clock, which also advances while the Mac sleeps. `refresh(id:)`
+        // schedules the next one.
         let timer = DispatchSource.makeTimerSource(queue: schedulerQueue)
-        let leeway = DispatchTimeInterval.seconds(min(60, max(5, Int(interval / 10))))
-        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+        let leeway = DispatchTimeInterval.milliseconds(Int(min(60, delay / 10) * 1_000))
+        timer.schedule(wallDeadline: .now() + delay, leeway: leeway)
         let subscriptionID = record.id
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.triggerBackgroundRefresh(id: subscriptionID)
         }
         lock.lock()
-        scheduledTimers[record.id] = timer
+        let previous = scheduledTimers.updateValue(timer, forKey: record.id)
         lock.unlock()
+        previous?.cancel()
         timer.resume()
+    }
+
+    /// Schedules the next automatic refresh after an attempt. Uses the attempt's own timestamp and
+    /// status, so a registry that could not be saved does not make the subscription look overdue.
+    private func rescheduleTimer(after outcome: RemoteSubscriptionRefreshOutcome, id: UUID) {
+        guard var current = registry.record(id: id) else { return }
+        switch outcome {
+        case .updated(let attempted), .notModified(let attempted), .failed(let attempted, _):
+            current.lastAttemptAt = attempted.lastAttemptAt
+            current.syncStatus = attempted.syncStatus
+        }
+        rescheduleTimer(for: current)
     }
 
     private func cancelTimer(for id: UUID) {
@@ -438,6 +503,12 @@ public final class RemoteSubscriptionManager {
     }
 
     private func triggerBackgroundRefresh(id: UUID) {
+        // The timer can fire just after the subscription was disabled, removed, or made manual.
+        guard let record = registry.record(id: id),
+              record.isEnabled,
+              record.refreshInterval.timeInterval != nil else {
+            return
+        }
         lock.lock()
         if refreshingIDs.contains(id) {
             lock.unlock()
@@ -567,7 +638,12 @@ public final class RemoteSubscriptionManager {
         )
 
         do {
-            _ = try registry.add(record)
+            let (stored, inserted) = try registry.add(record)
+            guard inserted else {
+                // Another subscribe to the same URL finished first; keep only its record.
+                cleanupSubscriptionDirectory(for: id)
+                return stored
+            }
         } catch {
             cleanupSubscriptionDirectory(for: id)
             throw error
@@ -585,11 +661,18 @@ public final class RemoteSubscriptionManager {
 
     /// Refreshes a single subscription using conditional HTTP headers (`If-None-Match` / `If-Modified-Since`).
     ///
-    /// On `304 Not Modified`, skips re-parsing and preserves the active snapshot.
+    /// The headers are only sent while a readable snapshot is cached, so a lost or corrupt one is
+    /// downloaded again. On `304 Not Modified`, skips re-parsing and preserves the active snapshot.
     /// On download or validation failure, discards the staged download, preserves the active
     /// snapshot, records the error in the registry, and notifies listeners.
     @discardableResult
     public func refresh(id: UUID) async -> RemoteSubscriptionRefreshOutcome {
+        let outcome = await performRefresh(id: id)
+        rescheduleTimer(after: outcome, id: id)
+        return outcome
+    }
+
+    private func performRefresh(id: UUID) async -> RemoteSubscriptionRefreshOutcome {
         guard var record = registry.record(id: id) else {
             let placeholder = RemoteSubscriptionRecord(id: id, urlString: "")
             return .failed(placeholder, .subscriptionNotFound)
@@ -606,12 +689,13 @@ public final class RemoteSubscriptionManager {
         setRefreshing(true, for: id)
         defer { setRefreshing(false, for: id) }
 
+        let hasReadableSnapshot = loadSnapshotGroups(for: id)?.isEmpty == false
         let response: RemoteSubscriptionFetchResponse
         do {
             response = try await transport.fetch(
                 url: validatedURL,
-                etag: record.etag,
-                lastModified: record.lastModified,
+                etag: hasReadableSnapshot ? record.etag : nil,
+                lastModified: hasReadableSnapshot ? record.lastModified : nil,
                 maxBytes: maxDownloadBytes
             )
         } catch let error as RemoteSubscriptionError {
@@ -629,6 +713,12 @@ public final class RemoteSubscriptionManager {
         let now = Date()
         switch response {
         case .notModified(let newETag, let newLastModified):
+            guard hasReadableSnapshot else {
+                return recordRefreshFailure(
+                    record: record,
+                    error: .malformedPayload("Unexpected 304 Not Modified without a cached snapshot")
+                )
+            }
             if let newETag, !newETag.isEmpty {
                 record.etag = newETag
             }
@@ -658,8 +748,9 @@ public final class RemoteSubscriptionManager {
                     return .failed(record, .subscriptionNotFound)
                 }
                 current.sourceKind = normalized.sourceKind
-                current.etag = newETag ?? current.etag
-                current.lastModified = newLastModified ?? current.lastModified
+                // Validators must describe this download, so older ones are never kept.
+                current.etag = newETag
+                current.lastModified = newLastModified
                 current.lastAttemptAt = now
                 current.lastSyncedAt = now
                 current.syncStatus = .synced

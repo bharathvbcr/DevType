@@ -397,6 +397,149 @@ final class RemoteSubscriptionManagerTests: XCTestCase {
         XCTAssertEqual(manager.subscribedGroups().flatMap(\.snippets).first?.replacementText, "Version 2")
     }
 
+    func testNextRefreshIsMeasuredFromPersistedLastAttempt() async throws {
+        let transport = StubTransport()
+        let (manager, registryURL, _) = makeManager(transport: transport)
+        let url = "https://example.com/daily.json"
+        let payload = try makeJSONLibraryData(groups: [
+            SnippetGroup(name: "Daily", snippets: [SnippetModel(title: "D", triggerKeyword: ";d", replacementText: "Daily")])
+        ])
+        transport.setHandler(for: url) { req in
+            .downloaded(data: payload, contentType: "application/json", etag: nil, lastModified: nil, finalURL: req.url)
+        }
+        let subscribed = try await manager.subscribe(urlString: url, refreshInterval: .daily)
+
+        // A relaunch reads the registry from disk.
+        var record = try XCTUnwrap(RemoteSubscriptionRegistry(fileURL: registryURL).record(id: subscribed.id))
+        let lastAttempt = try XCTUnwrap(record.lastAttemptAt)
+        func delay(after elapsed: TimeInterval) -> TimeInterval? {
+            RemoteSubscriptionManager.nextRefreshDelay(
+                for: record,
+                now: lastAttempt.addingTimeInterval(elapsed),
+                overdueDelay: 30
+            )
+        }
+
+        XCTAssertEqual(try XCTUnwrap(delay(after: 20 * 3_600)), 4 * 3_600, accuracy: 1)
+        XCTAssertEqual(delay(after: 3 * 86_400), 30, "An overdue pack refreshes soon after launch or wake")
+        XCTAssertEqual(delay(after: -10 * 86_400), 86_400, "A clock moved backwards never waits longer than one interval")
+
+        record.syncStatus = .failed("offline")
+        XCTAssertEqual(try XCTUnwrap(delay(after: 0)), 3_600, accuracy: 1)
+
+        record.refreshInterval = .manual
+        XCTAssertNil(delay(after: 3 * 86_400))
+        record.refreshInterval = .daily
+        record.isEnabled = false
+        XCTAssertNil(delay(after: 3 * 86_400))
+    }
+
+    func testOverdueSubscriptionRefreshesAfterRelaunch() async throws {
+        let transport = StubTransport()
+        let url = "https://example.com/overdue.json"
+        let payload = try makeJSONLibraryData(groups: [
+            SnippetGroup(name: "Overdue", snippets: [SnippetModel(title: "O", triggerKeyword: ";o", replacementText: "Fresh")])
+        ])
+        transport.setHandler(for: url) { req in
+            .downloaded(data: payload, contentType: "application/json", etag: nil, lastModified: nil, finalURL: req.url)
+        }
+        let registry = RemoteSubscriptionRegistry(fileURL: tempRoot.appendingPathComponent("remote-subscriptions.json"))
+        let staleAttempt = Date(timeIntervalSinceNow: -2 * 86_400)
+        let record = RemoteSubscriptionRecord(
+            urlString: url,
+            refreshInterval: .daily,
+            syncStatus: .synced,
+            lastAttemptAt: staleAttempt
+        )
+        try registry.add(record)
+
+        let refreshed = expectation(description: "overdue subscription refreshes without a manual request")
+        refreshed.assertForOverFulfill = false
+        let manager = RemoteSubscriptionManager(
+            registry: registry,
+            subscriptionsRoot: tempRoot.appendingPathComponent("RemoteSubscriptions", isDirectory: true),
+            transport: transport,
+            maxDownloadBytes: RemoteSubscriptionManager.defaultMaxDownloadBytes,
+            resourceLimits: .production,
+            startScheduler: true,
+            overdueRefreshDelay: 0.5
+        )
+        manager.addChangeListener {
+            if registry.record(id: record.id)?.lastSyncedAt != nil {
+                refreshed.fulfill()
+            }
+        }
+        await fulfillment(of: [refreshed], timeout: 10)
+
+        XCTAssertEqual(manager.subscribedGroups().flatMap(\.snippets).first?.replacementText, "Fresh")
+        XCTAssertGreaterThan(try XCTUnwrap(registry.record(id: record.id)?.lastAttemptAt), staleAttempt)
+        try manager.unsubscribe(id: record.id)
+    }
+
+    func testRefreshRestoresLostOrCorruptSnapshotInsteadOfSendingValidators() async throws {
+        let transport = StubTransport()
+        let (manager, _, _) = makeManager(transport: transport)
+        let url = "https://example.com/lost.json"
+        let payload = try makeJSONLibraryData(groups: [
+            SnippetGroup(name: "Lost", snippets: [SnippetModel(title: "L", triggerKeyword: ";l", replacementText: "Restored")])
+        ])
+        // Behaves like a real server: 304 whenever the current ETag is presented.
+        transport.setHandler(for: url) { req in
+            if req.etag == "\"l1\"" {
+                return .notModified(etag: "\"l1\"", lastModified: nil)
+            }
+            return .downloaded(data: payload, contentType: "application/json", etag: "\"l1\"", lastModified: nil, finalURL: req.url)
+        }
+        let record = try await manager.subscribe(urlString: url)
+        let snapshotURL = manager.snapshotFileURL(for: record.id)
+
+        for damage in ["deleted", "corrupt"] {
+            if damage == "deleted" {
+                try FileManager.default.removeItem(at: snapshotURL)
+            } else {
+                try Data("{ not json".utf8).write(to: snapshotURL)
+            }
+            // A relaunched manager has no in-memory copy to fall back on.
+            let relaunched = makeManager(transport: transport).manager
+            XCTAssertTrue(relaunched.subscribedGroups().isEmpty, damage)
+
+            let outcome = await relaunched.refresh(id: record.id)
+            guard case .updated = outcome else {
+                return XCTFail("Expected a full download after \(damage) snapshot, got \(outcome)")
+            }
+            XCTAssertNil(transport.requests().last?.etag, damage)
+            XCTAssertEqual(relaunched.subscribedGroups().flatMap(\.snippets).first?.replacementText, "Restored", damage)
+        }
+
+        // With the snapshot back, the validators are used again.
+        let outcome = await makeManager(transport: transport).manager.refresh(id: record.id)
+        guard case .notModified = outcome else {
+            return XCTFail("Expected .notModified, got \(outcome)")
+        }
+    }
+
+    func testRacingSubscribeToSameURLKeepsOnlyTheFirstRecord() async throws {
+        let transport = StubTransport()
+        let (manager, _, subscriptionsRoot) = makeManager(transport: transport)
+        let url = "https://example.com/race.json"
+        let payload = try makeJSONLibraryData(groups: [
+            SnippetGroup(name: "Race", snippets: [SnippetModel(title: "R", triggerKeyword: ";r", replacementText: "Race")])
+        ])
+        let winner = RemoteSubscriptionRecord(urlString: url, displayName: "Winner")
+        transport.setHandler(for: url) { req in
+            // Another subscribe registers the URL while this download is in flight.
+            try manager.registry.add(winner)
+            return .downloaded(data: payload, contentType: "application/json", etag: nil, lastModified: nil, finalURL: req.url)
+        }
+
+        let returned = try await manager.subscribe(urlString: url, displayName: "Loser")
+
+        XCTAssertEqual(returned.id, winner.id)
+        XCTAssertEqual(manager.registry.records().map(\.id), [winner.id])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: subscriptionsRoot.path)
+        XCTAssertEqual(leftovers, [], "The losing subscribe must not leave an orphaned folder")
+    }
+
     func testMalformedArchivePathTraversalAndOversizedPayloadPreserveActiveSnapshot() async throws {
         let transport = StubTransport()
         let (manager, _, _) = makeManager(transport: transport, maxDownloadBytes: 8_192)

@@ -987,7 +987,7 @@
 "prefs.permissions.relaunch.detail" = "システム設定で DevType がすでにオンになっている場合は、DevType を再起動してください。";
 "prefs.voice.mic.test.help" = "10秒間、音を確認します。押してから話してください。録音も保存もされません。";
 "prefs.subscriptions.card" = "URL サブスクリプション";
-"prefs.subscriptions.note" = "DevType JSON、Espanso YAML、CSV、または .zip アーカイブ形式の読み取り専用 HTTPS スニペットセットを購読します。ダウンロード内容はステージングで検証されてからキャッシュ済みスナップショットを更新し、シークレットは取り込まれません。";
+"prefs.subscriptions.note" = "DevType JSON、Espanso YAML、CSV、または .zip アーカイブ形式の読み取り専用 HTTPS スニペットセットを購読します。ダウンロード内容はステージングで検証されてからキャッシュ済みスナップショットを更新し、シークレットは取り込まれません。DevType は選択した更新間隔で自動的にサーバーへ接続し、更新に失敗した場合は約1時間ごとに再試行します。自動接続を行わない場合は「手動のみ」を選択してください。";
 "prefs.subscriptions.add" = "URL を追加…";
 "prefs.subscriptions.refreshAll" = "すべて更新";
 "prefs.subscriptions.empty" = "リモート URL サブスクリプションはまだ追加されていません。";

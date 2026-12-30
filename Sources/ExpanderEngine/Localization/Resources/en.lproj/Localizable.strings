@@ -177,7 +177,7 @@
 "url.confirm.dictation.title" = "Toggle Smart Dictation?";
 "url.confirm.dictation.message" = "DevType will start or stop dictation after you confirm.";
 "url.confirm.subscribe.title" = "Subscribe to Remote Snippet URL?";
-"url.confirm.subscribe.message" = "DevType will download and activate read-only snippets from %@:\n\n%@\n\nNo network request is made until you confirm.";
+"url.confirm.subscribe.message" = "DevType will download and activate read-only snippets from %@:\n\n%@\n\nNo network request is made until you confirm. After that, DevType contacts this server automatically once a day. You can change the schedule or unsubscribe in Preferences → Snippets.";
 "url.confirm.subscribe.action" = "Subscribe";
 "subscription.error.invalidURL" = "Enter a valid HTTPS URL.";
 "subscription.error.nonHTTPS" = "Only https:// URLs are supported for remote subscriptions.";

@@ -151,7 +151,7 @@
 "url.confirm.dictation.title" = "スマートディクテーションを切り替えますか？";
 "url.confirm.dictation.message" = "確認すると DevType がディクテーションを開始または停止します。";
 "url.confirm.subscribe.title" = "リモートスニペット URL を購読しますか？";
-"url.confirm.subscribe.message" = "DevType は %@ から読み取り専用スニペットをダウンロードして有効にします：\n\n%@\n\n確認するまでネットワーク通信は行われません。";
+"url.confirm.subscribe.message" = "DevType は %@ から読み取り専用スニペットをダウンロードして有効にします：\n\n%@\n\n確認するまでネットワーク通信は行われません。確認後、DevType は1日1回このサーバーへ自動的に接続します。更新間隔の変更や購読解除は「環境設定 → スニペット」で行えます。";
 "url.confirm.subscribe.action" = "購読";
 "subscription.error.invalidURL" = "有効な HTTPS URL を入力してください。";
 "subscription.error.nonHTTPS" = "リモートサブスクリプションには https:// の URL のみ使用できます。";

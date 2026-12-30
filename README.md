@@ -93,7 +93,7 @@ These five global shortcuts are configurable in **Preferences → Hotkeys**, whi
 
 Trigger matching and deterministic text tools run locally. Apple Foundation Models actions use the on-device system model. DevType has no analytics or automatic update installation.
 
-Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
+Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive transcript text over loopback; model setup downloads assets; update checks contact GitHub; URL snippet subscriptions contact the server you chose on a schedule; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
 
 Secret copies clear after 90 seconds only if DevType still owns the clipboard. Concealment markers request exclusion from compatible clipboard managers; they cannot prevent another app from retaining a copy. [Secrets design and limits →](SECRETS.md)
 

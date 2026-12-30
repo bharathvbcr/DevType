@@ -992,7 +992,7 @@
 "prefs.permissions.relaunch.detail" = "If DevType is already on in System Settings, relaunch DevType.";
 "prefs.voice.mic.test.help" = "Listens for 10 seconds. Speak after you press it. Nothing is recorded or saved.";
 "prefs.subscriptions.card" = "URL Subscriptions";
-"prefs.subscriptions.note" = "Subscribe to read-only HTTPS snippet sets in DevType JSON, Espanso YAML, CSV, or .zip archive formats. Downloads are validated in staging before updating your cached snapshot, and secrets are never imported.";
+"prefs.subscriptions.note" = "Subscribe to read-only HTTPS snippet sets in DevType JSON, Espanso YAML, CSV, or .zip archive formats. Downloads are validated in staging before updating your cached snapshot, and secrets are never imported. DevType contacts the server automatically on the schedule you choose, and retries a failed refresh about every hour. Choose Manual Only to prevent automatic requests.";
 "prefs.subscriptions.add" = "Add URL…";
 "prefs.subscriptions.refreshAll" = "Refresh All";
 "prefs.subscriptions.empty" = "No remote URL subscriptions added yet.";
