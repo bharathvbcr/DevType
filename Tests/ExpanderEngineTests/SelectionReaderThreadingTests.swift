@@ -270,4 +270,62 @@ final class SelectionReaderThreadingTests: XCTestCase {
         XCTAssertEqual(recorder.count("clipboardCapture"), 0)
         XCTAssertEqual(recorder.ipcOnMain, [])
     }
+
+    /// Clipboard fallback and live AX reads must carry the selection-owning `sourcePID` on
+    /// `SelectionReader.Result` and forward it into `SelectionReplacement`, without touching
+    /// main-only APIs off the main thread.
+    func testExplicitReadsPopulateSourcePIDForClipboardFallbackAndLiveAX() {
+        // 1. Clipboard fallback carries frontmostPID into Result and SelectionReplacement.
+        let copyRecorder = Recorder()
+        let copyOutcome = read(copyRecorder)
+        assertCopyTierRan(copyOutcome, copyRecorder)
+        XCTAssertEqual(copyOutcome?.result?.sourcePID, Self.sourcePID)
+        XCTAssertEqual(copyOutcome?.result?.replacement?.sourcePID, Self.sourcePID)
+        XCTAssertEqual(copyOutcome?.result?.replacement?.requiresEvidence, false)
+        XCTAssertEqual(copyRecorder.violationsOffMain, [])
+
+        // 2. Live AX read carries the element's owning PID from AXUIElementGetPid.
+        let liveRecorder = Recorder()
+        let livePID: pid_t = 7_331
+        let liveElement = AXUIElementCreateApplication(livePID)
+        var livePlatform = platform(liveRecorder)
+        livePlatform.readElementSelection = { _, _, _, _ in
+            liveRecorder.offMainOnly("readElementSelection")
+            return SelectionReader.ElementRead(
+                text: "live ax text",
+                timedOut: false,
+                via: .selectedText
+            )
+        }
+
+        let delivered = expectation(description: "live read delivered")
+        var liveOutcome: SelectionReader.Outcome?
+        SelectionReader.readExplicitAIAction(
+            checker: checker(liveRecorder, candidates: [liveElement]),
+            muteStore: AppMuteStore(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("threading-mute-\(UUID().uuidString).json")),
+            monitor: SelectionMonitor(
+                defaults: UserDefaults(suiteName: "SelectionReaderThreadingTests.\(UUID().uuidString)")!,
+                environment: .fixed()
+            ),
+            now: Date(),
+            diagnostics: nil,
+            clipboardCapture: {
+                liveRecorder.offMainOnly("clipboardCapture")
+                return .captured("must not run")
+            },
+            platform: livePlatform
+        ) {
+            liveOutcome = $0
+            delivered.fulfill()
+        }
+        wait(for: [delivered], timeout: 30)
+
+        XCTAssertEqual(liveOutcome?.result?.text, "live ax text")
+        XCTAssertEqual(liveOutcome?.result?.sourcePID, livePID)
+        XCTAssertEqual(liveOutcome?.result?.replacement?.sourcePID, livePID)
+        XCTAssertEqual(liveRecorder.count("clipboardCapture"), 0)
+        XCTAssertEqual(liveRecorder.violationsOffMain, [])
+        XCTAssertEqual(liveRecorder.ipcOnMain, [])
+    }
 }
