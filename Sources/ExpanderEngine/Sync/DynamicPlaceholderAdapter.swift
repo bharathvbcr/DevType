@@ -81,19 +81,36 @@ public enum DynamicPlaceholderAdapter {
         public let kind: PlaceholderNodeKind
         public let replacement: String
         public let confidence: TranslationConfidence
+        /// Placeholders found inside this node's own body (an `{if ...}` section). Their text is
+        /// already part of `replacement`, so they are reported but never applied as edits.
+        public let nestedNodes: [PlaceholderNode]
 
         public init(
             rawToken: String,
             span: SourceSpan,
             kind: PlaceholderNodeKind,
             replacement: String,
-            confidence: TranslationConfidence
+            confidence: TranslationConfidence,
+            nestedNodes: [PlaceholderNode] = []
         ) {
             self.rawToken = rawToken
             self.span = span
             self.kind = kind
             self.replacement = replacement
             self.confidence = confidence
+            self.nestedNodes = nestedNodes
+        }
+
+        /// The same node with its spans moved from body offsets to offsets in the whole input.
+        fileprivate func shifted(by offset: Int) -> PlaceholderNode {
+            PlaceholderNode(
+                rawToken: rawToken,
+                span: SourceSpan(start: span.start + offset, end: span.end + offset),
+                kind: kind,
+                replacement: replacement,
+                confidence: confidence,
+                nestedNodes: nestedNodes.map { $0.shifted(by: offset) }
+            )
         }
     }
 
@@ -115,12 +132,17 @@ public enum DynamicPlaceholderAdapter {
             self.nodes = nodes
         }
 
+        /// Every node in source order, each `{if ...}` section followed by the placeholders in it.
+        public var allNodes: [PlaceholderNode] {
+            nodes.flatMap { [$0] + $0.nestedNodes }
+        }
+
         public var hasUnadaptedDynamicPlaceholder: Bool {
-            nodes.contains { $0.confidence == .unsupported }
+            allNodes.contains { $0.confidence == .unsupported }
         }
 
         public var hasApproximatePlaceholder: Bool {
-            nodes.contains { $0.confidence == .approximate }
+            allNodes.contains { $0.confidence == .approximate }
         }
 
         public var hasTranslatedPlaceholders: Bool {
@@ -128,15 +150,15 @@ public enum DynamicPlaceholderAdapter {
         }
 
         public var unsupportedNodes: [PlaceholderNode] {
-            nodes.filter { $0.confidence == .unsupported }
+            allNodes.filter { $0.confidence == .unsupported }
         }
 
         public var approximateNodes: [PlaceholderNode] {
-            nodes.filter { $0.confidence == .approximate }
+            allNodes.filter { $0.confidence == .approximate }
         }
 
         public var referencedSnippetTriggers: [String] {
-            nodes.compactMap { node in
+            allNodes.compactMap { node in
                 if case .snippet(let trigger) = node.kind {
                     return trigger
                 }
@@ -145,7 +167,7 @@ public enum DynamicPlaceholderAdapter {
         }
 
         public var hasExecutableScript: Bool {
-            nodes.contains {
+            allNodes.contains {
                 if case .executableScript = $0.kind {
                     return true
                 }
@@ -1122,6 +1144,9 @@ public enum DynamicPlaceholderAdapter {
         return cleaned.isEmpty ? fallback : cleaned
     }
 
+    /// Translates one `{if ...}...{/if}` block. A block that contains another `{if ...}` is
+    /// refused before its body is adapted: fill-in sections cannot nest, and adapting the inner
+    /// block only to discard it would double the work at every nesting level.
     private static func parseConditionalBlock(
         chars: [Character],
         openIndex: Int,
@@ -1139,11 +1164,10 @@ public enum DynamicPlaceholderAdapter {
             return nil
         }
 
-        var branches: [(label: String, rawBody: String)] = []
+        var branches: [(label: String, rawBody: String, start: Int)] = []
         var currentLabel = initialCondition
         var currentBodyStart = openClose + 1
         var sawElse = false
-        var depth = 1
         var cursor = openClose + 1
 
         while cursor < chars.count {
@@ -1159,99 +1183,94 @@ public enum DynamicPlaceholderAdapter {
                     if let tagKind = classifyConditionalTag(tagInner) {
                         switch tagKind {
                         case .openIf:
-                            depth += 1
-                            cursor = tagClose + 1
-                            continue
+                            return nil
                         case .elseIf(let nextCondition):
-                            if depth == 1 {
-                                guard !sawElse else { return nil }
-                                let body = String(chars[currentBodyStart..<cursor])
-                                branches.append((label: currentLabel, rawBody: body))
-                                currentLabel = nextCondition
-                                currentBodyStart = tagClose + 1
-                            }
+                            guard !sawElse else { return nil }
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            currentLabel = nextCondition
+                            currentBodyStart = tagClose + 1
                             cursor = tagClose + 1
                             continue
                         case .elseBranch:
-                            if depth == 1 {
-                                guard !sawElse else { return nil }
-                                let body = String(chars[currentBodyStart..<cursor])
-                                branches.append((label: currentLabel, rawBody: body))
-                                currentLabel = "Else"
-                                currentBodyStart = tagClose + 1
-                                sawElse = true
-                            }
+                            guard !sawElse else { return nil }
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            currentLabel = "Else"
+                            currentBodyStart = tagClose + 1
+                            sawElse = true
                             cursor = tagClose + 1
                             continue
                         case .closeIf:
-                            depth -= 1
-                            if depth == 0 {
-                                let body = String(chars[currentBodyStart..<cursor])
-                                branches.append((label: currentLabel, rawBody: body))
-                                let endIndex = tagClose + 1
-                                let rawToken = String(chars[openIndex..<endIndex])
-                                let span = SourceSpan(
-                                    start: utf16Offsets[openIndex],
-                                    end: utf16Offsets[endIndex]
-                                )
-                                let fieldName = sanitizeConditionalLabel(initialCondition, fallback: "Condition")
-                                if branches.count == 1 {
-                                    let adaptedBody = adapt(branches[0].rawBody, dialect: dialect).text
-                                    guard let replacement = try? FillInBuilder.fillPart(
-                                        name: fieldName,
-                                        defaultFlag: "yes",
-                                        content: adaptedBody
-                                    ) else {
-                                        return nil
-                                    }
-                                    let node = PlaceholderNode(
-                                        rawToken: rawToken,
-                                        span: span,
-                                        kind: .conditional(name: fieldName, branches: [fieldName]),
-                                        replacement: replacement,
-                                        confidence: .approximate
-                                    )
-                                    return (node, endIndex)
-                                }
-
-                                var usedLabels: Set<String> = []
-                                var builtBranches: [FillInBranch] = []
-                                var branchLabels: [String] = []
-                                for (idx, branch) in branches.enumerated() {
-                                    let fallback = idx == 0 ? "Condition" : "Branch \(idx + 1)"
-                                    var label = sanitizeConditionalLabel(branch.label, fallback: fallback)
-                                    if usedLabels.contains(label) {
-                                        var suffix = 2
-                                        while usedLabels.contains("\(label) \(suffix)") {
-                                            suffix += 1
-                                        }
-                                        label = "\(label) \(suffix)"
-                                    }
-                                    usedLabels.insert(label)
-                                    let adaptedBody = adapt(branch.rawBody, dialect: dialect).text
-                                    builtBranches.append(FillInBranch(label: label, content: adaptedBody))
-                                    branchLabels.append(label)
-                                }
-
-                                guard builtBranches.count >= 2,
-                                      let replacement = try? FillInBuilder.fillConditional(
-                                          name: fieldName,
-                                          branches: builtBranches,
-                                          defaultBranch: branchLabels[0]
-                                      ) else {
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            let endIndex = tagClose + 1
+                            let rawToken = String(chars[openIndex..<endIndex])
+                            let span = SourceSpan(
+                                start: utf16Offsets[openIndex],
+                                end: utf16Offsets[endIndex]
+                            )
+                            let fieldName = sanitizeConditionalLabel(initialCondition, fallback: "Condition")
+                            if branches.count == 1 {
+                                let adaptedBody = adapt(branches[0].rawBody, dialect: dialect)
+                                guard let replacement = try? FillInBuilder.fillPart(
+                                    name: fieldName,
+                                    defaultFlag: "yes",
+                                    content: adaptedBody.text
+                                ) else {
                                     return nil
                                 }
                                 let node = PlaceholderNode(
                                     rawToken: rawToken,
                                     span: span,
-                                    kind: .conditional(name: fieldName, branches: branchLabels),
+                                    kind: .conditional(name: fieldName, branches: [fieldName]),
                                     replacement: replacement,
-                                    confidence: .approximate
+                                    confidence: .approximate,
+                                    nestedNodes: adaptedBody.nodes.map {
+                                        $0.shifted(by: utf16Offsets[branches[0].start])
+                                    }
                                 )
                                 return (node, endIndex)
                             }
-                            cursor = tagClose + 1
-                            continue
+
+                            var usedLabels: Set<String> = []
+                            var builtBranches: [FillInBranch] = []
+                            var branchLabels: [String] = []
+                            var nestedNodes: [PlaceholderNode] = []
+                            for (idx, branch) in branches.enumerated() {
+                                let fallback = idx == 0 ? "Condition" : "Branch \(idx + 1)"
+                                var label = sanitizeConditionalLabel(branch.label, fallback: fallback)
+                                if usedLabels.contains(label) {
+                                    var suffix = 2
+                                    while usedLabels.contains("\(label) \(suffix)") {
+                                        suffix += 1
+                                    }
+                                    label = "\(label) \(suffix)"
+                                }
+                                usedLabels.insert(label)
+                                let adaptedBody = adapt(branch.rawBody, dialect: dialect)
+                                nestedNodes += adaptedBody.nodes.map { $0.shifted(by: utf16Offsets[branch.start]) }
+                                builtBranches.append(FillInBranch(label: label, content: adaptedBody.text))
+                                branchLabels.append(label)
+                            }
+
+                            guard builtBranches.count >= 2,
+                                  let replacement = try? FillInBuilder.fillConditional(
+                                      name: fieldName,
+                                      branches: builtBranches,
+                                      defaultBranch: branchLabels[0]
+                                  ) else {
+                                return nil
+                            }
+                            let node = PlaceholderNode(
+                                rawToken: rawToken,
+                                span: span,
+                                kind: .conditional(name: fieldName, branches: branchLabels),
+                                replacement: replacement,
+                                confidence: .approximate,
+                                nestedNodes: nestedNodes
+                            )
+                            return (node, endIndex)
                         }
                     }
                 }

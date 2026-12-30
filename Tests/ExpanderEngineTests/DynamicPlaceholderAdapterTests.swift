@@ -544,14 +544,54 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertTrue(branchCond.hasApproximatePlaceholder)
         XCTAssertFalse(branchCond.hasUnadaptedDynamicPlaceholder)
 
-        // Malformed / unclosed {if} and stray {/if} stay unsupported and never match {/Script}.
+        // An unclosed {if} and a {/if} with no opener before it stay unsupported and never match {/Script}.
         let malformedCond = DynamicPlaceholderAdapter.adapt(
-            "Broken {if open}no close and stray {/if}",
+            "Stray {/if} and broken {if open}no close",
             dialect: .typinator
         )
-        XCTAssertEqual(malformedCond.text, "Broken {if open}no close and stray {/if}")
+        XCTAssertEqual(malformedCond.text, "Stray {/if} and broken {if open}no close")
         XCTAssertFalse(malformedCond.hasExecutableScript)
-        XCTAssertEqual(malformedCond.unsupportedNodes.map(\.rawToken), ["{if open}", "{/if}"])
+        XCTAssertEqual(malformedCond.unsupportedNodes.map(\.rawToken), ["{/if}", "{if open}"])
+    }
+
+    func testPlaceholdersInsideConditionalKeepTheirDiagnosticsAndSourceSpans() {
+        let single = DynamicPlaceholderAdapter.adapt("é {if vip}{key:Return} {clip}{/if}", dialect: .aText)
+        XCTAssertEqual(single.nodes.count, 1, "A conditional is still one edit over its whole block")
+        XCTAssertEqual(single.unsupportedNodes.map(\.rawToken), ["{key:Return}"])
+        XCTAssertEqual(
+            (single.originalText as NSString).substring(with: single.unsupportedNodes[0].span.nsRange),
+            "{key:Return}"
+        )
+
+        let source = "{if a}{include:sig}{elseif b}{/Helper}{else}{delay:1}{/if}"
+        let branched = DynamicPlaceholderAdapter.adapt(source, dialect: .typinator)
+        XCTAssertEqual(branched.nodes.count, 1)
+        XCTAssertEqual(branched.referencedSnippetTriggers, ["sig"])
+        XCTAssertTrue(branched.hasExecutableScript)
+        XCTAssertEqual(branched.approximateNodes.map(\.rawToken), [source, "{/Helper}"])
+        XCTAssertEqual(branched.unsupportedNodes.map(\.rawToken), ["{delay:1}"])
+        for node in branched.allNodes {
+            XCTAssertEqual((source as NSString).substring(with: node.span.nsRange), node.rawToken)
+        }
+
+        // The attributed path applies only the outer edit.
+        let (attributed, _) = DynamicPlaceholderAdapter.adapt(NSAttributedString(string: source), dialect: .typinator)
+        XCTAssertEqual(attributed.string, branched.text)
+    }
+
+    func testDeeplyNestedConditionalsAdaptInBoundedTime() throws {
+        // Adapting each level twice would need 2^2000 passes here, so completing is the assertion.
+        let depth = 2_000
+        let input = String(repeating: "{if a}", count: depth) + "x" + String(repeating: "{/if}", count: depth)
+        for dialect in [DynamicPlaceholderAdapter.PlaceholderDialect.typinator, .aText] {
+            let result = DynamicPlaceholderAdapter.adapt(input, dialect: dialect)
+            let inner = try FillInBuilder.fillPart(name: "a", defaultFlag: "yes", content: "x")
+            XCTAssertEqual(
+                result.text,
+                String(repeating: "{if a}", count: depth - 1) + inner + String(repeating: "{/if}", count: depth - 1)
+            )
+            XCTAssertEqual(result.unsupportedNodes.count, 2 * (depth - 1), "Refused outer tags are reported")
+        }
     }
 
     func testAttributedStringAdaptationPreservesStylesAndAttachments() throws {

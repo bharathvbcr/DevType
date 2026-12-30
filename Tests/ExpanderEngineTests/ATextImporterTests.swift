@@ -477,6 +477,10 @@ final class ATextImporterTests: XCTestCase {
                 [
                     "abbreviation": "bad",
                     "expansion": "Keep {#set v=1} {case:unknown} {if}"
+                ],
+                [
+                    "abbreviation": "condbad",
+                    "expansion": "{if vip}{key:Return}{mystery}{else}{clip}{/if}"
                 ]
             ]
         ]
@@ -516,6 +520,12 @@ final class ATextImporterTests: XCTestCase {
             .filter { $0.trigger == "bad" && $0.reason == .unsupportedPlaceholder }
             .compactMap(\.sourceToken)
         XCTAssertEqual(Set(badUnsupported), ["{#set v=1}", "{case:unknown}", "{if}"])
+
+        // Untranslated tags inside a translated conditional are still named in the review.
+        let conditionalUnsupported = plan.diagnostics
+            .filter { $0.trigger == "condbad" && $0.reason == .unsupportedPlaceholder }
+            .compactMap(\.sourceToken)
+        XCTAssertEqual(Set(conditionalUnsupported), ["{key:Return}", "{mystery}"])
     }
 
     // MARK: - ZIP Archives, Security, Encrypted / Malformed, Resource Limits
