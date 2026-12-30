@@ -348,6 +348,89 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         }
     }
 
+    func testSpeechTextChunkerNeverEmitsPunctuationOnlyChunksNextToSpeech() {
+        let cases: [(text: String, chunks: [String])] = [
+            ("え！？ なに", ["え！？", "なに"]),
+            ("本当に……そうです。", ["本当に……", "そうです。"]),
+            ("「本当！？」と言った。", ["「本当！？」", "と言った。"]),
+            ("정말?! 네. 좋아요…", ["정말?!", "네.", "좋아요…"]),
+            ("One.\n---\nTwo.", ["One.\n---", "Two."]),
+            ("---\n***\nTitle. Body.", ["---\n***\nTitle.", "Body."]),
+            ("Great! 👍", ["Great! 👍"]),
+            ("Pi is 3.14, see example.com.", ["Pi is 3.14, see example.com."])
+        ]
+        for testCase in cases {
+            let chunks = SpeechTextChunker.chunk(testCase.text)
+            XCTAssertEqual(chunks.map(\.text), testCase.chunks)
+            let source = testCase.text as NSString
+            for chunk in chunks {
+                let range = NSRange(location: chunk.utf16Location, length: chunk.utf16Length)
+                XCTAssertEqual(source.substring(with: range), chunk.text)
+            }
+        }
+
+        // A separator too long to join its neighbour is dropped rather than spoken on its own.
+        let rule = String(repeating: "-", count: 900)
+        XCTAssertEqual(SpeechTextChunker.chunk("One.\n\(rule)\nTwo.").map(\.text), ["One.", "Two."])
+
+        // Text that is only symbols is still handed to the server.
+        XCTAssertEqual(SpeechTextChunker.chunk("👍").map(\.text), ["👍"])
+        XCTAssertEqual(SpeechTextChunker.chunk("---").map(\.text), ["---"])
+    }
+
+    func testEachChunkGetsItsOwnDeadlineWhenPlaybackOutlastsTheTimeout() async {
+        // The backend raises shorter timeouts to one second.
+        let timeout: TimeInterval = 1
+        let finished = expectation(description: "Utterance finished")
+        let synthesizer = RecordingSpeechSynthesizer(audio: makeTestSynthesizedAudio())
+        let chunk1Gate = AsyncTestGate()
+        let firstChunkPlaying = expectation(description: "First chunk playing")
+        let backend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [synthesizer]),
+            player: QueuedRecordingSynthesisPlayer(
+                chunk1Gate: chunk1Gate,
+                onChunkEnqueued: { index in
+                    if index == 0 { firstChunkPlaying.fulfill() }
+                }
+            ),
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" },
+            synthesisTimeout: timeout
+        )
+        backend.setEventHandler { _, _, event in
+            if event == .didFinish { finished.fulfill() }
+        }
+
+        let speakTime = Date()
+        XCTAssertTrue(backend.speak(
+            text: "First chunk. Second chunk. Third chunk.",
+            voiceIdentifier: "",
+            rate: 0.5,
+            pitchMultiplier: 1.0,
+            volume: 1.0,
+            privacyRoute: .localNetworkOnly,
+            generation: SessionGeneration(rawValue: 11)
+        ))
+        await fulfillment(of: [firstChunkPlaying], timeout: 10)
+
+        // Hold the first chunk past the whole utterance's old deadline before the third is requested.
+        let holdUntil = speakTime.addingTimeInterval(timeout + 0.2)
+        while Date() < holdUntil {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await chunk1Gate.open()
+        await fulfillment(of: [finished], timeout: 10)
+
+        let requests = synthesizer.receivedRequests
+        XCTAssertEqual(requests.map(\.text), ["First chunk.", "Second chunk.", "Third chunk."])
+        XCTAssertGreaterThanOrEqual(
+            requests.last?.deadline ?? .distantPast,
+            holdUntil.addingTimeInterval(timeout),
+            "The third request must get the full timeout from when it is sent"
+        )
+    }
+
     func testMultiSentenceInputPipelinesChunksStartsBeforeChunk2FinishesAndEmitsMonotonicProgress() async {
         XCTAssertTrue(LocalNeuralTTSSynthesisBackend.providerDescriptor.supportsProgressCallbacks)
         XCTAssertTrue(LocalNeuralTTSSynthesisBackend.providerDescriptor.supportsStreaming)
@@ -474,11 +557,14 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
     func testPauseAndResumeAcrossChunkBoundaries() async {
         let chunk1Enqueued = expectation(description: "Chunk 1 enqueued")
         let chunk1ReleaseGate = AsyncTestGate()
+        // Without it the remaining chunks can finish before `resume()` reports `.didContinue`.
+        let finishGate = AsyncTestGate()
         let finished = expectation(description: "Utterance completed after resume")
 
         let synthesizer = RecordingSpeechSynthesizer(audio: makeTestSynthesizedAudio())
         let player = QueuedRecordingSynthesisPlayer(
             chunk1Gate: chunk1ReleaseGate,
+            finishGate: finishGate,
             onChunkEnqueued: { index in
                 if index == 0 {
                     chunk1Enqueued.fulfill()
@@ -523,7 +609,9 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         await fulfillment(of: [pausedEmitted], timeout: 10)
         await chunk1ReleaseGate.open()
         XCTAssertTrue(backend.resume())
-        await fulfillment(of: [continuedEmitted, finished], timeout: 10)
+        await fulfillment(of: [continuedEmitted], timeout: 10)
+        await finishGate.open()
+        await fulfillment(of: [finished], timeout: 10)
         XCTAssertEqual(player.enqueuedChunkCount, 3)
     }
 
@@ -935,6 +1023,7 @@ private final class HangingSecondChunkSynthesizer: SpeechSynthesizer, @unchecked
 private final class QueuedRecordingSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
     private let lock = UnfairLock()
     private let chunk1Gate: AsyncTestGate?
+    private let finishGate: AsyncTestGate?
     private let onChunkEnqueued: (@Sendable (Int) -> Void)?
     private var beginCount = 0
     private var enqueueCount = 0
@@ -945,9 +1034,11 @@ private final class QueuedRecordingSynthesisPlayer: SynthesisPlaybackEngine, @un
 
     init(
         chunk1Gate: AsyncTestGate? = nil,
+        finishGate: AsyncTestGate? = nil,
         onChunkEnqueued: (@Sendable (Int) -> Void)? = nil
     ) {
         self.chunk1Gate = chunk1Gate
+        self.finishGate = finishGate
         self.onChunkEnqueued = onChunkEnqueued
     }
 
@@ -991,6 +1082,7 @@ private final class QueuedRecordingSynthesisPlayer: SynthesisPlaybackEngine, @un
 
     func finishQueuedSession() async throws {
         try await waitIfPaused()
+        await finishGate?.wait()
         lock.withLock { finishCount += 1 }
     }
 

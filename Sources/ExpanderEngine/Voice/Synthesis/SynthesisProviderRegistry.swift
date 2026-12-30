@@ -155,6 +155,10 @@ public actor SynthesisProviderRegistry {
     /// session can never widen to a `.localNetworkOnly` loopback provider. Transport, endpoint
     /// validation, and connection failures are surfaced directly by `synthesize(_:)` so minimal
     /// `/v1/audio/speech`-only servers work without implementing `GET /v1/models`.
+    ///
+    /// `allowOnDeviceFallback` cannot replace a registered preferred provider here: without a probe
+    /// nothing shows that it is down, so its own `synthesize(_:)` error reaches the caller. Use
+    /// `resolveActiveSynthesizer(...)` when an unready provider must fall back.
     public func resolveSynthesizerForExecution(
         preferredID: String?,
         privacyRoute: PrivacyRoute,

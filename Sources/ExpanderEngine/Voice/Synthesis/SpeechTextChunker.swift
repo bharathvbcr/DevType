@@ -28,6 +28,7 @@ public enum SpeechTextChunker {
 
     private static let asciiSentenceTerminators: Set<Character> = [".", "!", "?"]
     private static let immediateSentenceTerminators: Set<Character> = ["。", "！", "？", "…"]
+    private static let sentenceTerminators = asciiSentenceTerminators.union(immediateSentenceTerminators)
     private static let closingWrappers: Set<Character> = ["\"", "'", ")", "]", "}", "”", "’", "»", "›", "」", "』", "】", "）"]
     private static let clauseDelimiters: Set<Character> = [";", ":", ",", "—", "–", "、", "；", "：", "，"]
 
@@ -45,41 +46,91 @@ public enum SpeechTextChunker {
         let effectiveMaxChars = max(1, maxChunkCharacters)
         let effectiveMaxBytes = max(4, maxChunkUTF8Bytes)
 
-        let rawSegments = splitIntoSentenceRanges(in: text)
-        var results: [SpeechTextChunk] = []
-        results.reserveCapacity(rawSegments.count)
-
-        for segmentRange in rawSegments {
+        var ranges: [Range<String.Index>] = []
+        var hasSpeakableRange = false
+        for segmentRange in splitIntoSentenceRanges(in: text) {
             guard let trimmedRange = trimmedNonWhitespaceRange(in: text, within: segmentRange) else {
                 continue
             }
-
-            let maxCharsForNextChunk = results.isEmpty ? effectiveFirstMaxChars : effectiveMaxChars
-            let boundedRanges = splitOversizedRange(
+            ranges += splitOversizedRange(
                 trimmedRange,
                 in: text,
-                firstChunkMaxCharacters: maxCharsForNextChunk,
+                firstChunkMaxCharacters: hasSpeakableRange ? effectiveMaxChars : effectiveFirstMaxChars,
                 subsequentMaxCharacters: effectiveMaxChars,
                 maxUTF8Bytes: effectiveMaxBytes
-            )
-
-            for range in boundedRanges {
-                guard let cleanRange = trimmedNonWhitespaceRange(in: text, within: range) else {
-                    continue
-                }
-                let chunkText = String(text[cleanRange])
-                let (utf16Location, utf16Length) = utf16Range(of: cleanRange, in: text)
-                results.append(
-                    SpeechTextChunk(
-                        text: chunkText,
-                        utf16Location: utf16Location,
-                        utf16Length: utf16Length
-                    )
-                )
-            }
+            ).compactMap { trimmedNonWhitespaceRange(in: text, within: $0) }
+            hasSpeakableRange = hasSpeakableRange || isSpeakable(trimmedRange, in: text)
         }
 
-        return results
+        // Text with nothing to pronounce at all still goes to the server unchanged.
+        if hasSpeakableRange {
+            ranges = foldingUnspeakableRanges(
+                ranges,
+                in: text,
+                firstChunkMaxCharacters: effectiveFirstMaxChars,
+                maxChunkCharacters: effectiveMaxChars,
+                maxUTF8Bytes: effectiveMaxBytes
+            )
+        }
+
+        return ranges.map { range in
+            let (utf16Location, utf16Length) = utf16Range(of: range, in: text)
+            return SpeechTextChunk(
+                text: String(text[range]),
+                utf16Location: utf16Location,
+                utf16Length: utf16Length
+            )
+        }
+    }
+
+    // MARK: - Unspeakable Ranges
+
+    private static func isSpeakable(_ range: Range<String.Index>, in text: String) -> Bool {
+        text[range].contains { $0.isLetter || $0.isNumber }
+    }
+
+    /// Joins ranges without a letter or number (`---`, a lone emoji) to a neighbour, or drops one
+    /// that does not fit. A server may answer such a request with an error or empty audio, and one
+    /// failed chunk ends the whole utterance.
+    private static func foldingUnspeakableRanges(
+        _ ranges: [Range<String.Index>],
+        in text: String,
+        firstChunkMaxCharacters: Int,
+        maxChunkCharacters: Int,
+        maxUTF8Bytes: Int
+    ) -> [Range<String.Index>] {
+        var folded: [Range<String.Index>] = []
+        var leadingStart: String.Index?
+
+        for range in ranges {
+            let speakable = isSpeakable(range, in: text)
+            let start: String.Index
+            if speakable {
+                // Only the first speakable range can follow unspeakable ones that have no neighbour yet.
+                start = leadingStart ?? range.lowerBound
+                leadingStart = nil
+            } else if let previous = folded.last {
+                start = previous.lowerBound
+            } else {
+                leadingStart = leadingStart ?? range.lowerBound
+                continue
+            }
+
+            let joined = start..<range.upperBound
+            let targetIndex = speakable ? folded.count : folded.count - 1
+            let fits = fitsWithinLimits(
+                joined,
+                in: text,
+                maxCharacters: targetIndex == 0 ? firstChunkMaxCharacters : maxChunkCharacters,
+                maxUTF8Bytes: maxUTF8Bytes
+            )
+            if speakable {
+                folded.append(fits ? joined : range)
+            } else if fits {
+                folded[targetIndex] = joined
+            }
+        }
+        return folded
     }
 
     // MARK: - Sentence Splitting
@@ -104,34 +155,22 @@ public enum SpeechTextChunker {
                 continue
             }
 
-            if immediateSentenceTerminators.contains(char) {
-                var end = text.index(after: index)
-                while end < text.endIndex && closingWrappers.contains(text[end]) {
+            if sentenceTerminators.contains(char) {
+                // Consume the whole run of terminators ("?!", "！？", "……") and the closing quotes or
+                // brackets around it, so no chunk is left with punctuation alone.
+                var isImmediateBoundary = false
+                var end = index
+                while end < text.endIndex,
+                      sentenceTerminators.contains(text[end]) || closingWrappers.contains(text[end]) {
+                    isImmediateBoundary = isImmediateBoundary || immediateSentenceTerminators.contains(text[end])
                     end = text.index(after: end)
                 }
-                ranges.append(segmentStart..<end)
-                segmentStart = end
-                index = end
-                continue
-            }
-
-            if asciiSentenceTerminators.contains(char) {
-                var end = text.index(after: index)
-                // Consume consecutive terminators (e.g. "..." or "?!")
-                while end < text.endIndex && asciiSentenceTerminators.contains(text[end]) {
-                    end = text.index(after: end)
-                }
-                // Consume closing quotes/brackets immediately following the terminator
-                while end < text.endIndex && closingWrappers.contains(text[end]) {
-                    end = text.index(after: end)
-                }
-                // Treat as a sentence boundary only if followed by whitespace, newline, or end-of-string
-                // so decimals ("3.14"), versions ("v1.2.3"), and domains ("example.com") stay intact.
-                if end == text.endIndex || text[end].isWhitespace || text[end].isNewline {
+                // ASCII terminators end a sentence only before whitespace, a newline, or the end of
+                // the text, so decimals ("3.14"), versions ("v1.2.3"), and domains ("example.com")
+                // stay intact.
+                if isImmediateBoundary || end == text.endIndex || text[end].isWhitespace || text[end].isNewline {
                     ranges.append(segmentStart..<end)
                     segmentStart = end
-                    index = end
-                    continue
                 }
                 index = end
                 continue

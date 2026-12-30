@@ -149,7 +149,6 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         let speed = Double(SpeechRatePreset.multiplier(forRawRate: rate))
         let clampedVolume = Self.clampedVolume(volume)
         let textUTF16Length = text.utf16.count
-        let deadline = Date().addingTimeInterval(synthesisTimeout)
 
         // Recorded before the task exists: it stops at once if this is not the current generation.
         let supersededContinuation: CheckedContinuation<Void, Error>? = lock.withLock {
@@ -177,8 +176,7 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
                 locale: resolvedLocale,
                 speed: speed,
                 volume: clampedVolume,
-                privacyRoute: privacyRoute,
-                deadline: deadline
+                privacyRoute: privacyRoute
             )
         }
 
@@ -343,8 +341,7 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         locale: Locale,
         speed: Double,
         volume: Float,
-        privacyRoute: PrivacyRoute,
-        deadline: Date
+        privacyRoute: PrivacyRoute
     ) async {
         guard isCurrentGeneration(generation), !Task.isCancelled else { return }
 
@@ -408,7 +405,9 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
                 model: model,
                 locale: locale,
                 speed: speed,
-                deadline: deadline,
+                // Later chunks are requested as earlier ones play, so each request gets the full
+                // timeout. One deadline for the utterance would expire during long playback.
+                deadline: Date().addingTimeInterval(synthesisTimeout),
                 privacyRoute: privacyRoute,
                 expectedFormat: .wav
             )
