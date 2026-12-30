@@ -167,16 +167,24 @@ final class LibraryHealthMonitor {
         }
 
         // §1.13: iCloud conflict versions are now surfaced instead of clobbered.
-        conflictToken = store.addConflictListener { [weak self] _ in
+        // The store also calls this on registration and when nothing conflicts; refreshing then
+        // would republish an unchanged condition or bring back one the user dismissed.
+        conflictToken = store.addConflictListener { [weak self] versions in
             DispatchQueue.main.async {
-                self?.refresh()
+                guard let self, !versions.isEmpty || self.isShowing(.conflictsKind) else { return }
+                self.refresh()
             }
         }
 
         // Mounted folder conflict monitoring alongside the primary library.
+        // Fires for every mount change, so ignore the ones that involve no conflict.
         mountToken = mountCoordinator?.addChangeListener { [weak self] in
             DispatchQueue.main.async {
-                self?.refresh()
+                guard let self,
+                      self.isShowing(.mountedConflictsKind) || !self.currentMountedConflicts().isEmpty else {
+                    return
+                }
+                self.refresh()
             }
         }
 
