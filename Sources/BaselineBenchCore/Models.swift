@@ -5,12 +5,16 @@ public enum BenchmarkSurfaceID: String, CaseIterable, Codable, Equatable, Sendab
     case appkit
     case safariWebKit = "safari-webkit"
     case chromium
+    case terminal
+    case ideElectron = "ide-electron"
 
     public var displayLabel: String {
         switch self {
         case .appkit: return "AppKit (NSTextView / NSTextField)"
         case .safariWebKit: return "Safari WebKit (input / contenteditable)"
-        case .chromium: return "Chromium-class fields (Chrome / Electron)"
+        case .chromium: return "Chromium-class browser (Chrome)"
+        case .terminal: return "Terminal (Terminal.app)"
+        case .ideElectron: return "IDE / Electron (Visual Studio Code)"
         }
     }
 }

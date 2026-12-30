@@ -2,8 +2,8 @@
 # Live macOS built-in Text Replacement baseline benchmark gate.
 #
 # Builds and runs the BaselineBench SwiftPM executable against NSUserReplacementItems
-# across AppKit, Safari WebKit, and Chromium-class fields using interleaved ABBA HID
-# rounds. Never execute --live on GitHub-hosted headless runners; run only on an
+# across AppKit, Safari WebKit, Chromium, Terminal, and IDE/Electron surfaces using
+# interleaved ABBA HID rounds. Never execute --live on GitHub-hosted headless runners; run only on an
 # isolated self-hosted macOS GUI runner with pre-granted Accessibility and Input
 # Monitoring permissions and DEVTYPE_ISOLATED_BENCH_RUNNER=1.
 #

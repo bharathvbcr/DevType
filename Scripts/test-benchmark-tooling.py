@@ -951,6 +951,29 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", workflow)
         self.assertIn('--markdown-summary "${GITHUB_STEP_SUMMARY}"', workflow)
 
+    def test_live_compatibility_workflow_gates_five_surfaces_and_safari_harness(self) -> None:
+        workflow = (ROOT / ".github/workflows/live-compatibility.yml").read_text(encoding="utf-8")
+        self.assertIn("schedule:", workflow)
+        self.assertIn("branches: [main]", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertIn("run-live-compat", workflow)
+        self.assertIn("vars.BASELINE_BENCH_RUNNER == 'true'", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]", workflow)
+        self.assertIn("DEVTYPE_ISOLATED_BENCH_RUNNER", workflow)
+        self.assertIn("appkit,safari-webkit,chromium,terminal,ide-electron", workflow)
+        self.assertIn("./Scripts/safari-harness.sh", workflow)
+        self.assertIn("live-compatibility-baseline-bench", workflow)
+        self.assertIn("live-compatibility-safari-harness", workflow)
+
+    def test_live_expansion_baseline_covers_all_five_surfaces(self) -> None:
+        data = json.loads(LIVE_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = data["metrics"]
+        for surface in ("appkit", "safari-webkit", "chromium", "terminal", "ide-electron"):
+            self.assertIn(f"live.{surface}.s1_plain_text.total_p50", metrics)
+            self.assertIn(f"live.{surface}.stage.paste_hold_p90", metrics)
+        self.assertEqual(len(metrics), 85)
+
     def test_baseline_bench_script_refuses_live_without_isolated_runner_env(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "DEVTYPE_ISOLATED_BENCH_RUNNER"}
         result = subprocess.run(
