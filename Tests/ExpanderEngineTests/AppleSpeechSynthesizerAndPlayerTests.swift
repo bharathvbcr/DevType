@@ -434,6 +434,42 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         XCTAssertEqual(int32Channels[1][1], Int32.min)
     }
 
+    func testConvertPCMBufferHandlesSampleRateAndChannelCountChanges() throws {
+        let sourceBuffer = try XCTUnwrap(Self.makeFloatPCMBuffer(
+            samples: [0.1, 0.2, 0.3, 0.4, -0.1, -0.2, -0.3, -0.4],
+            sampleRate: 24_000,
+            channels: 1
+        ))
+
+        // 1. Matching format returns the original buffer directly without copying
+        let identical = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: sourceBuffer.format)
+        XCTAssertTrue(identical === sourceBuffer)
+
+        // 2. Different sample rate (24 kHz -> 48 kHz mono) converts cleanly in memory
+        let higherRateFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 1,
+            interleaved: false
+        ))
+        let resampled = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: higherRateFormat)
+        XCTAssertEqual(resampled.format.sampleRate, 48_000)
+        XCTAssertEqual(resampled.format.channelCount, 1)
+        XCTAssertGreaterThan(resampled.frameLength, 0)
+
+        // 3. Different channel count (mono -> stereo) converts cleanly in memory
+        let stereoFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 24_000,
+            channels: 2,
+            interleaved: false
+        ))
+        let stereo = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: stereoFormat)
+        XCTAssertEqual(stereo.format.sampleRate, 24_000)
+        XCTAssertEqual(stereo.format.channelCount, 2)
+        XCTAssertGreaterThan(stereo.frameLength, 0)
+    }
+
     // MARK: - Helpers
 
     private static func makeFloatPCMBuffer(
