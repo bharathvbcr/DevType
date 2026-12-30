@@ -49,6 +49,41 @@ public struct BrowserURLResolutionPolicy: Equatable, Sendable {
     }
 }
 
+/// Everything the tap needs from `AppRuleStore` for one app, window and page, looked up together so
+/// the cached fields never disagree.
+struct AppRuleState {
+    let isMuted: Bool
+    let isMuteUndetermined: Bool
+    let expansionPolicyOverride: ExpansionPolicy?
+    let compiledDelimiterSet: CompiledDelimiterSet?
+    let hasPendingURLAppRules: Bool
+
+    init(bundleID: String?, context: AppSourceContext, ruleStore: AppRuleStore) {
+        let verdict = bundleID.map {
+            ruleStore.blockVerdict(for: $0, windowTitle: context.windowTitle, browserURL: context.browserURL)
+        } ?? .allowed
+        isMuted = verdict == .blocked
+        isMuteUndetermined = verdict == .undetermined
+        expansionPolicyOverride = ruleStore.expansionPolicy(
+            for: bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL
+        )
+        compiledDelimiterSet = expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        hasPendingURLAppRules = ruleStore.hasURLContextRules(for: bundleID)
+    }
+}
+
+extension EventTapEngine.FrontmostContext {
+    mutating func apply(_ rules: AppRuleState) {
+        isMuted = rules.isMuted
+        isMuteUndetermined = rules.isMuteUndetermined
+        expansionPolicyOverride = rules.expansionPolicyOverride
+        compiledDelimiterSet = rules.compiledDelimiterSet
+        hasPendingURLAppRules = rules.hasPendingURLAppRules
+    }
+}
+
 /// Cached frontmost context maintenance and observers.
 extension EventTapEngine {
     // MARK: - §2.3 cached-context maintenance
@@ -93,24 +128,28 @@ extension EventTapEngine {
         let previousPID = _frontmostContext.processID
         let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
+        let retainedBlankTitle = sameApp && _frontmostContext.hasBlankWindowTitle
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
         let resolvedExecutablePath = executablePath ?? (sameApp ? _frontmostContext.executablePath : nil)
         let resolvedAppName = appName ?? (sameApp ? _frontmostContext.appName : nil)
         contextLock.unlock()
 
         // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
-        let muted = bundleID.map {
-            AppRuleStore.shared.isBlocked($0, windowTitle: retainedTitle, browserURL: retainedURL)
-        } ?? false
-        let expansionPolicyOverride = AppRuleStore.shared.expansionPolicy(
-            for: bundleID,
-            windowTitle: retainedTitle,
-            browserURL: retainedURL
+        let rules = AppRuleState(
+            bundleID: bundleID,
+            context: AppSourceContext(
+                windowTitle: retainedTitle ?? (retainedBlankTitle ? "" : nil),
+                browserURL: retainedURL
+            ),
+            ruleStore: appRuleStore
         )
-        let hasPendingURLAppRules = AppRuleStore.shared.hasURLContextRules(for: bundleID)
+        let muted = rules.isMuted
 
         contextLock.lock()
-        let updated = FrontmostContext(
+        if !sameApp, isDevType(bundleID: bundleID), !isDevType(bundleID: _frontmostContext.bundleID) {
+            _lastExternalContext = _frontmostContext
+        }
+        var updated = FrontmostContext(
             bundleID: bundleID,
             appName: resolvedAppName,
             canonicalBundleID: canonical,
@@ -118,11 +157,10 @@ extension EventTapEngine {
             executablePath: resolvedExecutablePath,
             windowTitle: retainedTitle,
             browserURL: retainedURL,
-            isMuted: muted,
             isTerminal: terminal,
-            expansionPolicyOverride: expansionPolicyOverride,
-            hasPendingURLAppRules: hasPendingURLAppRules
+            hasBlankWindowTitle: retainedBlankTitle
         )
+        updated.apply(rules)
         _frontmostContext = updated
         contextLock.unlock()
         if muted != previousMuted {
@@ -145,10 +183,32 @@ extension EventTapEngine {
         }
 
         installAXWindowObserver(for: processID)
-        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: appRuleStore)
         if !sameApp {
             dispatchFocusPrewarmOffMain(isMuted: muted)
         }
+    }
+
+    private func isDevType(bundleID: String?) -> Bool {
+        bundleID == ProcessIdentity.shared.bundleIdentifier
+    }
+
+    /// The frontmost app's context, or the last other app's while DevType itself is frontmost.
+    public var externalFrontmostContext: FrontmostContext {
+        contextLock.lock()
+        defer { contextLock.unlock() }
+        guard isDevType(bundleID: _frontmostContext.bundleID) else { return _frontmostContext }
+        return _lastExternalContext ?? _frontmostContext
+    }
+
+    /// Cached title and URL of `bundleID`, or unknown when it is not the app last in front.
+    func cachedSourceContext(for bundleID: String?) -> AppSourceContext {
+        let context = externalFrontmostContext
+        guard let bundleID, let cachedBundleID = context.bundleID,
+              cachedBundleID.caseInsensitiveCompare(bundleID) == .orderedSame else {
+            return .unknown
+        }
+        return context.sourceContext
     }
 
     /// Test seam for seeding cached frontmost context without live `NSWorkspace` / `AXObserver`.
@@ -166,7 +226,10 @@ extension EventTapEngine {
     /// Updates cached `windowTitle` for `pid`, checks the in-memory `(processID, windowTitle)`
     /// browser URL cache, and triggers an asynchronous Apple Events refresh only when the active
     /// snippet snapshot has an enabled URL-scoped rule for the frontmost browser.
+    ///
+    /// `nil` means the title could not be read; an empty string means the window has none.
     func handleWindowTitleUpdate(pid: pid_t, title: String?) {
+        let hasBlankTitle = title?.isEmpty == true
         let normalizedTitle: String?
         if let title {
             normalizedTitle = title.isEmpty ? nil : title
@@ -181,6 +244,7 @@ extension EventTapEngine {
         }
         let titleChanged = _frontmostContext.windowTitle != normalizedTitle
         _frontmostContext.windowTitle = normalizedTitle
+        _frontmostContext.hasBlankWindowTitle = hasBlankTitle
         let key = _frontmostContext.urlCacheKey
         contextLock.unlock()
 
@@ -208,16 +272,15 @@ extension EventTapEngine {
         }
         contextLock.unlock()
 
-        let muted = bundleID.map {
-            AppRuleStore.shared.isBlocked($0, windowTitle: normalizedTitle, browserURL: effectiveURL)
-        } ?? false
-        let policyOverride = AppRuleStore.shared.expansionPolicy(
-            for: bundleID,
-            windowTitle: normalizedTitle,
-            browserURL: effectiveURL
+        let rules = AppRuleState(
+            bundleID: bundleID,
+            context: AppSourceContext(
+                windowTitle: normalizedTitle ?? (hasBlankTitle ? "" : nil),
+                browserURL: effectiveURL
+            ),
+            ruleStore: appRuleStore
         )
-        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
-        let hasPendingURLAppRules = AppRuleStore.shared.hasURLContextRules(for: bundleID)
+        let muted = rules.isMuted
 
         var muteChanged = false
         contextLock.lock()
@@ -226,10 +289,7 @@ extension EventTapEngine {
             return
         }
         let previousMuted = _frontmostContext.isMuted
-        _frontmostContext.isMuted = muted
-        _frontmostContext.expansionPolicyOverride = policyOverride
-        _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
-        _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
+        _frontmostContext.apply(rules)
         muteChanged = muted != previousMuted
         let updated = _frontmostContext
         contextLock.unlock()
@@ -242,7 +302,7 @@ extension EventTapEngine {
         }
 
         if updated.browserURL == nil {
-            scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
+            scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: appRuleStore)
         }
     }
 
@@ -274,8 +334,14 @@ extension EventTapEngine {
             isSecureInputActive: isSecureInputActiveProvider(),
             hasURLAppRules: hasURLAppRules
         )
-        guard case .resolve(let mode) = decision,
-              browserURLBridge.canResolveURL(for: bundleID, mode: mode)
+        guard case .resolve(let decidedMode) = decision else { return }
+        // An app rule must not stop working because Automation was refused: the page can still be
+        // read through Accessibility, which `.nonPromptingAI` falls back to.
+        let mode: BrowserURLBridge.ResolutionMode =
+            hasURLAppRules && !browserURLBridge.canResolveURL(for: bundleID, mode: decidedMode)
+                ? .nonPromptingAI
+                : decidedMode
+        guard browserURLBridge.canResolveURL(for: bundleID, mode: mode)
         else {
             return
         }
@@ -307,27 +373,19 @@ extension EventTapEngine {
             contextLock.unlock()
             return
         }
-        let windowTitle = _frontmostContext.windowTitle
+        var source = _frontmostContext.sourceContext
         contextLock.unlock()
 
-        let muted = ruleStore.isBlocked(bundleID, windowTitle: windowTitle, browserURL: resolvedURL)
-        let policyOverride = ruleStore.expansionPolicy(
-            for: bundleID,
-            windowTitle: windowTitle,
-            browserURL: resolvedURL
-        )
-        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
-        let hasPendingURLAppRules = ruleStore.hasURLContextRules(for: bundleID)
+        source.browserURL = resolvedURL
+        let rules = AppRuleState(bundleID: bundleID, context: source, ruleStore: ruleStore)
+        let muted = rules.isMuted
 
         var muteChanged = false
         contextLock.lock()
         if _frontmostContext.urlCacheKey == key {
             let previousMuted = _frontmostContext.isMuted
             _frontmostContext.browserURL = resolvedURL
-            _frontmostContext.isMuted = muted
-            _frontmostContext.expansionPolicyOverride = policyOverride
-            _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
-            _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
+            _frontmostContext.apply(rules)
             muteChanged = muted != previousMuted
         }
         contextLock.unlock()
@@ -356,10 +414,15 @@ extension EventTapEngine {
             return
         }
         _frontmostContext.browserURL = nil
-        let updated = _frontmostContext
+        let hadURLRules = _frontmostContext.hasPendingURLAppRules
         contextLock.unlock()
-        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
-        dispatchFocusPrewarmOffMain(isMuted: updated.isMuted)
+        if hadURLRules {
+            // The page is unknown again, so the verdict drawn from the old address no longer holds.
+            refreshAppRuleContext(from: appRuleStore)
+        }
+        let updated = frontmostContext
+        scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: appRuleStore)
+        dispatchFocusPrewarmOffMain(isMuted: updated.isMutedOrUndetermined)
     }
 
     func dispatchFocusPrewarmOffMain(isMuted: Bool) {
@@ -450,7 +513,7 @@ extension EventTapEngine {
               let focusedWindowRef,
               CFGetTypeID(focusedWindowRef) == AXUIElementGetTypeID()
         else {
-            handleWindowTitleUpdate(pid: pid, title: nil)
+            handleWindowTitleUpdate(pid: pid, title: status == .noValue ? "" : nil)
             return
         }
 
@@ -465,12 +528,21 @@ extension EventTapEngine {
         handleWindowTitleUpdate(pid: pid, title: title)
     }
 
+    /// `nil` when the app did not answer, empty when it answered that the window has no title.
     private static func readAXTitle(of element: AXUIElement) -> String? {
         AXUIElementSetMessagingTimeout(element, AXContextChecker.messagingTimeoutSeconds)
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &value)
+        if status == .noValue || status == .attributeUnsupported { return "" }
         guard status == .success else { return nil }
         return value as? String
+    }
+
+    /// Title of the window `pid` has focused: `nil` when unknown, empty when there is none. Makes
+    /// bounded Accessibility calls, so never call it on the tap thread.
+    static func liveWindowTitle(pid: pid_t) -> String? {
+        guard pid > 0, AXIsProcessTrusted() else { return nil }
+        return readFocusedWindowTitle(pid: pid)
     }
 
     private static func readFocusedWindowTitle(pid: pid_t) -> String? {
@@ -486,7 +558,7 @@ extension EventTapEngine {
               let focusedWindowRef,
               CFGetTypeID(focusedWindowRef) == AXUIElementGetTypeID()
         else {
-            return nil
+            return status == .noValue ? "" : nil
         }
         // swiftlint:disable:next force_cast
         let windowElement = focusedWindowRef as! AXUIElement
@@ -556,31 +628,18 @@ extension EventTapEngine {
     public func refreshAppRuleContext(from ruleStore: AppRuleStore = .shared) {
         contextLock.lock()
         let bundleID = _frontmostContext.bundleID
-        let windowTitle = _frontmostContext.windowTitle
-        let browserURL = _frontmostContext.browserURL
+        let source = _frontmostContext.sourceContext
         contextLock.unlock()
-        let muted = bundleID.map {
-            ruleStore.isBlocked($0, windowTitle: windowTitle, browserURL: browserURL)
-        } ?? false
-        let policyOverride = ruleStore.expansionPolicy(
-            for: bundleID,
-            windowTitle: windowTitle,
-            browserURL: browserURL
-        )
-        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
-        let hasPendingURLAppRules = ruleStore.hasURLContextRules(for: bundleID)
+        let rules = AppRuleState(bundleID: bundleID, context: source, ruleStore: ruleStore)
+        let muted = rules.isMuted
         var changed = false
         var updatedContext: FrontmostContext?
         contextLock.lock()
         // An app or window switch may have landed between the two sections — only apply if still current.
         if _frontmostContext.bundleID == bundleID,
-           _frontmostContext.windowTitle == windowTitle,
-           _frontmostContext.browserURL == browserURL {
+           _frontmostContext.sourceContext == source {
             let previousMuted = _frontmostContext.isMuted
-            _frontmostContext.isMuted = muted
-            _frontmostContext.expansionPolicyOverride = policyOverride
-            _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
-            _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
+            _frontmostContext.apply(rules)
             changed = muted != previousMuted
             updatedContext = _frontmostContext
         }
@@ -591,7 +650,7 @@ extension EventTapEngine {
                 clearProactiveContextBuffer(reason: .muted)
             }
         }
-        if let updatedContext, updatedContext.browserURL == nil, hasPendingURLAppRules {
+        if let updatedContext, updatedContext.browserURL == nil, updatedContext.hasPendingURLAppRules {
             scheduleBrowserURLRefreshIfNeeded(for: updatedContext, snapshot: matchSnapshot, ruleStore: ruleStore)
         }
     }

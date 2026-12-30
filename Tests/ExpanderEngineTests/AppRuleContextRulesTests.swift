@@ -42,7 +42,7 @@ final class AppRuleContextRulesTests: XCTestCase {
         try Data(v1JSON.utf8).write(to: fileURL)
 
         let store = makeStore(in: dir)
-        XCTAssertEqual(store.currentSnapshot().version, AppRuleStore.schemaVersion)
+        XCTAssertEqual(store.currentSnapshot().version, AppRuleStore.persistenceSchemaVersion)
         XCTAssertTrue(store.allContextRules().isEmpty)
         XCTAssertTrue(store.isBlocked("com.apple.Terminal"))
         XCTAssertFalse(store.isBlocked("com.apple.Safari"))
@@ -189,7 +189,7 @@ final class AppRuleContextRulesTests: XCTestCase {
         XCTAssertTrue(store.upsertContextRule(docsRule))
 
         XCTAssertFalse(store.isBlocked("com.google.Chrome", windowTitle: "Docs", browserURL: "https://docs.google.com/doc"))
-        XCTAssertTrue(store.isExpansionAllowed("com.google.Chrome", windowTitle: "Docs", browserURL: "https://docs.google.com/doc"))
+        XCTAssertTrue(store.isExpansionAllowed(for: "com.google.Chrome", windowTitle: "Docs", browserURL: "https://docs.google.com/doc"))
         XCTAssertEqual(
             store.expansionPolicy(
                 for: "com.google.Chrome",
@@ -258,6 +258,163 @@ final class AppRuleContextRulesTests: XCTestCase {
         XCTAssertTrue(store.isBlocked("com.example.App", windowTitle: "1Password Vault", browserURL: nil))
         XCTAssertFalse(store.isBlocked("com.example.App", windowTitle: "Notes", browserURL: nil))
         XCTAssertTrue(store.allContextRules().count == 1)
+    }
+
+    // MARK: - Unknown page or window title
+
+    func testBlockingContextRuleFailsClosedWhileThePageOrTitleIsUnknown() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        let chrome = "com.google.Chrome"
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "bank.example.com", rule: AppRule(enabled: false))
+        ))
+
+        XCTAssertEqual(store.blockVerdict(for: chrome, windowTitle: "Tab", browserURL: nil), .undetermined)
+        XCTAssertTrue(store.isBlocked(chrome, windowTitle: "Tab", browserURL: nil))
+        XCTAssertFalse(store.isBlocked(chrome, windowTitle: nil, browserURL: "https://news.example.com"))
+        XCTAssertFalse(store.isBlocked(chrome), "The browser as a whole is not muted")
+        // An app with no page cannot match a URL rule.
+        XCTAssertEqual(store.blockVerdict(for: "com.apple.Notes", windowTitle: nil, browserURL: nil), .allowed)
+
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(bundleID: "com.apple.Notes", windowTitlePattern: "Private", rule: AppRule(enabled: false))
+        ))
+        XCTAssertEqual(store.blockVerdict(for: "com.apple.Notes", windowTitle: nil, browserURL: nil), .undetermined)
+        XCTAssertEqual(
+            store.blockVerdict(for: "com.apple.Notes", windowTitle: "", browserURL: nil),
+            .allowed,
+            "A window known to have no title does not match a title rule"
+        )
+        XCTAssertEqual(
+            store.blockVerdict(for: "com.apple.Notes", windowTitle: "Private list", browserURL: nil),
+            .blocked
+        )
+    }
+
+    func testAllowingRuleThatOnlyMightMatchNeverLiftsABlock() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        store.setFilterMode(.onlyListed)
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "docs.example.com", rule: AppRule(enabled: true))
+        ))
+        XCTAssertEqual(store.blockVerdict(for: "com.google.Chrome", windowTitle: nil, browserURL: nil), .blocked)
+        XCTAssertEqual(
+            store.blockVerdict(for: "com.google.Chrome", windowTitle: nil, browserURL: "https://docs.example.com/a"),
+            .allowed
+        )
+    }
+
+    func testMuteCheckAppliesSiteAndWindowRules() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        let mutes = AppMuteStore(ruleStore: store)
+        let chrome = "com.google.Chrome"
+        func reader(_ url: String?) -> AppSourceContextReader {
+            AppSourceContextReader(
+                cached: { _ in AppSourceContext(windowTitle: "Tab", browserURL: url) },
+                live: { _ in AppSourceContext(windowTitle: "Tab", browserURL: url) }
+            )
+        }
+
+        XCTAssertFalse(mutes.isMutedInCurrentContext(chrome, reader: .none), "No rule, nothing to fail closed on")
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "github.com", rule: AppRule(enabled: false))
+        ))
+        XCTAssertTrue(mutes.isMutedInCurrentContext(chrome, reader: reader("https://github.com/org")))
+        XCTAssertFalse(mutes.isMutedInCurrentContext(chrome, reader: reader("https://example.com")))
+        XCTAssertTrue(mutes.isMutedInCurrentContext(chrome, reader: reader(nil)))
+        XCTAssertFalse(mutes.isMutedInCurrentContext("com.apple.Notes", reader: .none))
+        XCTAssertFalse(mutes.isMuted(chrome), "The app-wide mute list is unchanged")
+    }
+
+    private func makeEngine(
+        ruleStore: AppRuleStore,
+        page: BrowserURLBridge.QueryResult,
+        script: BrowserURLBridge.QueryResult = .permissionDenied
+    ) -> EventTapEngine {
+        let engine = EventTapEngine()
+        engine.appRuleStore = ruleStore
+        engine.isAIContextEnabledProvider = { false }
+        engine.browserURLBridge = BrowserURLBridge(
+            queryExecutor: { _ in script },
+            permissionProbe: { _ in .denied },
+            axURLResolver: { _, _ in page }
+        )
+        return engine
+    }
+
+    func testExpansionIsRefusedWhenAMutedSiteCannotBeRuledOut() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "bank.example.com", rule: AppRule(enabled: false))
+        ))
+
+        let engine = makeEngine(ruleStore: store, page: .timedOut)
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 4_100, windowTitle: "Tab")
+        )
+        engine.refreshAppRuleContext(from: store)
+        let context = engine.frontmostContext
+        XCTAssertFalse(context.isMuted)
+        XCTAssertTrue(context.isMuteUndetermined)
+        XCTAssertTrue(context.needsAppRuleVerification)
+
+        XCTAssertTrue(engine.tryBeginExpansion())
+        let swallowed = SwallowedKey(didSwallow: true, unicode: "h", keyCode: 4, flags: [])
+        engine.pipeline.oweSwallowedKey(swallowed)
+        engine.performDeferredExpand(
+            snippet: SnippetModel(title: "Hi", triggerKeyword: ":gh", replacementText: "Hello"),
+            triggerUTF16Length: 3,
+            lastEventUTF16Count: 1,
+            swallowed: swallowed,
+            terminator: "",
+            eraseCountOverride: nil,
+            erasePlan: ErasePlan(text: ":gh", caseInsensitive: true),
+            armedFocusPID: 4_100,
+            pendingURLContext: context
+        )
+        XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
+        XCTAssertFalse(engine.isExpanding)
+    }
+
+    func testSiteRuleIsCheckedThroughAccessibilityWhenAutomationIsDenied() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "bank.example.com", rule: AppRule(enabled: false))
+        ))
+        let engine = makeEngine(ruleStore: store, page: .url("https://news.example.com/a"))
+        let context = EventTapEngine.FrontmostContext(
+            bundleID: "com.google.Chrome",
+            processID: 4_200,
+            windowTitle: "Tab",
+            hasPendingURLAppRules: true
+        )
+        let source = engine.resolveSourceContext(for: context)
+        XCTAssertEqual(source.browserURL, "https://news.example.com/a")
+    }
+
+    func testUnreadWindowTitleIsLookedUpBeforeATitleRuleDecides() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = makeEngine(ruleStore: makeStore(in: dir), page: .noActiveTab)
+        engine.windowTitleReader = { $0 == 4_300 ? "Private list" : nil }
+        var context = EventTapEngine.FrontmostContext(
+            bundleID: "com.apple.Notes",
+            processID: 4_300,
+            isMuteUndetermined: true
+        )
+        XCTAssertEqual(engine.resolveSourceContext(for: context).windowTitle, "Private list")
+        context.hasBlankWindowTitle = true
+        XCTAssertEqual(engine.resolveSourceContext(for: context).windowTitle, "")
     }
 
     // MARK: - Browser URL Resolution Demand Policy
@@ -356,7 +513,7 @@ final class AppRuleContextRulesTests: XCTestCase {
         """
         try Data(matchYAML.utf8).write(to: matchDir.appendingPathComponent("base.yml"))
 
-        let plan = try SnippetImporter.planImport(from: dir, existingGroups: [])
+        let plan = try SnippetImporter.prepareImport(from: dir, existingGroups: [])
         XCTAssertEqual(plan.appRuleProposals.count, 1)
         let proposal = try XCTUnwrap(plan.appRuleProposals.first)
         XCTAssertTrue(proposal.canApplyGlobalMute)

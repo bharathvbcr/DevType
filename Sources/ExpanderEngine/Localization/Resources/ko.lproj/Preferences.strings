@@ -676,6 +676,7 @@
 "prefs.general.appRules.contextBadge" = "컨텍스트";
 "prefs.general.appRules.error.emptyContextRule" = "저장하기 전에 번들 ID, URL 패턴 또는 창 제목 패턴을 입력하세요.";
 "prefs.general.appRules.error.invalidRegex" = "유효하지 않은 창 제목 정규식: %@";
+"prefs.general.appRules.error.settleDelayNeedsApp" = "대기 시간은 앱 전체에 적용됩니다. 여기서는 비워 두거나 URL 패턴과 창 제목이 없는 규칙에서 설정하세요.";
 "prefs.general.appRules.error.noActiveContext" = "사용할 수 있는 활성 외부 창 제목 또는 브라우저 URL이 없습니다.";
 "prefs.general.appRules.saveRule" = "규칙 저장";
 "prefs.general.appRules.announced.saved" = "%@의 규칙을 저장했습니다.";

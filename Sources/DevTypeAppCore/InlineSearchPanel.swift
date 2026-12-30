@@ -92,7 +92,7 @@ enum InlineSearchPanel {
         sourceApp: NSRunningApplication?,
         muteStore: AppMuteStore = .shared
     ) -> Mode {
-        let isMuted = sourceApp?.bundleIdentifier.map { muteStore.isMuted($0) } ?? false
+        let isMuted = sourceApp?.bundleIdentifier.map { muteStore.isMutedInCurrentContext($0) } ?? false
         return resolvedMode(
             requested: requested,
             sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp),
@@ -104,14 +104,14 @@ enum InlineSearchPanel {
     /// `FrontmostContext` without making blocking AX or Apple Events calls.
     static func capturedScopeContext(
         sourceApp: NSRunningApplication?,
-        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.externalFrontmostContext
     ) -> ScopeMatchContext? {
         let bundleID = sourceApp?.bundleIdentifier ?? frontmostContext.bundleID
         guard let bundleID, !bundleID.isEmpty else { return nil }
         let matchesCachedFrontmost = frontmostContext.bundleID?.caseInsensitiveCompare(bundleID) == .orderedSame
         return ScopeMatchContext(
             bundleID: bundleID,
-            windowTitle: matchesCachedFrontmost ? frontmostContext.windowTitle : nil,
+            windowTitle: matchesCachedFrontmost ? frontmostContext.sourceContext.windowTitle : nil,
             browserURL: matchesCachedFrontmost ? frontmostContext.browserURL : nil,
             allowPendingURLVerification: false
         )
@@ -295,7 +295,8 @@ enum InlineSearchPanel {
         let sourceApp = sourceAppProviderForTesting?() ?? NSWorkspace.shared.frontmostApplication
         activeSourceApp = sourceApp
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
-        let isSourceAppMuted = sourceApp?.bundleIdentifier.map { AppMuteStore.shared.isMuted($0) } ?? false
+        let isSourceAppMuted = sourceApp?.bundleIdentifier
+            .map { AppMuteStore.shared.isMutedInCurrentContext($0) } ?? false
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
         // Read the selection HERE, before the floating panel takes key focus in `present`.
         // `SelectionReader` resolves the *system-wide* focused element,

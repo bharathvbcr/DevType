@@ -97,6 +97,33 @@ final class QuickSearchMuteAndDeliveryGuardTests: XCTestCase {
         )
     }
 
+    func testDeliveryGuardRefusesMutedSiteAndUnknownPage() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-site-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        XCTAssertTrue(ruleStore.upsertContextRule(
+            AppContextRule(urlPattern: "github.com", rule: AppRule(enabled: false))
+        ))
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+        let snippet = SnippetModel(title: "Hello", triggerKeyword: ";hi", replacementText: "Hello")
+        func decision(_ url: String?) -> SearchExpansionDeliveryDecision {
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: nil,
+                scopeContext: ScopeMatchContext(
+                    bundleID: "com.google.Chrome", windowTitle: "Tab", browserURL: url
+                ),
+                muteStore: muteStore
+            )
+        }
+        XCTAssertEqual(decision("https://github.com/org"), .refuseMutedApp(bundleID: "com.google.Chrome"))
+        XCTAssertEqual(decision(nil), .refuseMutedApp(bundleID: "com.google.Chrome"))
+        XCTAssertEqual(decision("https://example.com"), .allow)
+    }
+
     func testDeliveryGuardRefusesOutOfScopeGroupAndSnippetAndAllowsInScope() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-scope-guard-\(UUID().uuidString)", isDirectory: true)

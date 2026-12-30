@@ -19,7 +19,7 @@ enum AITransformFlow {
         frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
         isSecureInputActive: Bool = AXContextChecker.isSecureEventInputEnabledLive()
     ) -> AIWritingContext? {
-        let allowedBrowserURL: String? = (frontmostContext.isMuted || isSecureInputActive)
+        let allowedBrowserURL: String? = (frontmostContext.isMutedOrUndetermined || isSecureInputActive)
             ? nil
             : frontmostContext.browserURL
         let context = AIWritingContext(

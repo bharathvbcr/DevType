@@ -28,17 +28,21 @@ public final class PostPasteActionCoordinator {
         public let cursorOffset: Int?
         public let totalUTF16Length: Int
         public let trailingKeys: [String]
+        /// Window title and page address, so a site or window delivery rule applies here too.
+        public let sourceContext: AppSourceContext
 
         public init(
             bundleID: String?,
             cursorOffset: Int?,
             totalUTF16Length: Int,
-            trailingKeys: [String]
+            trailingKeys: [String],
+            sourceContext: AppSourceContext = .unknown
         ) {
             self.bundleID = bundleID
             self.cursorOffset = cursorOffset
             self.totalUTF16Length = totalUTF16Length
             self.trailingKeys = trailingKeys
+            self.sourceContext = sourceContext
         }
 
         /// True when the expansion requested a mid-text caret move.
@@ -194,7 +198,11 @@ public final class PostPasteActionCoordinator {
 
             switch effectiveReason {
             case .axUnreadable:
-                let mode = effectivePostPasteActionMode(for: request.bundleID)
+                let mode = effectivePostPasteActionMode(
+                    for: request.bundleID,
+                    windowTitle: request.sourceContext.windowTitle,
+                    browserURL: request.sourceContext.browserURL
+                )
                 switch mode {
                 case .disabled:
                     hooks.finish(.postedUnverified)

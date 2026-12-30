@@ -292,6 +292,27 @@ public final class EventTapEngine {
         /// True when `AppRuleStore` contains an active URL context rule matching `bundleID` (or all
         /// browsers), cached off the tap thread so cold-miss verification never acquires store locks.
         public var hasPendingURLAppRules: Bool
+        /// True when a site or window rule that blocks could apply here but the URL or title it
+        /// needs is unknown. Expansion verifies first, and other tap features treat it as muted.
+        public var isMuteUndetermined: Bool
+        /// True when the window is known to have no title, as opposed to `windowTitle` being unread.
+        public var hasBlankWindowTitle: Bool
+
+        /// Title and URL in the form app rules expect, where an empty title means "has none".
+        public var sourceContext: AppSourceContext {
+            AppSourceContext(
+                windowTitle: windowTitle ?? (hasBlankWindowTitle ? "" : nil),
+                browserURL: browserURL
+            )
+        }
+
+        /// True when text in this window must be left alone: muted, or possibly muted.
+        public var isMutedOrUndetermined: Bool { isMuted || isMuteUndetermined }
+
+        /// True when an app rule needs a page address or window title that is still unknown.
+        var needsAppRuleVerification: Bool {
+            isMuteUndetermined || (browserURL == nil && hasPendingURLAppRules)
+        }
 
         /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
         public var urlCacheKey: URLCacheKey? {
@@ -311,7 +332,9 @@ public final class EventTapEngine {
             isTerminal: Bool = false,
             expansionPolicyOverride: ExpansionPolicy? = nil,
             compiledDelimiterSet: CompiledDelimiterSet? = nil,
-            hasPendingURLAppRules: Bool = false
+            hasPendingURLAppRules: Bool = false,
+            isMuteUndetermined: Bool = false,
+            hasBlankWindowTitle: Bool = false
         ) {
             self.bundleID = bundleID
             self.appName = appName
@@ -327,11 +350,20 @@ public final class EventTapEngine {
             self.compiledDelimiterSet = compiledDelimiterSet
                 ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
             self.hasPendingURLAppRules = hasPendingURLAppRules
+            self.isMuteUndetermined = isMuteUndetermined
+            self.hasBlankWindowTitle = hasBlankWindowTitle
         }
     }
 
     let contextLock = UnfairLock()
     var _frontmostContext = FrontmostContext()
+    /// Last context of another app, kept while DevType itself is frontmost. Under `contextLock`.
+    var _lastExternalContext: FrontmostContext?
+    /// Rules consulted for mutes and trigger overrides (injectable for tests).
+    var appRuleStore: AppRuleStore = .shared
+    /// Reads the focused window's title when a rule needs it and none is cached (injectable for
+    /// tests). Never called on the tap thread.
+    var windowTitleReader: (pid_t) -> String? = { EventTapEngine.liveWindowTitle(pid: $0) }
     /// Local-first Apple Events browser URL bridge (injectable for tests).
     var browserURLBridge: BrowserURLBridge = .shared
     /// Demand-driven policy deciding when to refresh `FrontmostContext.browserURL` and in which mode.

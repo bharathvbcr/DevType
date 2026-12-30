@@ -42,6 +42,16 @@ final class AppRulesContextEditorAndMenuTests: XCTestCase {
         XCTAssertEqual(editor.urlPatternField.stringValue, "mail.google.com")
         XCTAssertEqual(editor.windowTitlePatternField.stringValue, "")
 
+        // The settle delay belongs to a whole app, so a site rule refuses it instead of dropping it.
+        editor.appSettleDelayField.stringValue = "120"
+        editor.saveRuleTapped()
+        XCTAssertEqual(
+            editor.validationFeedback,
+            LocalizationManager.shared.s("prefs.general.appRules.error.settleDelayNeedsApp")
+        )
+        XCTAssertTrue(ruleStore.allContextRules().isEmpty)
+        editor.appSettleDelayField.stringValue = ""
+
         // Save first context rule (URL-only disable).
         editor.appStatusPopup.selectItem(at: 1) // Disable
         editor.saveRuleTapped()

@@ -681,6 +681,7 @@
 "prefs.general.appRules.contextBadge" = "Context";
 "prefs.general.appRules.error.emptyContextRule" = "Enter a bundle ID, URL pattern, or window title pattern before saving.";
 "prefs.general.appRules.error.invalidRegex" = "Invalid window title regex: %@";
+"prefs.general.appRules.error.settleDelayNeedsApp" = "The settle delay applies to a whole app. Clear it here, or set it in a rule without a URL pattern or window title.";
 "prefs.general.appRules.error.noActiveContext" = "No active external window title or browser URL is available.";
 "prefs.general.appRules.saveRule" = "Save Rule";
 "prefs.general.appRules.announced.saved" = "Saved rule for %@.";

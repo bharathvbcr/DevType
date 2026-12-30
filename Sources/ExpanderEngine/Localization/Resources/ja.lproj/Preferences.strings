@@ -676,6 +676,7 @@
 "prefs.general.appRules.contextBadge" = "コンテキスト";
 "prefs.general.appRules.error.emptyContextRule" = "保存する前にバンドル ID、URL パターン、またはウィンドウタイトルパターンを入力してください。";
 "prefs.general.appRules.error.invalidRegex" = "ウィンドウタイトルの正規表現が無効です: %@";
+"prefs.general.appRules.error.settleDelayNeedsApp" = "待機時間はアプリ全体に適用されます。ここでは空欄にするか、URL パターンとウィンドウタイトルのないルールで設定してください。";
 "prefs.general.appRules.error.noActiveContext" = "使用可能な外部ウィンドウのタイトルまたはブラウザ URL がありません。";
 "prefs.general.appRules.saveRule" = "ルールを保存";
 "prefs.general.appRules.announced.saved" = "%@ のルールを保存しました。";

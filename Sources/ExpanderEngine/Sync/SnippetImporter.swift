@@ -435,9 +435,11 @@ public enum SnippetImporter {
             for proposal in appRuleProposals
             where proposal.disablesExpansion
                 && proposal.applyGlobalMute
-                && proposal.status == .resolved,
-                let rawTitleRegex = proposal.filterTitleRegex?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !rawTitleRegex.isEmpty {
+                && proposal.status == .resolved {
+                guard let rawTitleRegex = proposal.filterTitleRegex?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawTitleRegex.isEmpty else {
+                    continue
+                }
                 let titlePattern = rawTitleRegex.lowercased().hasPrefix(ScopePatternMatcher.regexPrefix)
                     ? rawTitleRegex
                     : "\(ScopePatternMatcher.regexPrefix)\(rawTitleRegex)"

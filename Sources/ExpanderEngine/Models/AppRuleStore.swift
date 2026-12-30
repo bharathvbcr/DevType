@@ -258,6 +258,17 @@ public struct AppContextRule: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// What the app rules say about expansion in one window, given what is known about it.
+public enum AppRuleBlockVerdict: Equatable, Sendable {
+    /// No rule that could apply here blocks expansion.
+    case allowed
+    /// A rule blocks expansion here.
+    case blocked
+    /// A site or window rule that blocks could apply, but the page address or window title is
+    /// unknown. Callers treat this as blocked unless they can find the missing fact first.
+    case undetermined
+}
+
 /// Portable per-app rules snapshot persisted as `app-rules.json` inside a `.devtype` package
 /// or local Application Support directory.
 public struct AppRuleSnapshot: Codable, Equatable, Sendable {
@@ -357,39 +368,67 @@ public final class AppRuleStore {
             }
         }
 
+        enum MatchResult {
+            case matches
+            case doesNotMatch
+            /// The page address or window title the rule needs is unknown.
+            case unknown
+        }
+
         func matches(bundleID: String?, windowTitle: String?, browserURL: String?) -> Bool {
+            evaluate(bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL) == .matches
+        }
+
+        /// A `nil` title or URL means "not known"; an empty title means the window has none.
+        /// An app that is not a supported browser has no page, so a URL rule never matches it.
+        func evaluate(
+            bundleID: String?,
+            windowTitle: String?,
+            browserURL: String?,
+            pageHost: String? = nil
+        ) -> MatchResult {
             if let requiredBundle = contextRule.bundleID {
                 guard let bundleID,
                       !bundleID.isEmpty,
                       ScopePatternMatcher.matchesBundleID(bundleID, rule: requiredBundle) else {
-                    return false
+                    return .doesNotMatch
                 }
             }
-            if let requiredURL = contextRule.urlPattern {
-                guard let browserURL,
-                      !browserURL.isEmpty,
-                      ScopePatternMatcher.matchesURL(browserURL, pattern: requiredURL) else {
-                    return false
-                }
+            let url = evaluateURL(bundleID: bundleID, browserURL: browserURL, pageHost: pageHost)
+            let title = evaluateTitle(windowTitle)
+            if url == .doesNotMatch || title == .doesNotMatch { return .doesNotMatch }
+            if url == .unknown || title == .unknown { return .unknown }
+            return .matches
+        }
+
+        private func evaluateURL(bundleID: String?, browserURL: String?, pageHost: String?) -> MatchResult {
+            guard let requiredURL = contextRule.urlPattern else { return .matches }
+            if let browserURL, !browserURL.isEmpty {
+                return ScopePatternMatcher.matchesURL(browserURL, pattern: requiredURL) ? .matches : .doesNotMatch
             }
-            if let requiredTitle = contextRule.windowTitlePattern {
-                guard let windowTitle, !windowTitle.isEmpty else {
-                    return false
+            if let pageHost, !pageHost.isEmpty {
+                if ScopePatternMatcher.matchesURL(pageHost, pattern: requiredURL) { return .matches }
+                // Only the host is known. A pattern with a path or a scheme may still match the page.
+                let withoutScheme = requiredURL.range(of: "://").map { String(requiredURL[$0.upperBound...]) }
+                    ?? requiredURL
+                guard let hostPattern = withoutScheme.split(separator: "/", omittingEmptySubsequences: false).first,
+                      ScopePatternMatcher.matchesURL(pageHost, pattern: String(hostPattern)) else {
+                    return .doesNotMatch
                 }
-                if windowTitleRegexInvalid {
-                    return false
-                }
-                if let compiled = windowTitleRegex {
-                    guard ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: compiled) else {
-                        return false
-                    }
-                } else {
-                    guard ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: requiredTitle) else {
-                        return false
-                    }
-                }
+                return .unknown
             }
-            return true
+            return BrowserURLBridge.resolutionStrategy(for: bundleID) == .unsupported ? .doesNotMatch : .unknown
+        }
+
+        private func evaluateTitle(_ windowTitle: String?) -> MatchResult {
+            guard let requiredTitle = contextRule.windowTitlePattern else { return .matches }
+            if windowTitleRegexInvalid { return .doesNotMatch }
+            guard let windowTitle else { return .unknown }
+            guard !windowTitle.isEmpty else { return .doesNotMatch }
+            let matched = windowTitleRegex.map {
+                ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+            } ?? ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: requiredTitle)
+            return matched ? .matches : .doesNotMatch
         }
     }
 
@@ -751,49 +790,90 @@ public final class AppRuleStore {
         }
     }
 
-    /// True when expansion is blocked in `bundleID` under the active `AppFilterMode`.
-    /// DevType's own bundle ID is never blocked.
-    public func isBlocked(_ bundleID: String) -> Bool {
-        isBlocked(bundleID, windowTitle: nil, browserURL: nil)
+    /// True when a stored context rule could apply to some window or page of `bundleID`.
+    public func hasContextRules(for bundleID: String?) -> Bool {
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        if let canonical, isSelfBundleIdentifier(canonical) { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            entry.evaluate(bundleID: canonical, windowTitle: nil, browserURL: nil) != .doesNotMatch
+        }
     }
 
-    /// True when expansion is blocked for `(bundleID, windowTitle, browserURL)` under the active
-    /// `AppFilterMode`, resolving matching context rules in specificity order before falling back
-    /// to the base `bundleID` rule. DevType's own bundle ID is never blocked.
+    /// True when a site or window rule carrying an AI policy could apply to `bundleID`, so an AI
+    /// request must find out which page and window it comes from.
+    public func hasAIEgressContextRules(for bundleID: String?) -> Bool {
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        if let canonical, isSelfBundleIdentifier(canonical) { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            entry.contextRule.rule.hasExplicitAIEgressPolicy
+                && entry.evaluate(bundleID: canonical, windowTitle: nil, browserURL: nil) != .doesNotMatch
+        }
+    }
+
+    /// True when `bundleID` as a whole is blocked under the active `AppFilterMode`. Site and
+    /// window rules are not considered blocking here; ask `isBlocked(_:windowTitle:browserURL:)`
+    /// before acting in a particular window. DevType's own bundle ID is never blocked.
+    public func isBlocked(_ bundleID: String) -> Bool {
+        blockVerdict(for: bundleID, windowTitle: nil, browserURL: nil) == .blocked
+    }
+
+    /// True when expansion is blocked for `(bundleID, windowTitle, browserURL)`, or when a rule that
+    /// blocks could apply but the title or URL it needs is unknown (`nil`). Pass an empty title for
+    /// a window known to have none. DevType's own bundle ID is never blocked.
     public func isBlocked(
         _ bundleID: String,
         windowTitle: String?,
         browserURL: String?
     ) -> Bool {
+        blockVerdict(for: bundleID, windowTitle: windowTitle, browserURL: browserURL) != .allowed
+    }
+
+    /// Resolves context rules in specificity order before falling back to the base `bundleID` rule
+    /// under the active `AppFilterMode`.
+    public func blockVerdict(
+        for bundleID: String,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> AppRuleBlockVerdict {
         guard !bundleID.isEmpty,
               !isSelfBundleIdentifier(bundleID),
               let canonical = Self.normalizeBundleID(bundleID) else {
-            return false
+            return .allowed
         }
         lock.lock()
-        let mode = document.filterMode
-        let matchedContext = lockedFirstMatchingContextRule(
-            bundleID: canonical,
-            windowTitle: windowTitle,
-            browserURL: browserURL
-        )
-        let matchedBase = matchedContext == nil ? lockedRule(forCanonical: canonical) : nil
-        lock.unlock()
-
-        if let matchedContext {
-            return !matchedContext.rule.enabled
+        defer { lock.unlock() }
+        var couldBeBlocked = false
+        for entry in compiledContextRules {
+            switch entry.evaluate(bundleID: canonical, windowTitle: windowTitle, browserURL: browserURL) {
+            case .doesNotMatch:
+                continue
+            case .unknown:
+                // An allowing rule that only might match cannot lift a block further down.
+                if !entry.contextRule.rule.enabled { couldBeBlocked = true }
+            case .matches:
+                guard entry.contextRule.rule.enabled else { return .blocked }
+                return couldBeBlocked ? .undetermined : .allowed
+            }
         }
-        switch mode {
+        let base = lockedRule(forCanonical: canonical)
+        let baseBlocked: Bool
+        switch document.filterMode {
         case .allExcept:
-            return matchedBase?.enabled == false
+            baseBlocked = base?.enabled == false
         case .onlyListed:
-            return matchedBase?.enabled != true
+            baseBlocked = base?.enabled != true
         }
+        if baseBlocked { return .blocked }
+        return couldBeBlocked ? .undetermined : .allowed
     }
 
     /// True when expansion is allowed in `bundleID` under the active `AppFilterMode`.
     public func isExpansionAllowed(for bundleID: String) -> Bool {
-        isExpansionAllowed(for: bundleID, windowTitle: nil, browserURL: nil)
+        !isBlocked(bundleID)
     }
 
     /// True when expansion is allowed for `(bundleID, windowTitle, browserURL)` under the active
@@ -1029,6 +1109,8 @@ public final class AppRuleStore {
     /// Resolves the effective AI egress policy for `bundleID`, optional browser `pageHost`,
     /// optional `windowTitle`, and optional `browserURL`.
     /// Explicit non-`.inherit` user rules take precedence over built-in `.localOnly` defaults.
+    /// When a site or window rule could apply but the URL or title is unknown (`nil`), the result is
+    /// the strictest policy that could be in force.
     public func resolvedAIEgressPolicy(
         for bundleID: String?,
         pageHost: String? = nil,
@@ -1042,10 +1124,20 @@ public final class AppRuleStore {
         let canonical = bundleID.flatMap(Self.normalizeBundleID)
         lock.lock()
         var explicit: AIEgressPolicy?
-        for entry in compiledContextRules
-            where entry.matches(bundleID: canonical, windowTitle: windowTitle, browserURL: browserURL) {
-            if let policy = entry.contextRule.rule.aiEgressPolicy, policy != .inherit {
+        var possible: [AIEgressPolicy] = []
+        for entry in compiledContextRules where explicit == nil {
+            guard let policy = entry.contextRule.rule.aiEgressPolicy, policy != .inherit else { continue }
+            switch entry.evaluate(
+                bundleID: canonical,
+                windowTitle: windowTitle,
+                browserURL: browserURL,
+                pageHost: pageHost
+            ) {
+            case .matches:
                 explicit = policy
+            case .unknown:
+                possible.append(policy)
+            case .doesNotMatch:
                 break
             }
         }
@@ -1056,10 +1148,11 @@ public final class AppRuleStore {
             }
         }
         lock.unlock()
-        if let explicit {
-            return explicit
-        }
-        return Self.defaultAIEgressPolicy(for: bundleID, pageHost: effectiveHost)
+        let known = explicit ?? Self.defaultAIEgressPolicy(for: bundleID, pageHost: effectiveHost)
+        let candidates = possible + [known]
+        if candidates.contains(.blockAI) { return .blockAI }
+        if candidates.contains(.localOnly) { return .localOnly }
+        return known
     }
 
     /// Resolves the effective injection policy for `bundleID` after merging per-app and global defaults.
@@ -1168,16 +1261,6 @@ public final class AppRuleStore {
         return document.rules.first {
             $0.key.caseInsensitiveCompare(canonical) == .orderedSame
         }?.value
-    }
-
-    private func lockedFirstMatchingContextRule(
-        bundleID: String?,
-        windowTitle: String?,
-        browserURL: String?
-    ) -> AppContextRule? {
-        compiledContextRules.first {
-            $0.matches(bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL)
-        }?.contextRule
     }
 
     // MARK: - Mutations

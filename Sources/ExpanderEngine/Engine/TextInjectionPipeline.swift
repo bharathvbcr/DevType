@@ -1771,6 +1771,8 @@ public final class TextInjectionPipeline {
                 captures: request.captures,
                 focus: .resolved(element),
                 replacesSelection: request.replacesSelection,
+                windowTitle: request.windowTitle,
+                browserURL: request.browserURL,
                 shouldContinue: { self.operationIsCurrent(operation, revision: revision, target: target, allowSecureInput: true) },
                 operationIsCurrent: { self.operationStateIsCurrent(operation, revision: revision, allowSecureInput: true) },
                 completion: completion
@@ -2532,6 +2534,8 @@ public final class TextInjectionPipeline {
                         swallowed: .notSwallowed,
                         focus: FocusedElementSource.resolved(context.focusedElement),
                         bundleID: context.frontBundleID,
+                        windowTitle: context.windowTitle,
+                        browserURL: context.browserURL,
                         countsAsDuplicateRisk: false,
                         shouldContinue: canProceedAfterMutation
                     ) {
@@ -3694,6 +3698,8 @@ public final class TextInjectionPipeline {
         captures: [String: String] = [:],
         focus: FocusedElementSource,
         replacesSelection: Bool,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         shouldContinue: @escaping () -> Bool,
         operationIsCurrent: @escaping () -> Bool,
         completion: @escaping InjectionCompletion
@@ -3789,7 +3795,11 @@ public final class TextInjectionPipeline {
         let underSecureInput = environment.secureInputActive()
         let frontBundleID = environment.frontmostApp().bundleIdentifier
         let frontBundle = frontBundleID ?? "nil"
-        let resolvedPolicy = policyStore.resolvedPolicy(for: frontBundleID)
+        let resolvedPolicy = policyStore.resolvedPolicy(
+            for: frontBundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        )
 
         let textToInject: String
         let cursorOffset: Int?
@@ -3985,6 +3995,8 @@ public final class TextInjectionPipeline {
             baseline: replaceBaseline,
             focus: focus,
             bundleID: frontBundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL,
             focusedRole: focusedRole,
             leaveClipboardOnFailure: underSecureInput,
             holdTimeoutOverride: underSecureInput ? InjectTiming.secureClipboardPasteHoldTimeout : nil,
@@ -4061,7 +4073,11 @@ public final class TextInjectionPipeline {
                 // follow the same per-app post-paste action mode as an unverified paste on the
                 // ordinary path: an arrow or a Return must not act on a field that may never have
                 // received the text unless the user opted in.
-                let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(for: frontBundleID)
+                let postPasteMode = self.postPasteCoordinator.effectivePostPasteActionMode(
+                    for: frontBundleID,
+                    windowTitle: windowTitle,
+                    browserURL: browserURL
+                )
                 let placesCursor = postPasteMode != .disabled
                 let pressesTrailingKeys = postPasteMode == .cursorAndTrailingKeys
                 self.positionCursorIfNeeded(
@@ -4319,6 +4335,8 @@ public final class TextInjectionPipeline {
                 swallowed: context.swallowed,
                 focus: focus,
                 bundleID: context.frontBundleID,
+                windowTitle: context.windowTitle,
+                browserURL: context.browserURL,
                 countsAsDuplicateRisk: result != .notPosted,
                 followVouchedReplacement: { self.vouchedPasteTarget(context) },
                 shouldContinue: stillOurs
@@ -4340,7 +4358,8 @@ public final class TextInjectionPipeline {
             bundleID: context.frontBundleID,
             cursorOffset: cursorOffset,
             totalUTF16Length: totalUTF16Length,
-            trailingKeys: trailingKeys
+            trailingKeys: trailingKeys,
+            sourceContext: AppSourceContext(windowTitle: context.windowTitle, browserURL: context.browserURL)
         )
         var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
@@ -4394,6 +4413,8 @@ public final class TextInjectionPipeline {
         swallowed: SwallowedKey,
         focus: FocusedElementSource,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         countsAsDuplicateRisk: Bool = true,
         followVouchedReplacement: (() -> PasteboardBroker.PasteTarget?)? = nil,
         shouldContinue: @escaping () -> Bool,
@@ -4421,6 +4442,7 @@ public final class TextInjectionPipeline {
             // AX cannot restore — clipboard paste the trigger, then reinject the swallowed key.
             clipboard.pasteViaClipboard(
                 text: text, expectedText: nil, baseline: nil, focus: focus, bundleID: bundleID,
+                windowTitle: windowTitle, browserURL: browserURL,
                 followVouchedReplacement: followVouchedReplacement,
                 // The restore replaces this expansion's own payload (or follows an erase that
                 // already waited out the board in `injectOnMain`): it must not sit behind it.

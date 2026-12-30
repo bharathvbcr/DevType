@@ -296,10 +296,8 @@ extension EventTapEngine {
         let matchedCaptures = hold.payload.match.captures
         let focusPID = hold.focusPID
         let heldContext = hold.payload.context
-        let needsAppRuleURLVerification = heldContext?.browserURL == nil
-            && heldContext?.hasPendingURLAppRules == true
-            && browserURLBridge.canResolveURL(for: heldContext?.bundleID)
-        let pendingURLContext: FrontmostContext? = (hold.payload.match.needsURLVerification || needsAppRuleURLVerification)
+        let needsAppRuleVerification = heldContext?.needsAppRuleVerification == true
+        let pendingURLContext: FrontmostContext? = (hold.payload.match.needsURLVerification || needsAppRuleVerification)
             ? heldContext
             : nil
         let expansionPolicyOverride = hold.payload.context?.expansionPolicyOverride

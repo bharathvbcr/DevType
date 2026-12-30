@@ -120,7 +120,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         tracker: LastExternalAppTracker = .shared,
         excludedSelfBundleID: @escaping () -> String? = { Bundle.main.bundleIdentifier },
         activeContextProvider: @escaping () -> (bundleID: String?, windowTitle: String?, browserURL: String?) = {
-            let context = EventTapEngine.shared.frontmostContext
+            let context = EventTapEngine.shared.externalFrontmostContext
             return (context.bundleID, context.windowTitle, context.browserURL)
         },
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
@@ -1382,6 +1382,11 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         }
 
         if isContextRule {
+            // The settle delay is stored per app, so a site or window rule cannot carry one.
+            guard settleParse.seconds == nil else {
+                showFeedback(loc.s("prefs.general.appRules.error.settleDelayNeedsApp"))
+                return
+            }
             let existingContextRule = editingContextRuleID.flatMap { ruleStore.contextRule(id: $0) }
             let existingDelivery = existingContextRule?.rule.injectionPolicy
             let candidateDelivery = AppInjectionPolicy(
