@@ -53,13 +53,13 @@ EXPECTED_KINDS: frozenset[str] = frozenset(
     }
 )
 
-SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("OpenAI/Anthropic/OpenRouter key prefix", re.compile(r"\bsk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{12,}\b")),
-    ("Google API key prefix", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")),
+FORBIDDEN_CONTENT_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("OpenAI/Anthropic/OpenRouter credential prefix", re.compile(r"\bsk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{12,}\b")),
+    ("Google credential prefix", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")),
     ("Bearer authorization header", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._-]{12,}")),
-    ("Anthropic API key header", re.compile(r"(?i)\bx-api-key\s*:")),
-    ("Google API key header", re.compile(r"(?i)\bx-goog-api-key\s*:")),
-    ("Private key PEM header", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("Anthropic auth header", re.compile(r"(?i)\bx-api-key\s*:")),
+    ("Google auth header", re.compile(r"(?i)\bx-goog-api-key\s*:")),
+    ("Private PEM header", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("OpenAI organization identifier", re.compile(r"\borg-[A-Za-z0-9]{16,}\b")),
 )
 
@@ -81,11 +81,11 @@ ALLOWED_SYNTHETIC_EMAIL_DOMAINS: frozenset[str] = frozenset(
 )
 
 
-def scan_text_for_secrets(text: str, source_label: str) -> list[str]:
+def find_forbidden_content_issues(text: str, source_label: str) -> list[str]:
     issues: list[str] = []
-    for label, pattern in SECRET_PATTERNS:
+    for rule_name, pattern in FORBIDDEN_CONTENT_RULES:
         if pattern.search(text):
-            issues.append(f"{source_label}: matched forbidden secret pattern ({label})")
+            issues.append(f"{source_label}: matched forbidden content rule ({rule_name})")
     return issues
 
 
@@ -94,7 +94,7 @@ def validate_cassette_file(path: pathlib.Path, expected_provider: str) -> list[s
     if not path.is_file():
         return [f"missing cassette file: {path}"]
     raw = path.read_text(encoding="utf-8")
-    issues.extend(scan_text_for_secrets(raw, str(path)))
+    issues.extend(find_forbidden_content_issues(raw, str(path)))
 
     try:
         doc = json.loads(raw)
@@ -138,7 +138,7 @@ def validate_cloud_baseline_file(path: pathlib.Path) -> list[str]:
     if not path.is_file():
         return [f"missing cloud baseline file: {path}"]
     raw = path.read_text(encoding="utf-8")
-    issues.extend(scan_text_for_secrets(raw, str(path)))
+    issues.extend(find_forbidden_content_issues(raw, str(path)))
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -169,7 +169,7 @@ def validate_pii_corpus_file(path: pathlib.Path) -> list[str]:
     if not path.is_file():
         return [f"missing PII corpus file: {path}"]
     raw = path.read_text(encoding="utf-8")
-    issues.extend(scan_text_for_secrets(raw, str(path)))
+    issues.extend(find_forbidden_content_issues(raw, str(path)))
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -199,7 +199,7 @@ def validate_workflow_file(path: pathlib.Path) -> list[str]:
     if not path.is_file():
         return [f"missing workflow file: {path}"]
     raw = path.read_text(encoding="utf-8")
-    issues.extend(scan_text_for_secrets(raw, str(path)))
+    issues.extend(find_forbidden_content_issues(raw, str(path)))
 
     if re.search(r"^\s*pull_request(?:_target)?\s*:", raw, re.MULTILINE):
         issues.append(f"{path}: nightly cloud eval workflow must NEVER trigger on pull_request or pull_request_target")
@@ -256,7 +256,9 @@ def main(argv: list[str] | None = None) -> int:
         if not artifact.is_file():
             issues.append(f"artifact not found: {artifact}")
             continue
-        issues.extend(scan_text_for_secrets(artifact.read_text(encoding="utf-8", errors="replace"), str(artifact)))
+        issues.extend(
+            find_forbidden_content_issues(artifact.read_text(encoding="utf-8", errors="replace"), str(artifact))
+        )
 
     if issues:
         for issue in issues:
