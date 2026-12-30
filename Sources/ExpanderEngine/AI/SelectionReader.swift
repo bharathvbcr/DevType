@@ -495,6 +495,57 @@ public enum SelectionReader {
         }, completion: completion)
     }
 
+    /// Combines a `SelectionReader.Outcome` with pre-activation `AXContextChecker` checks
+    /// into a single fail-closed secure-focus snapshot for the source app.
+    public static func isSecureSourceFocus(
+        outcome: Outcome,
+        isSecureEventInputActive: Bool,
+        isFocusedElementSecure: Bool
+    ) -> Bool {
+        outcome.isSecureSourceContext || isSecureEventInputActive || isFocusedElementSecure
+    }
+
+    /// Read the current selection and capture whether the source app's focus was secure
+    /// before any caller panel activates. Runs off the main thread on `readQueue`; `completion`
+    /// runs on main.
+    public static func readSelectionWithSecureFocusSnapshot(
+        checker: AXContextChecker = .shared,
+        muteStore: AppMuteStore = .shared,
+        monitor: SelectionMonitor = .shared,
+        now: Date = Date(),
+        diagnostics: AIDiagnosticsStore? = .shared,
+        clipboardCapture: (() -> PasteboardBroker.CopyCaptureOutcome)? = nil,
+        completion: @escaping (Outcome, Bool) -> Void
+    ) {
+        let dispatch = {
+            let frontmost = Platform.live.frontmostApp()
+            readQueue.async {
+                let outcome = readSelectionImpl(
+                    checker: checker,
+                    muteStore: muteStore,
+                    monitor: monitor,
+                    now: now,
+                    diagnostics: diagnostics,
+                    clipboardFallbackPolicy: .disabled,
+                    clipboardCapture: clipboardCapture,
+                    platform: .live,
+                    frontmost: frontmost
+                )
+                let isSecureFocus = isSecureSourceFocus(
+                    outcome: outcome,
+                    isSecureEventInputActive: outcome.isSecureSourceContext
+                        ? true
+                        : Platform.live.isSecureInputActive(),
+                    isFocusedElementSecure: outcome.isSecureSourceContext
+                        ? true
+                        : checker.isFocusedElementSecure()
+                )
+                DispatchQueue.main.async { completion(outcome, isSecureFocus) }
+            }
+        }
+        if Thread.isMainThread { dispatch() } else { DispatchQueue.main.async(execute: dispatch) }
+    }
+
     /// Read for a user-invoked AI action, permitting the brokered ⌘C tier only when AX exposes
     /// no focused element. This name is intentionally explicit: a caller cannot silently turn a
     /// general selection read into synthetic input by flipping a Boolean.
