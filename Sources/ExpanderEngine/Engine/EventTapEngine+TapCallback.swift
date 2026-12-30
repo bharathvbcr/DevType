@@ -27,6 +27,12 @@ extension EventTapEngine {
         return false
     }
 
+    /// Whether a key that reaches the field drops the selection it finds there. Shift with a
+    /// caret-moving key extends the selection instead, and its own notification refreshes the cache.
+    static func dismissesSelection(flags: CGEventFlags, keyCode: Int64) -> Bool {
+        selectionDismissingKeyCodes.contains(keyCode) && !flags.contains(.maskShift)
+    }
+
     /// Autorepeat must not append or match — holding a key floods the ring buffer.
     public static func shouldIgnoreForMatching(isAutorepeat: Bool) -> Bool {
         isAutorepeat
@@ -106,6 +112,7 @@ extension EventTapEngine {
             replayTypeAhead(stranded, heldFor: holdPID, reason: "caret moved (click)")
             cancelProactiveCompletionSchedule(reason: .mouseClick)
             resetBuffer()
+            if !isSynthetic { onSelectionDismissed() }
             // §3.1: same rule as escape/arrows below — the caret moved, so the recorded expansion
             // no longer describes what sits in front of it. Clicks were the one caret move that
             // kept the record alive, which let a click + backspace within the undo window fire a
@@ -264,6 +271,14 @@ extension EventTapEngine {
                 pipeline.clearLastExpansion()
                 return nil
             }
+        }
+
+        // After the overlays: a key one of them consumed never reached the field. Before the
+        // bypass branches below: matching being off does not keep the caret where it was.
+        if Self.dismissesSelection(
+            flags: event.flags, keyCode: event.getIntegerValueField(.keyboardEventKeycode)
+        ) {
+            onSelectionDismissed()
         }
 
         // The polled flag is refreshed from the main queue after a 350 ms poll, so it can say

@@ -237,6 +237,19 @@ final class SelectionGateTests: XCTestCase {
         XCTAssertEqual(outcome.result?.bundleID, "com.apple.TextEdit")
     }
 
+    /// Mid-switch the system-wide probe comes first and can still answer for the app being left.
+    func testFrontmostAppsSelectionWinsOverThePreviousApps() {
+        let outcome = evaluate(
+            frontmostBundleID: "com.apple.TextEdit",
+            candidates: [
+                candidate("left behind in Safari", bundleID: "com.apple.Safari"),
+                candidate("the actual selection", bundleID: "com.apple.TextEdit")
+            ]
+        )
+        XCTAssertEqual(outcome.result?.text, "the actual selection")
+        XCTAssertEqual(outcome.result?.bundleID, "com.apple.TextEdit")
+    }
+
     /// With every candidate muted there is no usable selection at all.
     func testAllCandidatesMutedYieldsNoSelection() {
         let outcome = evaluate(
@@ -317,6 +330,51 @@ final class SelectionGateTests: XCTestCase {
             cached: cached("Safari text", bundleID: "com.apple.Safari")
         )
         XCTAssertEqual(outcome.failure, .emptySelection)
+    }
+
+    /// The cache deliberately survives an empty refresh, so it can hold text the user has since
+    /// deselected. The app answering "nothing selected" live settles it.
+    func testLiveEmptyAnswerFromTheCachedAppOutranksTheCache() {
+        for owner in ["com.apple.Safari", nil] as [String?] {
+            let outcome = evaluate(
+                candidates: [candidate("", bundleID: owner)],
+                cached: cached("deselected paragraph")
+            )
+            XCTAssertEqual(outcome.failure, .emptySelection)
+        }
+        let unknownFrontmost = evaluate(
+            frontmostBundleID: nil,
+            candidates: [candidate(nil, bundleID: "com.apple.Safari")],
+            cached: cached("deselected paragraph")
+        )
+        XCTAssertEqual(unknownFrontmost.failure, .emptySelection)
+    }
+
+    /// Only an answer about that app counts: an element with no selection attributes (or one whose
+    /// read timed out) and an element left over from another app both say nothing.
+    func testAnInconclusiveLiveReadStillFallsBackToTheCache() {
+        let inconclusive = [
+            SelectionReader.Candidate(
+                text: nil,
+                isOwnProcess: false,
+                bundleID: "com.apple.Safari",
+                supportsSelectionAttributes: false
+            ),
+            // The range answered, but fetching its text timed out.
+            SelectionReader.Candidate(
+                text: nil,
+                isOwnProcess: false,
+                bundleID: "com.apple.Safari",
+                readWasIncomplete: true
+            ),
+            candidate(nil, bundleID: "com.apple.mail"),
+            candidate(nil, own: true)
+        ]
+        for candidate in inconclusive {
+            let outcome = evaluate(candidates: [candidate], cached: cached("still selected"))
+            XCTAssertEqual(outcome.result?.text, "still selected")
+            XCTAssertEqual(outcome.result?.source, .cached)
+        }
     }
 
     /// …but when *we* are frontmost, a different bundle is exactly what the cache should hold.

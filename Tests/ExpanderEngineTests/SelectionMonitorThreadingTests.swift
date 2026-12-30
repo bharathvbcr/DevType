@@ -240,6 +240,56 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         XCTAssertNil(monitor.rawCachedSelection(), "single use")
     }
 
+    /// Clicking or arrowing off a selection must not leave it armed for the next typed trigger, but
+    /// the explicit paths keep the entry: the click may be on the palette about to use it.
+    func testDismissedSelectionIsHiddenFromTheTypedPathOnly() {
+        let monitor = SelectionMonitor(defaults: .standard, environment: .fixed())
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+
+        XCTAssertNil(monitor.cachedSelection(rejectWeakAX: false))
+        XCTAssertFalse(monitor.hasWeakAXBlockedSelection())
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
+        XCTAssertEqual(monitor.rawCachedSelection()?.text, "typed AI selection")
+    }
+
+    func testANewSelectionAfterADismissalIsUsable() {
+        let monitor = makeMonitor(Reads())
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+        XCTAssertEqual(
+            monitor.consumeSelection(rejectWeakAX: false, focusedElement: element)?.text, "picked text"
+        )
+    }
+
+    /// The empty refresh a dismissal causes keeps last-known-good, so it must not lift the block.
+    func testTheEmptyRefreshAfterADismissalDoesNotRearmTheSelection() {
+        let monitor = makeMonitor(Reads(), selectedText: { "" })
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
+        XCTAssertNotNil(monitor.rawCachedSelection())
+    }
+
+    /// A refresh already reading when the click landed may return the text just dismissed.
+    func testARefreshInFlightAtTheDismissalDoesNotRearmTheTypedPath() {
+        let reads = Reads()
+        reads.blockFirstQuery = true
+        let monitor = makeMonitor(reads)
+        monitor.handleAXNotification()
+        XCTAssertEqual(reads.firstQueryStarted.wait(timeout: .now() + 10), .success)
+        monitor.noteSelectionDismissed()
+        reads.gate.signal()
+        monitor.waitForRefreshesForTesting()
+
+        XCTAssertEqual(monitor.rawCachedSelection()?.text, "picked text")
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
+    }
+
     func testConsumeRefusesAndClearsWhenFocusIsADifferentElementOrUnresolved() {
         let monitor = SelectionMonitor(defaults: .standard, environment: .fixed())
         let other = AXUIElementCreateApplication(1)
