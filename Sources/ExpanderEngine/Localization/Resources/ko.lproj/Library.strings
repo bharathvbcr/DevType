@@ -232,6 +232,7 @@
 "editor.macro.fillarea" = "입력 필드: 여러 줄";
 "editor.macro.fillpopup" = "입력 필드: 팝업";
 "editor.macro.fillpart" = "선택적 섹션";
+"editor.macro.filldate" = "입력 필드: 날짜 선택";
 "editor.macro.nested" = "중첩 스니펫";
 "editor.macro.keyEnter" = "키: Return";
 "editor.macro.keyTab" = "키: Tab";

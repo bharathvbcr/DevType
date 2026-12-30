@@ -6,6 +6,7 @@ enum FillInTokenKind: Equatable {
     case fillText(name: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillArea(name: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillPopup(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
+    case fillDate(name: String, format: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillPart(name: String, defaultOn: Bool, content: String, rememberLastValue: Bool = false)
 
     var rememberLastValue: Bool {
@@ -13,6 +14,7 @@ enum FillInTokenKind: Equatable {
         case .fillText(_, _, let remember),
              .fillArea(_, _, let remember),
              .fillPopup(_, _, _, let remember),
+             .fillDate(_, _, _, let remember),
              .fillPart(_, _, _, let remember):
             return remember
         }
@@ -23,6 +25,7 @@ enum FillInTokenKind: Equatable {
         case .fillText: return "character.cursor.ibeam"
         case .fillArea: return "text.alignleft"
         case .fillPopup: return "chevron.up.chevron.down"
+        case .fillDate: return "calendar"
         case .fillPart: return "switch.2"
         }
     }
@@ -32,6 +35,7 @@ enum FillInTokenKind: Equatable {
         case .fillText(let name, _, _),
              .fillArea(let name, _, _),
              .fillPopup(let name, _, _, _),
+             .fillDate(let name, _, _, _),
              .fillPart(let name, _, _, _):
             return name
         }
@@ -47,6 +51,8 @@ enum FillInTokenKind: Equatable {
             fallback = "Area"
         case .fillPopup:
             fallback = "Popup"
+        case .fillDate:
+            fallback = "Date"
         case .fillPart:
             fallback = "Optional"
         }
@@ -64,6 +70,7 @@ enum FillInTokenKind: Equatable {
         case .fillText: return loc.s("fillin.inspector.text")
         case .fillArea: return loc.s("fillin.inspector.area")
         case .fillPopup: return loc.s("fillin.inspector.popup")
+        case .fillDate: return loc.s("fillin.inspector.date")
         case .fillPart: return loc.s("fillin.inspector.part")
         }
     }
@@ -95,6 +102,13 @@ enum FillInTokenKind: Equatable {
             return FillInBuilder.fillPopup(
                 name: name,
                 options: options,
+                defaultValue: defaultValue,
+                rememberLastValue: remember
+            )
+        case .fillDate(let name, let format, let defaultValue, let remember):
+            return FillInBuilder.fillDate(
+                name: name,
+                format: format,
                 defaultValue: defaultValue,
                 rememberLastValue: remember
             )
@@ -225,7 +239,7 @@ enum FillInTokenCodec {
         let utf16Range: NSRange
     }
 
-    private static let fillPrefixes = ["%filltext:", "%fillarea:", "%fillpopup:", "%fillpart:"]
+    private static let fillPrefixes = ["%filltext:", "%fillarea:", "%fillpopup:", "%filldate:", "%fillpart:"]
 
     /// Extracts every valid `%fill...%` macro in `rawText` with its UTF-16 range,
     /// using the same lossless scanner as `attributedString(from:baseAttributes:)`.
@@ -369,6 +383,13 @@ enum FillInTokenCodec {
                 let consumed = rest.distance(from: rest.startIndex, to: headerEnd)
                 return MatchedSpan(
                     token: .fillPopup(name: name, options: options, defaultValue: def, rememberLastValue: remember),
+                    rawMacro: headerSlice,
+                    consumed: consumed
+                )
+            case .fillDate(let name, let format, let def, let remember):
+                let consumed = rest.distance(from: rest.startIndex, to: headerEnd)
+                return MatchedSpan(
+                    token: .fillDate(name: name, format: format, defaultValue: def, rememberLastValue: remember),
                     rawMacro: headerSlice,
                     consumed: consumed
                 )

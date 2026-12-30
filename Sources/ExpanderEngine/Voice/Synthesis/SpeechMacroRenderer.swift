@@ -139,7 +139,7 @@ public struct SpeechMacroRenderer: Sendable {
                 if let start = openCondStarts.popLast() {
                     condEndsByStart[start] = index
                 }
-            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
+            case .text, .fillText, .fillArea, .fillPopup, .fillDate, .snippet, .clipboard, .selection,
                  .key, .cursor, .date, .textExpanderDateToken, .dateOffset, .uuid, .random,
                  .counter, .caseStart, .caseChainStart, .caseEnd, .shell, .script,
                  .url, .app, .appID, .window, .user, .username:
@@ -228,6 +228,22 @@ public struct SpeechMacroRenderer: Sendable {
                 } else {
                     document.append(name, literal: true)
                 }
+
+            case .fillDate(_, let format, let defaultValue, _):
+                let date = DateFormatLibrary.resolveFillDate(
+                    defaultSpec: defaultValue,
+                    format: format,
+                    now: now,
+                    locale: locale,
+                    timeZone: timeZone
+                )
+                let formatted = DateFormatLibrary.formatFillDate(
+                    date,
+                    format: format,
+                    locale: locale,
+                    timeZone: timeZone
+                )
+                document.append(formatted, literal: true)
 
             case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break

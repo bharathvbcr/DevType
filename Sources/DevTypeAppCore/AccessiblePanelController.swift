@@ -247,3 +247,16 @@ final class FocusObservableSwitch: NSSwitch {
         return result
     }
 }
+
+/// `NSDatePicker` that notifies `onFocus` when it becomes first responder.
+final class FocusObservableDatePicker: NSDatePicker {
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result {
+            onFocus?()
+        }
+        return result
+    }
+}

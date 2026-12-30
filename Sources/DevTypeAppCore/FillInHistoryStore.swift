@@ -13,6 +13,7 @@ final class FillInHistoryStore {
             case text
             case area
             case popup([String])
+            case date(String)
             case part
             case conditional([String])
 
@@ -24,6 +25,8 @@ final class FillInHistoryStore {
                     self = .area
                 case .popup(let options):
                     self = .popup(options)
+                case .date(let format):
+                    self = .date(format)
                 case .part:
                     self = .part
                 case .conditional(let options):

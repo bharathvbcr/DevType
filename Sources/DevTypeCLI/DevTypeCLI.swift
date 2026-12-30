@@ -1128,6 +1128,9 @@ private enum CLICommands {
         case .popup(let options):
             kind = "popup"
             object["options"] = options
+        case .date(let format):
+            kind = "date"
+            object["format"] = format
         case .conditional(let options):
             kind = "conditional"
             object["options"] = options

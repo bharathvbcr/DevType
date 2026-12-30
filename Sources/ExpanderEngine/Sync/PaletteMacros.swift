@@ -403,6 +403,15 @@ enum PaletteMacroTable {
                 example: { PaletteMacroTable.teExample($0) }
             ),
             MacroDescriptor(
+                id: "fill.date",
+                category: .fillIns,
+                nameKey: "editor.macro.filldate",
+                detailKey: "macro.filldate.detail",
+                template: FillInBuilder.fillDate(name: "⟦Date⟧", format: "iso", defaultValue: ""),
+                keywords: "fill filldate date calendar picker due schedule",
+                example: { PaletteMacroTable.teExample($0) }
+            ),
+            MacroDescriptor(
                 id: "fill.part",
                 category: .fillIns,
                 nameKey: "editor.macro.fillpart",
