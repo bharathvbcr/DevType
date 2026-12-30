@@ -209,7 +209,8 @@ public enum ProactiveCompletionContract {
     /// whitespace width. The prefix is compared without its trailing space, because backends trim
     /// theirs, so a separator the model wrote is still at the start of the remainder.
     private static func strippingPrefixOverlap(_ candidate: String, prefix: String) -> String {
-        let typed = comparisonForm(prefix.trimmingCharacters(in: .whitespacesAndNewlines)).units
+        let typedText = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = comparisonForm(typedText).units
         let (units, ends) = comparisonForm(candidate)
         guard !typed.isEmpty, !units.isEmpty else { return candidate }
         let lastWordIsComplete = prefix.last?.isWhitespace ?? false
@@ -226,7 +227,10 @@ public enum ProactiveCompletionContract {
                 let endsMidWord = overlap < units.count
                     && isSpacedWordUnit(units[overlap - 1])
                     && isSpacedWordUnit(units[overlap])
-                if startsMidWord || (endsMidWord && (lastWordIsComplete || overlap < minimumOverlap)) {
+                // "Hel" before "Hello" finishes the word; "We" before "went" starts another.
+                let finishesTypedWord = isWholePrefix && overlap >= 3 && candidate.hasPrefix(typedText)
+                let isTooShort = overlap < minimumOverlap && !finishesTypedWord
+                if startsMidWord || (endsMidWord && (lastWordIsComplete || isTooShort)) {
                     continue
                 }
             }

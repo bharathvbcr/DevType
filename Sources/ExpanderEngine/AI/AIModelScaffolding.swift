@@ -39,22 +39,31 @@ public enum AIModelScaffolding {
 
     /// The answer without scaffolding. Empty when the model never got past its reasoning,
     /// which callers already treat as a failed generation.
-    public static func stripped(_ text: String, input: String) -> String {
-        var out = strippingReasoning(text, input: input)
-        out = strippingControlTokens(out, input: input)
-        return strippingSectionLabels(out, input: input)
+    public static func stripped(_ text: String, input: String, kind: AITransformKind) -> String {
+        // A turn header can precede a reasoning block or follow one, so removing either may
+        // uncover the other.
+        var out = text
+        var previousCount: Int
+        repeat {
+            previousCount = out.utf8.count
+            out = strippingTurnHeaders(out, input: input)
+            out = strippingReasoning(out, input: input)
+        } while out.utf8.count < previousCount
+        out = cuttingAtTurnBoundary(out, input: input)
+        // Without a style section in the prompt, a line that looks like one is the answer's own.
+        return kind.acceptsStyleContext ? strippingSectionLabels(out, input: input) : out
     }
 
     /// `stripped` for a snapshot that is still growing: also holds back a marker that has
     /// only half arrived, so "<thi" or "<|im_en" never flashes in the preview.
-    static func strippedPartial(_ text: String, input: String) -> String {
-        let leading = text.drop(while: \.isWhitespace).prefix(12).lowercased()
+    static func strippedPartial(_ text: String, input: String, kind: AITransformKind) -> String {
+        let out = stripped(text, input: input, kind: kind)
+        let leading = out.drop(while: \.isWhitespace).prefix(12).lowercased()
         if leading.isEmpty { return "" }
         if leading.count < 12, reasoningTags.contains(where: { $0.open.hasPrefix(leading) }),
            !input.lowercased().contains(leading) {
             return ""
         }
-        let out = stripped(text, input: input)
         guard let start = out.lastIndex(of: "<") else { return out }
         let tail = out[start...]
         guard tail.count >= 2, tail.hasPrefix("<|") || tail.hasPrefix("<s") || tail.hasPrefix("<e"),
@@ -92,7 +101,7 @@ public enum AIModelScaffolding {
         return out
     }
 
-    private static func strippingControlTokens(_ text: String, input: String) -> String {
+    private static func strippingTurnHeaders(_ text: String, input: String) -> String {
         guard text.contains("<") else { return text }
         var out = text
         for header in turnHeaders where !input.contains(header) {
@@ -101,6 +110,12 @@ public enum AIModelScaffolding {
                 out = String(body.dropFirst(header.count).drop(while: \.isWhitespace))
             }
         }
+        return out
+    }
+
+    private static func cuttingAtTurnBoundary(_ text: String, input: String) -> String {
+        guard text.contains("<") else { return text }
+        var out = text
         for token in turnBoundaries where !input.contains(token) {
             if let range = out.range(of: token) {
                 out = String(out[..<range.lowerBound])
@@ -163,7 +178,7 @@ final class AIStreamedPartialScreen: @unchecked Sendable {
     func publishable(_ cumulative: String) -> String? {
         lock.withLock {
             guard !rejected else { return nil }
-            var body = AIModelScaffolding.strippedPartial(cumulative, input: input)
+            var body = AIModelScaffolding.strippedPartial(cumulative, input: input, kind: kind)
             // An echo arrives a sentence at a time, so the one just removed may uncover the next.
             var strippedEcho = false
             while let rest = phrases.lazy
@@ -188,7 +203,7 @@ final class AIStreamedPartialScreen: @unchecked Sendable {
             let fresh = size - min(scannedBytes, size) + overlap
             let tail = fresh >= size ? body : String(body[body.utf8.index(body.endIndex, offsetBy: -fresh)...])
             scannedBytes = size
-            if AIPromptEcho.contaminated(normalizedOutput: AIPromptEcho.normalized(tail), activePhrases: phrases)
+            if AIPromptEcho.contaminated(outputWords: AIPromptEcho.wordForm(tail), activePhrases: phrases)
                 || kind.scriptPolicy.violation(input: input, output: tail) != nil
                 || kind.lengthPolicy.exceeded(input: input, output: body) {
                 rejected = true

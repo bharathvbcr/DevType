@@ -722,6 +722,8 @@ public extension AITransformError {
             return "ai.error.assets"
         case .decodingFailure:
             return "ai.error.decoding"
+        case .responseTruncated:
+            return "ai.error.responseTruncated"
         case .refusal:
             return "ai.error.refusal"
         case .unsupportedGuide:

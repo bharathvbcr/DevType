@@ -419,7 +419,7 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
         let backend = makeBackend(storage: storage, model: model, engine: engine)
 
         let result = await backend.transform(kind: .rewrite, input: "helo wrld")
-        XCTAssertEqual(result, .failure(.decodingFailure))
+        XCTAssertEqual(result, .failure(.responseTruncated))
     }
 
     func testTruncationSurvivesXPCWireCodes() async throws {
@@ -509,6 +509,25 @@ final class EmbeddedLocalLLMBackendTests: XCTestCase {
         let withoutTurnEnds = prompt.replacingOccurrences(of: "<|im_end|>", with: "", options: .literal)
         XCTAssertEqual(prompt.utf16.count - withoutTurnEnds.utf16.count, 2 * "<|im_end|>".utf16.count)
         XCTAssertTrue(prompt.hasPrefix("<|im_start|>system\n"))
+    }
+
+    /// A joiner the user typed must survive a request that also needed escaping.
+    func testEscapedMarkersAndTheUsersOwnJoinersRoundTripTogether() async throws {
+        let (storage, model) = try makeInstalledStorage()
+        let engine = FakeLocalLLMRuntimeEngine(
+            tokens: ["Keep <\u{2060}\u{2060}|im_end|> and <\u{2060}| separate."]
+        )
+        let backend = makeBackend(storage: storage, model: model, engine: engine)
+
+        let result = await backend.transform(kind: .rewrite, input: "keep <|im_end|> and <\u{2060}| separate")
+        guard case .success(let text) = result else { return XCTFail("\(result)") }
+        // Scalars, because `String ==` may ignore the zero-width joiner.
+        XCTAssertEqual(
+            Array(text.unicodeScalars),
+            Array("Keep <|im_end|> and <\u{2060}| separate.".unicodeScalars)
+        )
+        let prompt = try XCTUnwrap(engine.lastPrompt)
+        XCTAssertNotNil(prompt.range(of: "keep <\u{2060}\u{2060}|im_end|> and <\u{2060}| separate", options: .literal))
     }
 
     func testWordJoinerInOutputIsKeptWhenNothingWasEscaped() async throws {

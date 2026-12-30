@@ -84,12 +84,15 @@ public enum CorrectionValidator {
             return .fallbackToRaw(reason: .correctionRefusal)
         }
         // The model quoted its instructions instead of cleaning the transcript. A clause the
-        // speaker dictated themselves never counts.
-        if AIPromptEcho.contaminated(
-            output: candidateText,
-            input: rawText,
-            phrases: CorrectionPromptBuilder.echoPhrases
-        ) {
+        // speaker dictated themselves never counts, even when a removed "um" was in the middle of it.
+        let quotesPrompt = [rawText, DeterministicCorrector.removingHesitations(from: rawText)].allSatisfy {
+            AIPromptEcho.contaminated(
+                output: candidateText,
+                input: $0,
+                phrases: CorrectionPromptBuilder.echoPhrases
+            )
+        }
+        if quotesPrompt {
             return .fallbackToRaw(reason: .correctionHallucination)
         }
 

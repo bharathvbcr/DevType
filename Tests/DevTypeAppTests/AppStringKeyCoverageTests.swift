@@ -118,7 +118,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .unavailable(.unsupportedOS), .busy, .emptyInput, .missingInstructions,
             .inputTooLarge(estimatedTokens: 1, contextSize: 1), .guardrailViolation,
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
-            .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
+            .assetsUnavailable, .decodingFailure, .responseTruncated, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
             .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
             .localResponseTooLarge, .cloudConsentRequired, .cloudAPIKeyMissing,

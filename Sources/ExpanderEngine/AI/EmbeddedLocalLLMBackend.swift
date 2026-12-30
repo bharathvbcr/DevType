@@ -456,8 +456,9 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             },
             generateRaw: { request, onCumulative in
                 // Escaped before templating, so only the template's own markers are control tokens.
-                let systemInstructions = ChatMarkerEscaping.escaped(request.systemInstructions)
-                let userPrompt = ChatMarkerEscaping.escaped(request.userPrompt)
+                let escaping = ChatMarkerEscaping(avoiding: [request.systemInstructions, request.userPrompt])
+                let systemInstructions = escaping.escaped(request.systemInstructions)
+                let userPrompt = escaping.escaped(request.userPrompt)
                 let restoresMarkers = systemInstructions != request.systemInstructions
                     || userPrompt != request.userPrompt
                 let prompt: String
@@ -490,9 +491,9 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
                         config: config
                     ) { piece in
                         let cumulative = accumulator.append(piece)
-                        onCumulative(restoresMarkers ? ChatMarkerEscaping.restored(cumulative) : cumulative)
+                        onCumulative(restoresMarkers ? escaping.restored(cumulative) : cumulative)
                     }
-                    return restoresMarkers ? ChatMarkerEscaping.restored(output) : output
+                    return restoresMarkers ? escaping.restored(output) : output
                 } catch let runtimeError as LocalLLMRuntimeError {
                     throw Self.mapRuntimeError(runtimeError)
                 }
@@ -664,8 +665,10 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             return .unavailable(.modelNotReady)
         case .cancelled:
             return .discarded
-        case .generationFailed, .truncated:
+        case .generationFailed:
             return .decodingFailure
+        case .truncated:
+            return .responseTruncated
         }
     }
 
@@ -682,6 +685,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
         case .assetsUnavailable: return "assetsUnavailable"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusal"
         case .concurrentRequests: return "concurrentRequests"
         case .unsupportedGuide: return "unsupportedGuide"
@@ -708,18 +712,28 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
 }
 
 /// Keeps chat markers in user text, such as `<|im_end|>`, from being tokenized as control tokens
-/// by separating `<` and `|` with a word joiner that is removed again from the answer.
-private enum ChatMarkerEscaping {
+/// by separating `<` and `|` with word joiners that are removed again from the answer.
+private struct ChatMarkerEscaping {
     private static let marker = "<|"
-    private static let escapedMarker = "<\u{2060}|"
+    private let escapedMarker: String
 
-    // `.literal`, because the default comparison may ignore the zero-width joiner.
-    static func escaped(_ text: String) -> String {
-        text.replacingOccurrences(of: marker, with: escapedMarker, options: .literal)
+    /// Uses more joiners than any `<`…`|` already in `texts`, so restoring the answer never
+    /// touches a joiner the user wrote.
+    init(avoiding texts: [String]) {
+        var joiners = "\u{2060}"
+        while texts.contains(where: { $0.range(of: "<\(joiners)|", options: .literal) != nil }) {
+            joiners += "\u{2060}"
+        }
+        escapedMarker = "<\(joiners)|"
     }
 
-    static func restored(_ text: String) -> String {
-        text.replacingOccurrences(of: escapedMarker, with: marker, options: .literal)
+    // `.literal`, because the default comparison may ignore the zero-width joiner.
+    func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: Self.marker, with: escapedMarker, options: .literal)
+    }
+
+    func restored(_ text: String) -> String {
+        text.replacingOccurrences(of: escapedMarker, with: Self.marker, options: .literal)
     }
 }
 

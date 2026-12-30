@@ -138,6 +138,10 @@ final class ProactiveCompletionContractAndAssemblerTests: XCTestCase {
             ("Done.", "Then we go.", " Then we go."),
             ("Done", ", then we go", ", then we go"),
             ("send the quart", "quarterly report", "erly report"),
+            ("Hel", "Hello world.", "lo world."),
+            ("We", "went home early.", " went home early."),
+            ("I", "imagine we could", " imagine we could"),
+            ("the ", "theory holds", "theory holds"),
             ("he said \"", "yes", "yes"),
             ("meet at 5:", "30 sharp", "30 sharp"),
             ("これは本", "です。", "です。")
@@ -183,6 +187,7 @@ final class ProactiveCompletionContractAndAssemblerTests: XCTestCase {
         let cases: [(typed: String, field: String?, expected: String)] = [
             ("sent message there", "Fresh note ", "Fresh note "),
             ("old text\rHello wor", "Hello wo", "Hello wor"),
+            ("ha ha ha ha ", "ha ha ", "ha ha ha ha "),
             ("first\rHello world ", "Dear Bob,\nHello world ", "Dear Bob,\nHello world "),
             ("sent message\rHel", nil, "Hel"),
             ("sent message\r", nil, ""),

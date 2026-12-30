@@ -771,29 +771,30 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
     // MARK: - Fragments and scaffolding
 
     func testStreamParserFlagsLengthStopsAndServerErrors() {
-        let cases: [(LocalLLMEndpointRoute.API, String)] = [
-            (.ollamaChat, "{\"message\":{\"content\":\"\"},\"done\":true,\"done_reason\":\"length\"}\n"),
-            (.ollamaGenerate, "{\"error\":\"model runner stopped\"}\n"),
-            (.openAIChatCompletions, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n"),
-            (.openAIChatCompletions, "data: {\"error\":{\"message\":\"boom\"}}\n")
+        let truncated = AITransformError.responseTruncated
+        let cases: [(LocalLLMEndpointRoute.API, String, AITransformError)] = [
+            (.ollamaChat, "{\"message\":{\"content\":\"\"},\"done\":true,\"done_reason\":\"length\"}\n", truncated),
+            (.ollamaGenerate, "{\"error\":\"model runner stopped\"}\n", .decodingFailure),
+            (.openAIChatCompletions, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n", truncated),
+            (.openAIChatCompletions, "data: {\"error\":{\"message\":\"boom\"}}\n", .decodingFailure)
         ]
-        for (api, line) in cases {
+        for (api, line, failure) in cases {
             var parser = LocalLLMStreamParser(api: api)
             XCTAssertEqual(parser.consume(Data(line.utf8)), [], line)
-            XCTAssertTrue(parser.endedIncomplete, line)
+            XCTAssertEqual(parser.failure, failure, line)
         }
 
         var finished = LocalLLMStreamParser(api: .openAIChatCompletions)
         let ok = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}],\"error\":null}\n"
         XCTAssertEqual(finished.consume(Data(ok.utf8)), ["Hi"])
-        XCTAssertFalse(finished.endedIncomplete)
+        XCTAssertNil(finished.failure)
     }
 
     func testNonStreamingLengthStopIsNotAFinishedAnswer() {
         let body = Data("{\"choices\":[{\"message\":{\"content\":\"Half an ans\"},\"finish_reason\":\"length\"}]}".utf8)
         XCTAssertThrowsError(
             try LocalHTTPTransformBackend.decodeNonStreamingResponse(data: body, api: .openAIChatCompletions)
-        ) { XCTAssertEqual($0 as? AITransformError, .decodingFailure) }
+        ) { XCTAssertEqual($0 as? AITransformError, .responseTruncated) }
     }
 
     func testOllamaGenerateKeepsInstructionsOutOfThePrompt() throws {

@@ -146,9 +146,11 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
                 case stopReason = "stop_reason"
             }
         }
-        guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
-              parsed.stopReason != "max_tokens" else {
+        guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
             throw AITransformError.decodingFailure
+        }
+        guard parsed.stopReason != "max_tokens" else {
+            throw AITransformError.responseTruncated
         }
         let text = parsed.content
             .filter { $0.type == nil || $0.type == "text" }
@@ -243,7 +245,10 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
         if decoded.safetyBlocked {
             throw AITransformError.guardrailViolation
         }
-        guard !decoded.truncated, !decoded.text.isEmpty else {
+        guard !decoded.truncated else {
+            throw AITransformError.responseTruncated
+        }
+        guard !decoded.text.isEmpty else {
             throw AITransformError.decodingFailure
         }
         return decoded.text
@@ -363,8 +368,9 @@ struct CloudStreamParser: Sendable {
     private var buffer = Data()
     private(set) var isDone = false
     private(set) var safetyBlocked = false
-    /// The provider reported an error or hit its token limit: the text so far is a fragment.
-    private(set) var endedIncomplete = false
+    /// Set when the provider reported an error or hit its token limit: the text so far is a
+    /// fragment.
+    private(set) var failure: AITransformError?
 
     init(provider: CloudAIProvider) {
         self.provider = provider
@@ -376,7 +382,7 @@ struct CloudStreamParser: Sendable {
         case .openai, .openrouter:
             let deltas = openAIParser.consume(chunk)
             isDone = openAIParser.isDone
-            endedIncomplete = openAIParser.endedIncomplete
+            failure = openAIParser.failure
             return deltas
         case .anthropic, .gemini:
             guard !isDone, !chunk.isEmpty else { return [] }
@@ -398,7 +404,7 @@ struct CloudStreamParser: Sendable {
         case .openai, .openrouter:
             let deltas = openAIParser.finish()
             isDone = openAIParser.isDone
-            endedIncomplete = openAIParser.endedIncomplete
+            failure = openAIParser.failure
             return deltas
         case .anthropic, .gemini:
             guard !isDone, !buffer.isEmpty else {
@@ -476,7 +482,7 @@ struct CloudStreamParser: Sendable {
         }
         // `max_tokens` arrives on `message_delta`, before `message_stop`.
         if event.type == "error" || event.delta?.stopReason == "max_tokens" {
-            endedIncomplete = true
+            failure = event.type == "error" ? .decodingFailure : .responseTruncated
             isDone = true
             return nil
         }
@@ -514,7 +520,7 @@ struct CloudStreamParser: Sendable {
             return nil
         }
         if payload.truncated {
-            endedIncomplete = true
+            failure = .responseTruncated
             isDone = true
             return nil
         }
@@ -1037,8 +1043,8 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             if parser.safetyBlocked {
                 throw AITransformError.guardrailViolation
             }
-            if parser.endedIncomplete {
-                throw AITransformError.decodingFailure
+            if let failure = parser.failure {
+                throw failure
             }
             guard !deltas.isEmpty else { continue }
             for delta in deltas {
@@ -1059,8 +1065,8 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         if parser.safetyBlocked {
             throw AITransformError.guardrailViolation
         }
-        if parser.endedIncomplete {
-            throw AITransformError.decodingFailure
+        if let failure = parser.failure {
+            throw failure
         }
         if !trailing.isEmpty {
             for delta in trailing {
@@ -1249,6 +1255,7 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         case .cloudProviderUnreachable: return "cloudProviderUnreachable"
         case .cloudResponseTooLarge: return "cloudResponseTooLarge"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusalProse"
         case .guardrailViolation: return "guardrailViolation"
         case .promptEcho: return "promptEcho"

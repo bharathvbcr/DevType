@@ -86,18 +86,29 @@ public enum CorrectionPromptBuilder {
 
     /// Whether a corrected chunk gained a protected term that belongs to another chunk.
     ///
-    /// Terms without letters are ignored: "ten" legitimately becomes "10", which another chunk
-    /// may protect. Very short terms match inside ordinary words.
+    /// Written-out numbers are ignored: "one hundred milliseconds" legitimately becomes "100ms",
+    /// which another chunk may protect. Very short terms match inside ordinary words.
     static func introducesForeignSpan(
         output: String,
         chunk: String,
         spans: [ProtectedSpan]
     ) -> Bool {
         spans.contains { span in
-            span.canonicalForm.count >= 4
+            !isWrittenNumber(span.kind)
+                && span.canonicalForm.count >= 4
                 && span.canonicalForm.contains(where: \.isLetter)
                 && !mentions(span, in: chunk)
                 && output.localizedCaseInsensitiveContains(span.canonicalForm)
+        }
+    }
+
+    private static func isWrittenNumber(_ kind: ProtectedSpanKind) -> Bool {
+        switch kind {
+        case .numberWithUnit, .dateTime, .currency:
+            return true
+        case .url, .email, .filePath, .shellFlag, .codeIdentifier, .versionNumber,
+             .customDictionary, .quotedLiteral:
+            return false
         }
     }
 

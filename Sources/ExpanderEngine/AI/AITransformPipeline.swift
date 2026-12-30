@@ -481,7 +481,7 @@ public enum AITransformPipeline {
 
             let unwrapped = AITransformText.sanitize(
                 AIPromptEcho.stripped(
-                    AIModelScaffolding.stripped(raw, input: input),
+                    AIModelScaffolding.stripped(raw, input: input, kind: kind),
                     input: input,
                     phrases: AIPromptLeakGuard.phrases(for: kind)
                 ),

@@ -137,8 +137,12 @@ public enum CorrectionOutputSanitizer {
     /// Removes a prompt label left after the answer. Only where a new line or sentence starts,
     /// so "Here is the transcript:" keeps its last word.
     private static func strippingTrailingLabel(_ text: String, original: String) -> String {
-        let spoken = original.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for label in trailingLabels where text.lowercased().hasSuffix(label) && !spoken.hasSuffix(label) {
+        let spoken = original
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,!?…")))
+            .lowercased()
+        for label in trailingLabels where text.lowercased().hasSuffix(label) {
+            // A heading the speaker dictated, written or spoken ("transcript colon"), is content.
+            guard !spoken.hasSuffix(label), !spoken.hasSuffix(label.dropLast() + " colon") else { continue }
             let body = text.dropLast(label.count)
             guard let last = body.last(where: { $0 != " " }), last.isNewline || ".!?…".contains(last) else { continue }
             return body.trimmingCharacters(in: .whitespacesAndNewlines)

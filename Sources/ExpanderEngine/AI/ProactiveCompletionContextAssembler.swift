@@ -114,6 +114,13 @@ public struct ProactiveCompletionContextAssembler: Sendable {
         guard let axPrefix, !axPrefix.isEmpty else { return segment }
         guard !segment.isEmpty, !axPrefix.hasSuffix(segment) else { return axPrefix }
 
+        // The field is exactly the start of the segment. Checked before the looser matches below,
+        // which repeated text ("ha ha ha ") satisfies at the wrong offset.
+        if segment.hasPrefix(axPrefix), axPrefix.count >= minimumLagOverlap,
+           segment.count - axPrefix.count <= maximumLagCharacters {
+            return String(segment.suffix(maxPrefixCharacters))
+        }
+
         for missing in 1...maximumLagCharacters {
             let visible = segment.dropLast(missing)
             guard visible.count >= minimumLagOverlap else { break }

@@ -372,16 +372,16 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
     // MARK: - Fragments and reasoning
 
     func testStreamParserFlagsTruncatedAndErroredStreams() {
-        let cases: [(CloudAIProvider, String)] = [
-            (.anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n"),
-            (.anthropic, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n"),
-            (.gemini, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n"),
-            (.openai, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n")
+        let cases: [(CloudAIProvider, String, AITransformError)] = [
+            (.anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n", .responseTruncated),
+            (.anthropic, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n", .decodingFailure),
+            (.gemini, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n", .responseTruncated),
+            (.openai, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n", .responseTruncated)
         ]
-        for (provider, line) in cases {
+        for (provider, line, failure) in cases {
             var parser = CloudStreamParser(provider: provider)
             XCTAssertEqual(parser.consume(Data(line.utf8)), [], line)
-            XCTAssertTrue(parser.endedIncomplete, line)
+            XCTAssertEqual(parser.failure, failure, line)
         }
     }
 

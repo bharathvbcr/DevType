@@ -127,6 +127,13 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
         )
     }
 
+    /// `text` without English hesitation sounds ("um", "uh").
+    static func removingHesitations(from text: String) -> String {
+        let inline = replace(Rules.hesitation, in: text, with: "")
+        // Sentence-initial hesitations are capitalised by the recognizer.
+        return replace(Rules.leading, in: inline, with: "")
+    }
+
     public init() {
         self.descriptor = CorrectionProviderDescriptor(
             id: Self.providerID,
@@ -171,10 +178,7 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
         // Multi-word discourse markers ("you know", "I mean") are deliberately absent: they
         // are filler only when set off by commas, which is handled separately below.
         if request.policy.allowDisfluencyRemoval {
-            text = Self.replace(Rules.hesitation, in: text, with: "")
-
-            // Sentence-initial hesitations are capitalised by the recognizer.
-            text = Self.replace(Rules.leading, in: text, with: "")
+            text = Self.removingHesitations(from: text)
 
             // Non-English hesitations. Only forms that cannot be ordinary words are listed.
             //

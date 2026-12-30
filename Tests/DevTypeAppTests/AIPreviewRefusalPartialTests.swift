@@ -70,7 +70,8 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         let rejections: [(error: AITransformError, message: String)] = [
             (.promptEcho, "ai.error.promptEcho"),
             (.languageDrift, "ai.error.languageDrift"),
-            (.unexpectedRewrite, "ai.error.unexpectedRewrite")
+            (.unexpectedRewrite, "ai.error.unexpectedRewrite"),
+            (.responseTruncated, "ai.error.responseTruncated")
         ]
         for rejection in rejections {
             AIPreviewPanel.close()
@@ -512,7 +513,7 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
             "ai.error.guardrail", "ai.error.contextWindow", "ai.error.rateLimited",
             "ai.error.language", "ai.error.assets", "ai.error.decoding", "ai.error.refusal",
             "ai.error.unsupportedGuide", "ai.error.languageDrift", "ai.error.unexpectedRewrite",
-            "ai.error.promptEcho", "ai.error.discarded"
+            "ai.error.promptEcho", "ai.error.responseTruncated", "ai.error.discarded"
         ].map { loc.s($0) })
     }()
 

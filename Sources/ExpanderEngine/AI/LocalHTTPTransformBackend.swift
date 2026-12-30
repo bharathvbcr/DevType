@@ -6,9 +6,9 @@ struct LocalLLMStreamParser: Sendable {
     let api: LocalLLMEndpointRoute.API
     private var buffer = Data()
     private(set) var isDone = false
-    /// The server reported an error, or stopped at its token limit. Either way the text so far
-    /// is a fragment and must not be delivered as the finished answer.
-    private(set) var endedIncomplete = false
+    /// Set when the server reported an error or stopped at its token limit. Either way the text
+    /// so far is a fragment and must not be delivered as the finished answer.
+    private(set) var failure: AITransformError?
 
     init(api: LocalLLMEndpointRoute.API) {
         self.api = api
@@ -76,8 +76,8 @@ struct LocalLLMStreamParser: Sendable {
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
             return nil
         }
-        if chunk.error != nil || LocalLLMErrorField.isLengthStop(chunk.doneReason) {
-            endedIncomplete = true
+        if let failure = LocalLLMErrorField.failure(error: chunk.error, stopReason: chunk.doneReason) {
+            self.failure = failure
             isDone = true
             return nil
         }
@@ -104,8 +104,8 @@ struct LocalLLMStreamParser: Sendable {
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
             return nil
         }
-        if chunk.error != nil || LocalLLMErrorField.isLengthStop(chunk.doneReason) {
-            endedIncomplete = true
+        if let failure = LocalLLMErrorField.failure(error: chunk.error, stopReason: chunk.doneReason) {
+            self.failure = failure
             isDone = true
             return nil
         }
@@ -158,8 +158,11 @@ struct LocalLLMStreamParser: Sendable {
               let parsed = try? JSONDecoder().decode(SSEChunk.self, from: data) else {
             return nil
         }
-        if parsed.error != nil || LocalLLMErrorField.isLengthStop(parsed.choices?.first?.finishReason) {
-            endedIncomplete = true
+        if let failure = LocalLLMErrorField.failure(
+            error: parsed.error,
+            stopReason: parsed.choices?.first?.finishReason
+        ) {
+            self.failure = failure
             isDone = true
             return nil
         }
@@ -177,6 +180,12 @@ struct LocalLLMErrorField: Decodable, Sendable {
 
     static func isLengthStop(_ reason: String?) -> Bool {
         CorrectionGenerationStop.classify(reason: reason) == .length
+    }
+
+    /// Why the answer so far is only a fragment, or `nil` while nothing went wrong.
+    static func failure(error: LocalLLMErrorField?, stopReason: String?) -> AITransformError? {
+        if error != nil { return .decodingFailure }
+        return isLengthStop(stopReason) ? .responseTruncated : nil
     }
 }
 
@@ -698,7 +707,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         for try await chunk in chunks {
             try Task.checkCancellation()
             let deltas = parser.consume(chunk)
-            if parser.endedIncomplete { throw AITransformError.decodingFailure }
+            if let failure = parser.failure { throw failure }
             guard !deltas.isEmpty else { continue }
             for delta in deltas {
                 accumulated.append(delta)
@@ -715,7 +724,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         }
 
         let trailing = parser.finish()
-        if parser.endedIncomplete { throw AITransformError.decodingFailure }
+        if let failure = parser.failure { throw failure }
         if !trailing.isEmpty {
             for delta in trailing {
                 accumulated.append(delta)
@@ -910,9 +919,13 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     case doneReason = "done_reason"
                 }
             }
-            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
-                  !LocalLLMErrorField.isLengthStop(parsed.doneReason),
-                  let content = parsed.message?.content else {
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
+                throw AITransformError.decodingFailure
+            }
+            guard !LocalLLMErrorField.isLengthStop(parsed.doneReason) else {
+                throw AITransformError.responseTruncated
+            }
+            guard let content = parsed.message?.content else {
                 throw AITransformError.decodingFailure
             }
             return content
@@ -926,9 +939,13 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     case doneReason = "done_reason"
                 }
             }
-            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
-                  !LocalLLMErrorField.isLengthStop(parsed.doneReason),
-                  let content = parsed.response else {
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
+                throw AITransformError.decodingFailure
+            }
+            guard !LocalLLMErrorField.isLengthStop(parsed.doneReason) else {
+                throw AITransformError.responseTruncated
+            }
+            guard let content = parsed.response else {
                 throw AITransformError.decodingFailure
             }
             return content
@@ -947,9 +964,13 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
                 let choices: [Choice]
             }
-            guard let parsed = try? JSONDecoder().decode(Response.self, from: data),
-                  !LocalLLMErrorField.isLengthStop(parsed.choices.first?.finishReason),
-                  let content = parsed.choices.first?.message?.content else {
+            guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
+                throw AITransformError.decodingFailure
+            }
+            guard !LocalLLMErrorField.isLengthStop(parsed.choices.first?.finishReason) else {
+                throw AITransformError.responseTruncated
+            }
+            guard let content = parsed.choices.first?.message?.content else {
                 throw AITransformError.decodingFailure
             }
             return content
@@ -964,7 +985,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         preservedConstructs: AIMarkdownConstruct
     ) throws -> String {
         let strippedEcho = AIPromptEcho.stripped(
-            AIModelScaffolding.stripped(raw, input: input),
+            AIModelScaffolding.stripped(raw, input: input, kind: kind),
             input: input,
             phrases: AIPromptLeakGuard.phrases(for: kind)
         )
@@ -1091,6 +1112,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
         case .assetsUnavailable: return "assetsUnavailable"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusal"
         case .concurrentRequests: return "concurrentRequests"
         case .unsupportedGuide: return "unsupportedGuide"
@@ -1121,6 +1143,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusalProse"
         case .promptEcho: return "promptEcho"
         case .languageDrift: return "languageDrift"

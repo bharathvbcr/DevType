@@ -1390,6 +1390,7 @@ public actor AITransformRouter: AITransformBackend {
              .busy,
              .concurrentRequests,
              .decodingFailure,
+             .responseTruncated,
              .unsupportedGuide,
              .languageDrift,
              .unexpectedRewrite,

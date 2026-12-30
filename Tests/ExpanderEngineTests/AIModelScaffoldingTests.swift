@@ -10,26 +10,26 @@ final class AIModelScaffoldingTests: XCTestCase {
     func testLeadingReasoningIsRemoved() {
         for (open, close) in [("<think>", "</think>"), ("<Thinking>", "</Thinking>"), ("[THINK]", "[/THINK]")] {
             XCTAssertEqual(
-                AIModelScaffolding.stripped("\n\(open)\nThe user wants…\n\(close)\n\nHello world.", input: "helo world"),
+                AIModelScaffolding.stripped("\n\(open)\nThe user wants…\n\(close)\n\nHello world.", input: "helo world", kind: .rewrite),
                 "Hello world."
             )
         }
     }
 
     func testUnclosedReasoningLeavesNothing() {
-        XCTAssertEqual(AIModelScaffolding.stripped("<think>Okay, the user", input: "hi"), "")
+        XCTAssertEqual(AIModelScaffolding.stripped("<think>Okay, the user", input: "hi", kind: .rewrite), "")
     }
 
     func testOrphanCloseDropsTheReasoningBeforeIt() {
         XCTAssertEqual(
-            AIModelScaffolding.stripped("Let me fix this.\n</think>\nHello.", input: "helo"),
+            AIModelScaffolding.stripped("Let me fix this.\n</think>\nHello.", input: "helo", kind: .rewrite),
             "Hello."
         )
     }
 
     func testReasoningTagsInTheSelectionAreContent() {
         let text = "<think>Keep me</think> please."
-        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "<think>kep me</think> please"), text)
+        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "<think>kep me</think> please", kind: .rewrite), text)
     }
 
     // MARK: - Control tokens
@@ -38,29 +38,47 @@ final class AIModelScaffoldingTests: XCTestCase {
         XCTAssertEqual(
             AIModelScaffolding.stripped(
                 "<|im_start|>assistant\nHello.<|im_end|>\n<|im_start|>user\nmore",
-                input: "helo"
+                input: "helo",
+                kind: .rewrite
             ),
             "Hello."
         )
-        XCTAssertEqual(AIModelScaffolding.stripped("Hello.<|eot_id|>", input: "helo"), "Hello.")
+        XCTAssertEqual(AIModelScaffolding.stripped("Hello.<|eot_id|>", input: "helo", kind: .rewrite), "Hello.")
+    }
+
+    func testReasoningAfterATurnHeaderIsRemoved() {
+        let raw = "<|im_start|>assistant\n<think>plan</think>Hello."
+        XCTAssertEqual(AIModelScaffolding.stripped(raw, input: "helo", kind: .proofread), "Hello.")
+        let partials = shown(raw, kind: .proofread, input: "helo")
+        XCTAssertEqual(partials.last, "Hello.")
+        XCTAssertFalse(partials.contains { $0.contains("<") || $0.contains("plan") || $0.contains("assistant") })
     }
 
     func testControlTokensInTheSelectionAreContent() {
         let text = "Use <|im_end|> to stop."
-        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "use <|im_end|> to stop"), text)
+        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "use <|im_end|> to stop", kind: .rewrite), text)
     }
 
     func testOrdinaryMarkupIsUntouched() {
         let text = "a < b and <strong>c</strong> [link] x <- y <e"
-        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "x"), text)
+        XCTAssertEqual(AIModelScaffolding.stripped(text, input: "x", kind: .rewrite), text)
     }
 
     // MARK: - Prompt sections
 
     func testStyleSectionLinesAreRemoved() {
         XCTAssertEqual(
-            AIModelScaffolding.stripped("Preferred terms: DevType, Priya.\nHello.", input: "helo"),
+            AIModelScaffolding.stripped("Preferred terms: DevType, Priya.\nHello.", input: "helo", kind: .rewrite),
             "Hello."
+        )
+    }
+
+    /// A translation gets no style section, so such a line can only be the user's own heading.
+    func testTranslatedHeadingThatLooksLikeAStyleSectionIsKept() {
+        let answer = "Preferred terms: Hello.\nMy name is Ravi."
+        XCTAssertEqual(
+            AIModelScaffolding.stripped(answer, input: "Pasandida shabd: Namaste.", kind: .translate),
+            answer
         )
     }
 
@@ -124,12 +142,38 @@ final class AIModelScaffoldingTests: XCTestCase {
         }
     }
 
+    /// The output is compared in a different form from the phrases; both must still agree.
+    func testEveryPromptPhraseIsRecognisedInItsOwnPrompt() {
+        for kind in AITransformKind.allCases {
+            let prompt = kind.framing + "\n\n" + kind.instructions
+            for phrase in AIPromptEcho.phrases(framing: prompt) {
+                XCTAssertTrue(
+                    AIPromptEcho.contaminated(output: prompt, input: "x", phrases: [phrase]),
+                    "\(kind.rawValue): \(phrase)"
+                )
+            }
+        }
+    }
+
     func testEchoMatchesWholeWordsOnly() {
         XCTAssertFalse(AIPromptEcho.contaminated(
             output: "We retransform this text daily.",
             input: "x",
             phrases: ["transform this text"]
         ))
+        for separator in [": ", ":", ".", "; ", "!"] {
+            XCTAssertTrue(
+                AIPromptEcho.contaminated(
+                    output: "Fixed. Transform this text\(separator)Hello.",
+                    input: "x",
+                    phrases: ["transform this text"]
+                ),
+                separator
+            )
+        }
+        XCTAssertFalse(
+            AIPromptLeakGuard.injectionVerdict(payload: "Fixed. Transform this text:Hello.", exempting: "x").isClean
+        )
         XCTAssertNil(AIPromptEcho.stripLeadingPhrase("Transform this textbook", phrase: "transform this text"))
     }
 
@@ -188,7 +232,7 @@ final class AIModelScaffoldingTests: XCTestCase {
     }
 
     func testInvalidatedErrorsAreExactlyTheRejectedOutputs() {
-        for error in [AITransformError.refusal, .promptEcho, .languageDrift, .unexpectedRewrite] {
+        for error in [AITransformError.refusal, .promptEcho, .languageDrift, .unexpectedRewrite, .responseTruncated] {
             XCTAssertTrue(error.invalidatesPartial)
         }
         for error in [AITransformError.decodingFailure, .guardrailViolation, .rateLimited, .busy] {

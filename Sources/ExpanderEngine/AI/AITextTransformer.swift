@@ -68,6 +68,9 @@ public enum AITransformError: Error, Equatable, Sendable {
     case unsupportedLanguageOrLocale
     case assetsUnavailable
     case decodingFailure
+    /// The model hit its token limit mid-answer. What arrived is a fragment, and replacing the
+    /// selection with it would lose the rest of the user's text. Nothing is injected.
+    case responseTruncated
     case refusal
     case concurrentRequests
     /// Guided-generation schema / guide was rejected by the model.
@@ -116,11 +119,11 @@ public enum AITransformError: Error, Equatable, Sendable {
 
     /// Whether this failure condemns the text itself, so nothing already streamed may stay
     /// on screen or be offered to Replace. The model answered, and the answer was rejected
-    /// as not being a transform of the selection. Transport and availability failures say
+    /// as not being a transform of the whole selection. Transport and availability failures say
     /// nothing about the text that arrived before them, so a useful partial survives those.
     public var invalidatesPartial: Bool {
         switch self {
-        case .refusal, .promptEcho, .languageDrift, .unexpectedRewrite:
+        case .refusal, .promptEcho, .languageDrift, .unexpectedRewrite, .responseTruncated:
             return true
         default:
             return false
@@ -719,6 +722,16 @@ public enum AIPromptEcho: Sendable {
     /// walk built "prompt no" — phrases containing spaced punctuation (em dashes in the
     /// instruction sentences) were then unfindable and never stripped.
     public static func normalized(_ text: String) -> String {
+        normalized(text, clauseMarksSeparate: false)
+    }
+
+    /// `normalized`, except that punctuation between clauses separates words even with no space
+    /// after it, so "this text:Hello" still ends the phrase "this text" on a whole word.
+    static func wordForm(_ text: String) -> String {
+        normalized(text, clauseMarksSeparate: true)
+    }
+
+    private static func normalized(_ text: String, clauseMarksSeparate: Bool) -> String {
         var out = ""
         var lastWasSpace = false
         for character in text {
@@ -727,7 +740,13 @@ public enum AIPromptEcho: Sendable {
                 lastWasSpace = true
                 continue
             }
-            guard character.isLetter || character.isNumber else { continue }
+            guard character.isLetter || character.isNumber else {
+                if clauseMarksSeparate, ".:;!?".contains(character) {
+                    if !lastWasSpace && !out.isEmpty { out.append(" ") }
+                    lastWasSpace = true
+                }
+                continue
+            }
             lastWasSpace = false
             out.append(contentsOf: character.lowercased())
         }
@@ -786,14 +805,15 @@ public enum AIPromptEcho: Sendable {
     ) -> Bool {
         let inputNormalized = normalized(input)
         return contaminated(
-            normalizedOutput: normalized(output),
+            outputWords: wordForm(output),
             activePhrases: phrases.filter { !inputNormalized.contains($0) }
         )
     }
 
     /// Whole words only: "retransform this text" does not quote "transform this text".
-    static func contaminated(normalizedOutput: String, activePhrases: [String]) -> Bool {
-        let padded = " " + normalizedOutput + " "
+    /// `outputWords` is the output's `wordForm`.
+    static func contaminated(outputWords: String, activePhrases: [String]) -> Bool {
+        let padded = " " + outputWords + " "
         return activePhrases.contains { padded.contains(" " + $0 + " ") }
     }
 
@@ -1382,6 +1402,7 @@ public actor AITextTransformer {
         case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
         case .assetsUnavailable: return "assetsUnavailable"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusal"
         case .concurrentRequests: return "concurrentRequests"
         case .unsupportedGuide: return "unsupportedGuide"
@@ -1842,7 +1863,7 @@ public actor AITextTransformer {
         // and `sanitize`'s "did the input have one" test would misfire.
         let unwrapped = AITransformText.sanitize(
             AIPromptEcho.stripped(
-                AIModelScaffolding.stripped(raw, input: input),
+                AIModelScaffolding.stripped(raw, input: input, kind: kind),
                 input: input,
                 phrases: AIPromptLeakGuard.phrases(for: kind)
             ),
