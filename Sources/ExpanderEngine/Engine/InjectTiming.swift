@@ -118,9 +118,13 @@ public enum InjectTiming {
     /// Poll interval while waiting for a conflicting physical modifier (Option, Shift, Control,
     /// Command) to be released before posting synthetic HID events.
     public static let modifierReleasePollInterval: TimeInterval = 0.01
-    /// Maximum time an async HID post waits for a conflicting physical modifier to clear before
-    /// emitting synthetic modifier-up neutralization events and proceeding.
+    /// Maximum total time the async HID posts of one delivery (erase, paste, cursor arrows) wait for
+    /// a conflicting physical modifier to clear before emitting synthetic modifier-up neutralization
+    /// events and proceeding. Shared, so ⌘V still goes out inside `TypeAheadBuffer.defaultDeadline`.
     public static let modifierReleaseTimeout: TimeInterval = 0.15
+    /// Quiet time after which `modifierReleaseTimeout` may be spent again. Longer than the longest
+    /// gap between two steps of one delivery (`pasteDeliveryHoldTimeoutCeiling` plus settle delays).
+    public static let modifierWaitRefillInterval: TimeInterval = 2.0
 
     /// Bounds for per-app synthetic keystroke and backspace pacing delays (milliseconds).
     public static let keystrokeDelayFloorMs = 0

@@ -733,6 +733,63 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
         XCTAssertEqual(recorder.events.map(\.flags), [[], .maskShift, .maskShift, .maskShift, []])
     }
 
+    /// Someone who keeps typing in capitals holds Shift through the whole delivery. The steps must
+    /// share one wait, or ⌘V goes out after the type-ahead hold ends: the next key then cancels the
+    /// paste and the already erased trigger is lost.
+    func testOneDeliverySharesASingleModifierWaitAcrossErasePasteAndArrows() {
+        let recorder = Recorder()
+        var clock: TimeInterval = 1_000
+        var pendingWork: [(delay: TimeInterval, work: () -> Void)] = []
+        let hid = HIDKeyPoster(
+            commandEventIO: .init(
+                canPost: { recorder.canPost },
+                post: { recorder.events.append($0) },
+                pause: {},
+                scheduleAfter: { delay, work in pendingWork.append((delay, work)) },
+                heldModifierFlags: { [.maskShift] },
+                uptime: { clock }
+            ),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+        func drain() {
+            while !pendingWork.isEmpty {
+                let next = pendingWork.removeFirst()
+                clock += next.delay
+                next.work()
+            }
+        }
+
+        let started = clock
+        var erased: Bool?
+        hid.sendBackspacesAsync(count: 4) { erased = $0 }
+        drain()
+        XCTAssertEqual(erased, true)
+
+        recorder.events.removeAll()
+        clock += InjectTiming.prePasteSettleDelay
+        var pastePosted: Bool?
+        hid.postCmdVKeyEventsAsync { pastePosted = $0 }
+        XCTAssertEqual(recorder.keyCodes, [kVK_Shift, kVK_Command], "The erase already used the wait")
+        drain()
+        XCTAssertEqual(pastePosted, true)
+        XCTAssertEqual(recorder.keyCodes, [kVK_Shift, kVK_Command, kVK_ANSI_V, kVK_ANSI_V, kVK_Command])
+        XCTAssertLessThan(clock - started, TypeAheadBuffer.defaultDeadline)
+
+        // Cursor arrows after the longest paste hold are still part of the same delivery.
+        recorder.events.removeAll()
+        clock += InjectTiming.pasteDeliveryHoldTimeoutCeiling
+        hid.sendLeftArrowsAsync(count: 1) { _ in }
+        XCTAssertEqual(recorder.keyCodes, [kVK_Shift, kVK_LeftArrow, kVK_LeftArrow])
+        drain()
+
+        // A later delivery gets its own wait back.
+        recorder.events.removeAll()
+        clock += InjectTiming.modifierWaitRefillInterval
+        hid.sendBackspacesAsync(count: 1) { _ in }
+        XCTAssertTrue(recorder.events.isEmpty)
+        XCTAssertEqual(pendingWork.map(\.delay), [InjectTiming.modifierReleasePollInterval])
+    }
+
     func testAsyncRoutesAbortCleanlyWhenCancelledOrRevokedDuringModifierWait() {
         let recorder = Recorder()
         var pendingWork: [() -> Void] = []

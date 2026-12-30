@@ -24,6 +24,8 @@ public final class HIDKeyPoster: BackspacePosting {
         let pause: () -> Void
         let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
         let heldModifierFlags: () -> CGEventFlags
+        /// Monotonic seconds. Decides when a used-up modifier wait may be spent again.
+        let uptime: () -> TimeInterval
 
         init(
             canPost: @escaping () -> Bool,
@@ -32,13 +34,15 @@ public final class HIDKeyPoster: BackspacePosting {
             scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             },
-            heldModifierFlags: @escaping () -> CGEventFlags = { [] }
+            heldModifierFlags: @escaping () -> CGEventFlags = { [] },
+            uptime: @escaping () -> TimeInterval = InputClock.monotonicNow
         ) {
             self.canPost = canPost
             self.post = post
             self.pause = pause
             self.scheduleAfter = scheduleAfter
             self.heldModifierFlags = heldModifierFlags
+            self.uptime = uptime
         }
 
         static var live: Self {
@@ -54,6 +58,11 @@ public final class HIDKeyPoster: BackspacePosting {
     private let commandEventIO: CommandEventIO
     /// The sole owner of keyboard-layout state. This class never calls TIS itself.
     private let layout: KeyboardLayoutState
+    private let modifierWaitLock = NSLock()
+    /// Release polls already spent by the current delivery. Guarded by `modifierWaitLock`.
+    private var modifierWaitPollsUsed = 0
+    /// When a delivery step last met a held modifier. Guarded by `modifierWaitLock`.
+    private var lastModifierWaitUptime: TimeInterval?
 
     public init() {
         commandEventIO = .live
@@ -142,10 +151,34 @@ public final class HIDKeyPoster: BackspacePosting {
         }
     }
 
-    /// Waits up to `InjectTiming.modifierReleaseTimeout` for conflicting physical modifiers to
-    /// clear before running `proceed`. When no conflicting modifier is held, runs `proceed`
-    /// synchronously with zero scheduling overhead. If conflicting modifiers remain held past the
-    /// timeout, emits tagged modifier-up neutralization events before running `proceed`.
+    /// Takes one release poll from the allowance shared by every step of a delivery. Returns false
+    /// once `InjectTiming.modifierReleaseTimeout` is used up; the allowance refills after
+    /// `InjectTiming.modifierWaitRefillInterval` without a step meeting a held modifier.
+    private func takeModifierWaitPoll() -> Bool {
+        let maxPolls = max(
+            1,
+            Int((InjectTiming.modifierReleaseTimeout / InjectTiming.modifierReleasePollInterval).rounded())
+        )
+        let now = commandEventIO.uptime()
+        modifierWaitLock.lock()
+        defer { modifierWaitLock.unlock() }
+        if let last = lastModifierWaitUptime, now - last >= InjectTiming.modifierWaitRefillInterval {
+            modifierWaitPollsUsed = 0
+        }
+        lastModifierWaitUptime = now
+        guard modifierWaitPollsUsed < maxPolls else { return false }
+        modifierWaitPollsUsed += 1
+        return true
+    }
+
+    /// Waits for conflicting physical modifiers to clear before running `proceed`. When no
+    /// conflicting modifier is held, runs `proceed` synchronously with zero scheduling overhead.
+    ///
+    /// All steps of one delivery (erase, paste, cursor arrows) share a single
+    /// `InjectTiming.modifierReleaseTimeout`. Waiting that long at every step would push ⌘V past the
+    /// type-ahead hold, and the user's next key would then cancel the paste after the trigger was
+    /// already erased. Once the wait is used up, a step that still finds a modifier held emits tagged
+    /// modifier-up neutralization events and runs `proceed` at once.
     private func waitForConflictingModifiersAsync(
         intendedFlags: CGEventFlags = [],
         shouldContinue: @escaping () -> Bool,
@@ -166,16 +199,13 @@ public final class HIDKeyPoster: BackspacePosting {
             return
         }
 
-        let pollInterval = InjectTiming.modifierReleasePollInterval
-        let maxPolls = max(1, Int((InjectTiming.modifierReleaseTimeout / pollInterval).rounded()))
-        var pollsCompleted = 0
-
         func poll() {
-            io.scheduleAfter(pollInterval) { [weak self] in
-                guard let self else {
-                    onAbort()
-                    return
-                }
+            guard takeModifierWaitPoll() else {
+                neutralizeConflictingModifiers(intendedFlags: intendedFlags)
+                proceed()
+                return
+            }
+            io.scheduleAfter(InjectTiming.modifierReleasePollInterval) {
                 guard io.canPost(), shouldContinue() else {
                     onAbort()
                     return
@@ -184,13 +214,7 @@ public final class HIDKeyPoster: BackspacePosting {
                     held: io.heldModifierFlags(),
                     intendedFlags: intendedFlags
                 )
-                if remaining.isEmpty {
-                    proceed()
-                    return
-                }
-                pollsCompleted += 1
-                if pollsCompleted >= maxPolls {
-                    self.neutralizeConflictingModifiers(intendedFlags: intendedFlags)
+                guard !remaining.isEmpty else {
                     proceed()
                     return
                 }
