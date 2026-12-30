@@ -268,6 +268,50 @@ public final class SecretStore {
         return resolved
     }
 
+    /// Result of a strict bulk snapshot lookup for transactional preflight and rollback.
+    public struct ValueSnapshot: Equatable {
+        /// Prior values for IDs that existed and were readable.
+        public let values: [UUID: String]
+        /// IDs confirmed absent from the backing store.
+        public let absentIDs: Set<UUID>
+
+        public init(values: [UUID: String], absentIDs: Set<UUID>) {
+            self.values = values
+            self.absentIDs = absentIDs
+        }
+    }
+
+    /// Value-free error for strict snapshot lookups. Carries only a count — never secret
+    /// values, titles, or UUIDs.
+    public enum SnapshotError: Error, Equatable {
+        case unreadableValues(count: Int)
+    }
+
+    /// Strict bulk value lookup for transactional preflight and rollback snapshots.
+    /// Distinguishes absent keys from unreadable keys and fails closed when any existing
+    /// secret cannot be read cleanly.
+    public func snapshotVaultValues(for ids: [UUID]) throws -> ValueSnapshot {
+        var resolved: [UUID: String] = [:]
+        var absent: Set<UUID> = []
+        var seen: Set<UUID> = []
+        var unreadableCount = 0
+        for id in ids {
+            guard seen.insert(id).inserted else { continue }
+            switch backing.lookupValue(account: Self.account(for: id)) {
+            case .present(let value):
+                resolved[id] = value
+            case .absent:
+                absent.insert(id)
+            case .unreadable:
+                unreadableCount += 1
+            }
+        }
+        guard unreadableCount == 0 else {
+            throw SnapshotError.unreadableValues(count: unreadableCount)
+        }
+        return ValueSnapshot(values: resolved, absentIDs: absent)
+    }
+
     /// Durable storage for secret-sync deletion tombstones, sealed inside the local archive under
     /// the device master key and keyed by library package path. `SecretSyncVault` owns the policy
     /// (what to record, when to prune, caps); this is only the store.
@@ -459,10 +503,21 @@ public final class SecretStore {
 /// Secret-sync deletion tombstones: library package path → secret ID → deletion time.
 public typealias SyncTombstoneMap = [String: [UUID: Date]]
 
+/// Outcome of a strict single-account value lookup that distinguishes absent keys from
+/// unreadable, locked, or corrupted keys so rollback preflight can fail closed.
+public enum SecretLookupResult: Equatable {
+    case present(String)
+    case absent
+    case unreadable
+}
+
 public protocol SecretBackingStore: AnyObject {
     func performExclusiveTransaction(_ body: () -> Void) -> Bool
     func set(_ value: String, account: String) -> OSStatus
     func value(account: String) -> String?
+    /// Strict read that distinguishes a readable non-empty value, an absent account, and an
+    /// unreadable or corrupted account.
+    func lookupValue(account: String) -> SecretLookupResult
     func contains(account: String) -> Bool
     func delete(account: String) -> OSStatus
     /// Backings with deletion exclusion evaluate the predicate inside that same exclusion.
@@ -515,6 +570,16 @@ public protocol SecretBackingStore: AnyObject {
 extension SecretBackingStore {
     /// Unknown backings must explicitly opt into this stronger contract, never run unlocked.
     public func performExclusiveTransaction(_ body: () -> Void) -> Bool { false }
+    public func lookupValue(account: String) -> SecretLookupResult {
+        if let value = value(account: account), !value.isEmpty {
+            return .present(value)
+        }
+        if contains(account: account) {
+            return .unreadable
+        }
+        return .absent
+    }
+
     public func delete(account: String, if shouldDelete: () -> Bool) -> OSStatus? {
         guard shouldDelete() else { return nil }
         return delete(account: account)
@@ -1321,6 +1386,32 @@ public final class KeychainSecretBackingStore: SecretBackingStore {
             }
         }
         return nil
+    }
+
+    public func lookupValue(account: String) -> SecretLookupResult {
+        lock.lock(); defer { lock.unlock() }
+
+        for epoch in SecretServiceEpoch.readOrder {
+            switch readSilently(epoch: epoch, account: account) {
+            case .absent:
+                continue
+            case .value(let value, let outcome):
+                if SecretServiceEpoch.shouldMigrate(from: epoch, readSucceeded: value != nil),
+                   let value {
+                    migrate(value, account: account)
+                }
+                diagnostics.record(outcome)
+                guard let value, !value.isEmpty else { return .unreadable }
+                return .present(value)
+            case .needsUser(let status):
+                diagnostics.record(.failed(status))
+                return .unreadable
+            case .failed(let status):
+                diagnostics.record(.failed(status))
+                return .unreadable
+            }
+        }
+        return .absent
     }
 
     /// Legacy accounts that still hold a live item. Metadata-only, silent, cheap.
@@ -2570,6 +2661,71 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         let result: String? = withArchiveLock { self.readHoldingArchiveLock(account: account) }.flatMap { $0 }
         diagnostics.recordRetrieval(succeeded: result != nil)
         return result
+    }
+
+    public func lookupValue(account: String) -> SecretLookupResult {
+        let result = withArchiveLock {
+            self.lookupHoldingArchiveLock(account: account)
+        } ?? .unreadable
+        switch result {
+        case .present:
+            diagnostics.recordRetrieval(succeeded: true)
+        case .unreadable:
+            diagnostics.recordRetrieval(succeeded: false)
+        case .absent:
+            break
+        }
+        return result
+    }
+
+    private func lookupHoldingArchiveLock(account: String) -> SecretLookupResult {
+        lock.lock(); defer { lock.unlock() }
+        let archive = loadArchive()
+        switch archive {
+        case .unavailable:
+            diagnostics.note("secret read refused — archive unavailable", account: account)
+            diagnostics.record(.failed(errSecIO))
+            return .unreadable
+        case .unreadable:
+            diagnostics.note("secret read refused — archive unreadable", account: account)
+            diagnostics.record(.failed(errSecIO))
+            return .unreadable
+        case .missing, .entries:
+            break
+        }
+        if case .entries(let existing) = archive, let blob = existing.entries[account]?.blob {
+            guard let key = vaultKey(createIfNeeded: false) else {
+                diagnostics.note("sealed value but master key unavailable", account: account)
+                diagnostics.record(.failed(errSecInteractionNotAllowed))
+                return .unreadable
+            }
+            guard keyMatchesArchive(key, existing) else {
+                diagnostics.note("archive key fingerprint mismatch", account: account)
+                diagnostics.record(.failed(errSecDecode))
+                return .unreadable
+            }
+            guard let value = EncryptedSecretArchive.open(blob, key: key), !value.isEmpty else {
+                diagnostics.note("archive decrypt failed", account: account)
+                diagnostics.record(.failed(errSecDecode))
+                return .unreadable
+            }
+            diagnostics.record(.ok)
+            return .present(value)
+        }
+
+        let tierResult = tier.lookupValue(account: account)
+        guard case .present(let value) = tierResult else {
+            return tierResult
+        }
+        let now = automaticConsolidationClock()
+        let elapsed = lastAutomaticConsolidationFailure.map { now - $0 }
+        if elapsed == nil || elapsed.map({
+            !$0.isFinite || $0 < 0 || $0 >= Self.automaticConsolidationRetrySeconds
+        }) == true {
+            lastAutomaticConsolidationFailure = consolidateLocked(account: account, value: value)
+                ? nil : automaticConsolidationClock()
+        }
+        return .present(value)
     }
 
     /// Caller holds the archive transaction. Instance `lock` covers the cached key and the

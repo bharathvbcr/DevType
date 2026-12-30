@@ -482,17 +482,20 @@ public enum SecretVaultBackup {
             if case .overwrite(let model, _) = action { return model.id }
             return nil
         }
-        let previousValues = resolvedSecretStore.exportVaultValues(for: overwrittenIDs)
+        let previousSnapshot: SecretStore.ValueSnapshot
+        do {
+            previousSnapshot = try resolvedSecretStore.snapshotVaultValues(for: overwrittenIDs)
+        } catch SecretStore.SnapshotError.unreadableValues {
+            throw VaultError.secretStoreWriteFailed
+        }
 
         var appliedActions: [PlannedAction] = []
         func rollbackValues() {
             for applied in appliedActions.reversed() {
                 switch applied {
                 case .overwrite(let model, _):
-                    if let previous = previousValues[model.id] {
+                    if let previous = previousSnapshot.values[model.id] {
                         _ = resolvedSecretStore.store(previous, for: model.id)
-                    } else {
-                        _ = resolvedSecretStore.remove(for: model.id)
                     }
                 case .insert(let model, _), .duplicate(let model, _):
                     _ = resolvedSecretStore.remove(for: model.id)
