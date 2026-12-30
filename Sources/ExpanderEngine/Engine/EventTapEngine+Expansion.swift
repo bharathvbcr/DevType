@@ -357,7 +357,8 @@ extension EventTapEngine {
                 trace: trace,
                 triggerCaseShape: caseShape,
                 captures: captures,
-                contextSnapshot: contextSnapshot
+                contextSnapshot: contextSnapshot,
+                expansionPolicyOverride: expansionPolicyOverride
             )
             return
         }
@@ -1258,7 +1259,8 @@ extension EventTapEngine {
         trace: ExpansionTraceRecorder? = nil,
         triggerCaseShape: TriggerCaseShape = .asWritten,
         captures: [String: String] = [:],
-        contextSnapshot: ExpansionContextSnapshot = .empty
+        contextSnapshot: ExpansionContextSnapshot = .empty,
+        expansionPolicyOverride: ExpansionPolicy? = nil
     ) {
         let env = expansionEnvironment
         if case .abort = inputClock.decide(quiescence) {
@@ -1334,7 +1336,7 @@ extension EventTapEngine {
                 return .refuse(reason: reason, path: "plannerRefused")
             }
             let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-                mode: snippet.resolvedDelimiterMode,
+                mode: expansionPolicyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode,
                 terminator: terminator,
                 swallowed: swallowed,
                 cursorOffset: resolved.cursorOffset,
