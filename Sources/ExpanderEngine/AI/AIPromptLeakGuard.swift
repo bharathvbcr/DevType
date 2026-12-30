@@ -111,15 +111,11 @@ public enum AIPromptLeakGuard {
         exempting input: String?
     ) -> Verdict {
         guard !payload.isEmpty else { return .clean }
-        let exempt = input.map(AIPromptEcho.normalized) ?? ""
         let outputWords = AIPromptEcho.wordForm(payload)
         guard !outputWords.isEmpty else { return .clean }
-        for phrase in phrases where !exempt.contains(phrase) {
-            if AIPromptEcho.contaminated(outputWords: outputWords, activePhrases: [phrase]) {
-                return Verdict(matchedPhrase: phrase)
-            }
-        }
-        return .clean
+        return Verdict(matchedPhrase: AIPromptEcho.unauthored(phrases, input: input ?? "").first {
+            AIPromptEcho.contaminated(outputWords: outputWords, activePhrases: [$0])
+        })
     }
 
     // MARK: - Redaction

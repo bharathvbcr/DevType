@@ -333,6 +333,64 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         XCTAssertTrue(restored.placeholderIntegrityWarning)
     }
 
+    private func redaction(_ input: String) throws -> PreEgressPrivacyGuard.RedactionContext {
+        guard case .allowed(let context) = PreEgressPrivacyGuard.evaluate(
+            input: input,
+            ledger: RecentSecretFingerprintLedger()
+        ) else {
+            XCTFail("Expected \(input) to be redacted, not blocked")
+            throw CancellationError()
+        }
+        return context
+    }
+
+    func testReformattedPlaceholdersAreRestored() throws {
+        let context = try redaction("Email bob@example.com or call 415-555-0199.")
+        for (email, phone) in [
+            ("[DT_EMAIL_1]", "[[dt_phone_1]]"),
+            ("DT_EMAIL_1", #"\[\[DT\_PHONE\_1\]\]"#),
+            ("{{DT_EMAIL_1}}", "{DT_PHONE_1}"),
+            ("【DT_EMAIL_1】", "[[DT_PHONE_1]")
+        ] {
+            let restored = context.restore("Email \(email) or call \(phone).", isFinal: true)
+            XCTAssertEqual(restored.text, "Email bob@example.com or call 415-555-0199.")
+            XCTAssertFalse(restored.placeholderIntegrityWarning, email)
+        }
+    }
+
+    func testRepairDoesNotConfusePlaceholderNumbers() throws {
+        let addresses = (1...11).map { "user\($0)@example.com" }
+        let context = try redaction(addresses.joined(separator: ", "))
+        let output = (1...11).map { "[DT_EMAIL_\($0)]" }.joined(separator: ", ")
+        XCTAssertEqual(context.restore(output, isFinal: true).text, addresses.joined(separator: ", "))
+    }
+
+    func testUnrecognizablePlaceholderIsReportedAsDamaged() throws {
+        let context = try redaction("Email bob@example.com today.")
+        for output in ["Email [[DT_EMAIL_7]] today.", "Email [[DT_MAIL]] today.", "Email [[DT_EMAIL]] today."] {
+            XCTAssertTrue(context.restore(output, isFinal: true).containsDamagedPlaceholder, output)
+        }
+        XCTAssertFalse(context.restore("Email him today.", isFinal: true).containsDamagedPlaceholder)
+        let echoed = PreEgressPrivacyGuard.placeholderInstruction + " Email [[DT_EMAIL_1]] today."
+        XCTAssertTrue(context.restore(echoed, isFinal: true).containsDamagedPlaceholder)
+    }
+
+    func testAuthoredTokensThatLookLikePlaceholdersAreLeftAlone() throws {
+        let input = "Set DT_EMAIL_HOST and [[DT_EMAIL_1]] for bob@example.com."
+        let context = try redaction(input)
+        XCTAssertTrue(context.redactedText.contains("[[DT_EMAIL_2]]"))
+        let restored = context.restore(context.redactedText, isFinal: true)
+        XCTAssertEqual(restored.text, input)
+        XCTAssertFalse(restored.placeholderIntegrityWarning)
+    }
+
+    func testPartialHoldsBackAnUnfinishedPlaceholder() throws {
+        let context = try redaction("Email bob@example.com today.")
+        XCTAssertEqual(context.restore("Email [[DT_EM", isFinal: false).text, "Email ")
+        XCTAssertEqual(context.restore("Email [[DT_EMAIL_1]] to", isFinal: false).text, "Email bob@example.com to")
+        XCTAssertEqual(context.restore("See [[Wiki", isFinal: false).text, "See [[Wiki")
+    }
+
     // MARK: - Router Integration (Cloud Redaction, Blocking, App Policy & Fallback)
 
     func testRouterScrubsBeforeCloudBackendAndRestoresAfter() async throws {
@@ -371,6 +429,56 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         XCTAssertEqual(metadataBox.value?.locality, .cloud)
         XCTAssertEqual(metadataBox.value?.redactedItemCount, 1)
         XCTAssertEqual(metadataBox.value?.placeholderIntegrityWarning, false)
+    }
+
+    /// Direct delivery passes no `onMetadata`, so nobody would see the integrity warning.
+    func testDamagedPlaceholderIsNotDeliveredWithoutAnObserver() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+
+        for (answer, delivered) in [
+            ("Write to [[DT_EMAIL_9]].", nil),
+            ("Write to [redacted].", nil),
+            ("Write to [DT_EMAIL_1].", "Write to alice@example.com."),
+            ("Write to [[DT_EMAIL_1]].", "Write to alice@example.com.")
+        ] as [(String, String?)] {
+            let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud) { _ in answer }
+            let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice, isAvailable: false)
+            let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: nil)
+            let input = "write to alice@example.com."
+
+            let direct = await runTransform(router, input: input, sourceAppBundleID: "com.apple.Notes")
+            XCTAssertEqual(direct, delivered.map { .success($0) } ?? .failure(.unexpectedRewrite), answer)
+
+            let warned = SendableBox(false)
+            let previewed = await runTransform(
+                router,
+                input: input,
+                sourceAppBundleID: "com.apple.Notes",
+                onMetadata: { if $0.placeholderIntegrityWarning { warned.value = true } }
+            )
+            XCTAssertNoThrow(try previewed.get(), "The preview shows the text with a warning")
+            XCTAssertEqual(warned.value, delivered == nil, answer)
+        }
+
+        // Text without private values is never checked.
+        let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud) { _ in "Set [[DT_EMAIL_1]]." }
+        let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice, isAvailable: false)
+        let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: nil)
+        let plain = await runTransform(router, input: "set [[DT_EMAIL_1]].", sourceAppBundleID: "com.apple.Notes")
+        XCTAssertEqual(plain, .success("Set [[DT_EMAIL_1]]."))
+    }
+
+    func testSummaryMayLeaveOutARedactedValue() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud) { _ in "Alice wants a call." }
+        let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice, isAvailable: false)
+        let router = cloudModeRouter(cloud: cloud, local: local, rules: rules, page: nil)
+        let result = await router.transform(kind: .condense, input: "Alice (alice@example.com) would like a call.")
+        XCTAssertEqual(result, .success("Alice wants a call."))
     }
 
     func testRouterBlocksCloudWhenTouchIDSecretPresent() async throws {

@@ -11,18 +11,34 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
             try? NSRegularExpression(pattern: pattern, options: options)
         }
 
+        /// Something must follow the marker to replace the retracted word. "Sorry" and "I mean"
+        /// also open ordinary clauses ("I can't make it, sorry, I'm ill"), so they must not be
+        /// followed by the start of a new clause.
         static let retraction = compile(
-            #"\b[\w'-]+\s*(?:,|--|—)\s*(?:sorry|no wait|i mean|scratch that|make that)\s*(?:,|--|—)?\s*"#,
-            .caseInsensitive)
-        static let hesitation = compile(#"\b(um|umm|uh|uhh|er|err|erm|ah|ahh|hmm|mm|mhm)\b[\s,]*"#)
-        static let leading = compile(#"^(Um|Umm|Uh|Uhh|Er|Err|Erm|Ah|Ahh|Hmm|Mm|Mhm)\b[\s,]*"#)
-        static let multilingual = compile(#"(?:음|으음|에엥|えーと|えっと|うーん|あのー|あの〜)[\s、,]*"#)
+            #"\b[\w'-]+\s*(?:,|--|—)\s*(?:"#
+                + #"(?:sorry|i mean)\s*(?:,|--|—)?\s*(?!(?:i|you|he|she|it|we|they|there|this|that|these|those|the|a|an"#
+                + #"|but|for|about|my|your|our|can|could|please|to|if|what|when|how|why|not|no|so|is|was|because"#
+                + #"|really|guys|everyone|all)\b)"#
+                + #"|(?:no wait|scratch that|make that)\s*(?:,|--|—)?\s*"#
+                + #")(?=\w)"#,
+            .caseInsensitive
+        )
+        /// "uh-huh" is a word, and "10 mm" is a measurement.
+        static let hesitation = compile(
+            #"\b(?<!-)(?<!\d)(um|umm|uh|uhh|er|err|erm|ah|ahh|hmm|(?<!\d\s)mm|mhm)\b(?!-)[\s,]*"#
+        )
+        static let leading = compile(#"^(Um|Umm|Uh|Uhh|Er|Err|Erm|Ah|Ahh|Hmm|Mm|Mhm)\b(?!-)[\s,]*"#)
+        /// 음 is also a syllable of ordinary words (음악, 다음), so the Korean forms count only
+        /// when they stand alone.
+        static let multilingual = compile(
+            #"(?:(?<!\w)(?:음|으음|에엥)(?!\w)|えーと|えっと|うーん|あのー|あの〜)[\s、,]*"#
+        )
         static let parenthetical = compile(
             #"\s*(?:,|--|—)\s*(?:you know|i mean|sort of|kind of)\s*(?:,|--|—)\s*"#,
             .caseInsensitive)
 
         static let spokenPunctuation: [(regex: NSRegularExpression, replacement: String)] = [
-            (#"\s*\bperiod\b"#, "."),
+            (#"\s*\bperiod\b(?!\s+of\b(?!\s+(?:course|all)\b))"#, "."),
             (#"\s*\bcomma\b"#, ","),
             (#"\s*\bquestion mark\b"#, "?"),
             (#"\s*\bexclamation mark\b"#, "!"),
@@ -35,7 +51,10 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
             (#"\s*\bopen quote\b"#, " \""),
             (#"\s*\bclose quote\b"#, "\" ")
         ].compactMap { pattern, replacement in
-            compile(pattern, .caseInsensitive).map { ($0, replacement) }
+            // No sentence ends on an article, so "add a comma" and "the period of notice" name
+            // the thing rather than dictate the mark. A capital A is a name, as in "option A".
+            let command = pattern.replacingOccurrences(of: #"\s*"#, with: #"\s*(?<!\b(?-i:a|an|the|An|The)\s{1,3})"#)
+            return compile(command, .caseInsensitive).map { ($0, replacement) }
         }
 
         static let whitespace: [(regex: NSRegularExpression, replacement: String)] = [
@@ -127,11 +146,16 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
         )
     }
 
-    /// `text` without English hesitation sounds ("um", "uh").
+    /// `text` without hesitation sounds ("um", "uh", "えーと").
+    ///
+    /// Korean 그 ("that"), 저 ("I"/"that") and 어 are all real words in normal use, and
+    /// Japanese あの without the prolonged mark means "that" — stripping any of them
+    /// unconditionally destroys sentences the same way stripping "like" does in
+    /// English. Only forms that cannot be ordinary words are listed.
     static func removingHesitations(from text: String) -> String {
         let inline = replace(Rules.hesitation, in: text, with: "")
         // Sentence-initial hesitations are capitalised by the recognizer.
-        return replace(Rules.leading, in: inline, with: "")
+        return replace(Rules.multilingual, in: replace(Rules.leading, in: inline, with: ""), with: "")
     }
 
     public init() {
@@ -179,14 +203,6 @@ public final class DeterministicCorrector: TranscriptCorrector, @unchecked Senda
         // are filler only when set off by commas, which is handled separately below.
         if request.policy.allowDisfluencyRemoval {
             text = Self.removingHesitations(from: text)
-
-            // Non-English hesitations. Only forms that cannot be ordinary words are listed.
-            //
-            // Korean 그 ("that"), 저 ("I"/"that") and 어 are all real words in normal use, and
-            // Japanese あの without the prolonged mark means "that" — stripping any of them
-            // unconditionally destroys sentences the same way stripping "like" does in
-            // English. Only unambiguous hesitation forms are removed.
-            text = Self.replace(Rules.multilingual, in: text, with: "")
 
             // Comma-delimited discourse filler: "the result, you know, was fine".
             text = Self.replace(Rules.parenthetical, in: text, with: ", ")

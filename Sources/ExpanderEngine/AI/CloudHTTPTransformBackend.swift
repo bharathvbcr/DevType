@@ -87,6 +87,19 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
     static let apiVersion = "2023-06-01"
     static let defaultMaxTokens = 4_096
 
+    /// `max_tokens` is mandatory and cuts the answer off, so a long selection has to ask for more.
+    static func maxTokens(forPrompt userPrompt: String, model: String) -> Int {
+        let needed = 2 * LocalHTTPTransformBackend.estimatedTokens(userPrompt)
+        return min(max(defaultMaxTokens, needed), outputLimit(of: model))
+    }
+
+    /// A request above the model's own output limit is refused outright.
+    private static func outputLimit(of model: String) -> Int {
+        if model.hasPrefix("claude-3-5-") { return 8_192 }
+        if model.hasPrefix("claude-3-"), !model.hasPrefix("claude-3-7-") { return 4_096 }
+        return 32_000
+    }
+
     private static let transformURL = URL(string: "https://api.anthropic.com/v1/messages")!
     private static let validationURL = URL(string: "https://api.anthropic.com/v1/models")!
 
@@ -101,7 +114,7 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
     ) throws -> URLRequest {
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": Self.defaultMaxTokens,
+            "max_tokens": Self.maxTokens(forPrompt: userPrompt, model: model),
             "system": systemInstructions,
             "messages": [
                 ["role": "user", "content": userPrompt]
@@ -149,8 +162,8 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
         guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
             throw AITransformError.decodingFailure
         }
-        guard parsed.stopReason != "max_tokens" else {
-            throw AITransformError.responseTruncated
+        if let failure = LocalLLMErrorField.failure(error: nil, stopReason: parsed.stopReason) {
+            throw failure
         }
         let text = parsed.content
             .filter { $0.type == nil || $0.type == "text" }
@@ -257,7 +270,10 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
     struct GeminiPayload {
         let text: String
         let safetyBlocked: Bool
+        /// Stopped for a reason other than being finished, so the text is a fragment.
         let truncated: Bool
+        /// Gemini sends a finish reason once, with the last chunk.
+        let finished: Bool
     }
 
     static func parseGeminiPayload(_ data: Data) throws -> GeminiPayload {
@@ -273,21 +289,32 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
                     let parts: [Part]?
                 }
 
+                let index: Int?
                 let content: Content?
                 let finishReason: String?
             }
 
+            struct PromptFeedback: Decodable { let blockReason: String? }
+
             let candidates: [Candidate]?
+            let promptFeedback: PromptFeedback?
         }
 
         guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
             throw AITransformError.decodingFailure
         }
-        guard let candidate = parsed.candidates?.first else {
-            return GeminiPayload(text: "", safetyBlocked: false, truncated: false)
+        guard let candidate = parsed.candidates?.first(where: { ($0.index ?? 0) == 0 }) else {
+            // A blocked prompt gets no candidate at all, only the reason.
+            return GeminiPayload(
+                text: "",
+                safetyBlocked: parsed.promptFeedback?.blockReason != nil,
+                truncated: false,
+                finished: false
+            )
         }
-        let blockedReasons: Set<String> = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"]
-        let isBlocked = candidate.finishReason.map { blockedReasons.contains($0) } ?? false
+        let blockedReasons: Set<String> = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "SPII"]
+        let reason = candidate.finishReason.flatMap { $0 == "FINISH_REASON_UNSPECIFIED" ? nil : $0 }
+        let isBlocked = reason.map { blockedReasons.contains($0) } ?? false
         let text = (candidate.content?.parts ?? [])
             .filter { $0.thought != true }
             .compactMap(\.text)
@@ -295,7 +322,8 @@ struct GeminiCloudAdapter: CloudAIProviderAdapter {
         return GeminiPayload(
             text: text,
             safetyBlocked: isBlocked,
-            truncated: candidate.finishReason == "MAX_TOKENS"
+            truncated: !isBlocked && reason != nil && reason != "STOP",
+            finished: reason != nil
         )
     }
 }
@@ -368,8 +396,11 @@ struct CloudStreamParser: Sendable {
     private var buffer = Data()
     private(set) var isDone = false
     private(set) var safetyBlocked = false
-    /// Set when the provider reported an error or hit its token limit: the text so far is a
-    /// fragment.
+    /// The provider said why it stopped. Every one of them does, so a body that ends without it
+    /// was cut off.
+    private var sawFinishReason = false
+    /// Set when the provider reported an error, hit its token limit or was cut off: the text so
+    /// far is a fragment.
     private(set) var failure: AITransformError?
 
     init(provider: CloudAIProvider) {
@@ -399,29 +430,37 @@ struct CloudStreamParser: Sendable {
         }
     }
 
+    /// Call once the body has ended. Sets `failure` when it ended before the answer did.
     mutating func finish() -> [String] {
+        let deltas: [String]
         switch provider {
         case .openai, .openrouter:
-            let deltas = openAIParser.finish()
+            deltas = openAIParser.finish()
             isDone = openAIParser.isDone
             failure = openAIParser.failure
-            return deltas
+            sawFinishReason = openAIParser.sawFinishReason
         case .anthropic, .gemini:
-            guard !isDone, !buffer.isEmpty else {
-                buffer.removeAll(keepingCapacity: false)
-                return []
-            }
             let remaining = buffer
             buffer.removeAll(keepingCapacity: false)
-            if let delta = parseLine(remaining) {
-                return [delta]
-            }
-            return []
+            deltas = isDone ? [] : (parseLine(remaining).map { [$0] } ?? [])
         }
+        if failure == nil, !isDone, !sawFinishReason {
+            failure = .responseTruncated
+        }
+        return deltas
+    }
+
+    /// A line that cannot be read is a hole in the answer, not something to skip.
+    private mutating func failUnreadable() {
+        failure = .decodingFailure
+        isDone = true
     }
 
     private mutating func parseLine(_ rawLine: Data) -> String? {
-        guard var line = String(data: rawLine, encoding: .utf8) else { return nil }
+        guard var line = String(data: rawLine, encoding: .utf8) else {
+            failUnreadable()
+            return nil
+        }
         if line.hasSuffix("\r") {
             line.removeLast()
         }
@@ -443,6 +482,10 @@ struct CloudStreamParser: Sendable {
         }
 
         guard let data = payload.data(using: .utf8) else { return nil }
+        if payload.hasPrefix("{"), (try? JSONSerialization.jsonObject(with: data)) == nil {
+            failUnreadable()
+            return nil
+        }
 
         switch provider {
         case .anthropic:
@@ -480,11 +523,19 @@ struct CloudStreamParser: Sendable {
         guard let event = try? JSONDecoder().decode(AnthropicEvent.self, from: data) else {
             return nil
         }
-        // `max_tokens` arrives on `message_delta`, before `message_stop`.
-        if event.type == "error" || event.delta?.stopReason == "max_tokens" {
-            failure = event.type == "error" ? .decodingFailure : .responseTruncated
+        if event.type == "error" {
+            failure = .decodingFailure
             isDone = true
             return nil
+        }
+        // The stop reason arrives on `message_delta`, before `message_stop`.
+        if let reason = event.delta?.stopReason {
+            sawFinishReason = true
+            if let failure = LocalLLMErrorField.failure(error: nil, stopReason: reason) {
+                self.failure = failure
+                isDone = true
+                return nil
+            }
         }
         if event.type == "message_stop" {
             isDone = true
@@ -524,6 +575,7 @@ struct CloudStreamParser: Sendable {
             isDone = true
             return nil
         }
+        if payload.finished { sawFinishReason = true }
         return payload.text.isEmpty ? nil : payload.text
     }
 }
@@ -874,10 +926,13 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         let rawModel = modelProvider(provider).trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = rawModel.isEmpty ? provider.defaultModel : rawModel
 
-        let instructions = LocalHTTPTransformBackend.resolvedInstructions(
+        var instructions = LocalHTTPTransformBackend.resolvedInstructions(
             kind: kind,
             customInstructions: customInstructions
         )
+        if PreEgressPrivacyGuard.containsPlaceholder(trimmed) {
+            instructions += "\n\n" + PreEgressPrivacyGuard.placeholderInstruction
+        }
         let markdownPolicy = AIMarkdownStripper.policy(
             for: kind,
             customInstructions: customInstructions,
@@ -1046,7 +1101,10 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
             if let failure = parser.failure {
                 throw failure
             }
-            guard !deltas.isEmpty else { continue }
+            guard !deltas.isEmpty else {
+                if parser.isDone { break }
+                continue
+            }
             for delta in deltas {
                 accumulated.append(delta)
             }

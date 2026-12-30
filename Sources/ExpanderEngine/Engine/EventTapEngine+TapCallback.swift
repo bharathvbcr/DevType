@@ -583,6 +583,12 @@ extension EventTapEngine {
             // No match. If a shorter trigger is being held, this keystroke decides its fate:
             // either the user is still typing toward a longer trigger, or no longer trigger can
             // follow and the held one must fire now (with the characters typed meanwhile).
+            //
+            // Return replaces the selection or sends the message it was in, so nothing typed later
+            // may still use it. Unless it fires a held trigger, which does.
+            if keyCode == Int64(kVK_Return) || keyCode == Int64(kVK_ANSI_KeypadEnter), !heldCoordinator.hasHold {
+                onSelectionDismissed()
+            }
             resolveHeldExpansionOnNoMatch(
                 typedNow: length > 0 ? unicodeStr : "",
                 isDelete: keyAction == .deleteLast,

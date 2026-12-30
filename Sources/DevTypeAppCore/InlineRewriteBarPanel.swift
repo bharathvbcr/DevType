@@ -224,7 +224,7 @@ enum InlineRewriteBarPanel {
             dismissWatchers.install(
                 for: barPanel,
                 isStillCurrent: { token == Self.generationToken && Self.panel === barPanel },
-                dismiss: { cancelAndRestore() }
+                dismiss: { cancelAndRestore(afterOutsideClick: true) }
             )
         }
 
@@ -311,7 +311,10 @@ enum InlineRewriteBarPanel {
         controller?.handleCancelAction()
     }
 
-    private static func cancelAndRestore() {
+    /// How long a click outside the bar gets to bring another app forward.
+    private static let outsideClickSettle: TimeInterval = 0.2
+
+    private static func cancelAndRestore(afterOutsideClick: Bool = false) {
         let trigger = pendingRestoreOnCancel
         let app = pendingRestoreSourceApp
         let cancelCallback = pendingOnCancel
@@ -320,12 +323,27 @@ enum InlineRewriteBarPanel {
         pendingOnCancel = nil
         close()
         if let trigger, !trigger.isEmpty {
-            EventTapEngine.shared.injectAITransformResult(
-                text: trigger,
-                sourceApp: app,
-                origin: .authoredText,
-                completion: nil
-            )
+            let restore = {
+                EventTapEngine.shared.injectAITransformResult(
+                    text: trigger,
+                    sourceApp: app,
+                    origin: .authoredText,
+                    completion: nil
+                )
+            }
+            if afterOutsideClick {
+                // The click may be the user moving to another app. Restoring activates the source
+                // app, which would pull them back and could type the trigger into the wrong one.
+                DispatchQueue.main.asyncAfter(deadline: .now() + outsideClickSettle) {
+                    guard EventTapEngine.isInsertTargetFrontmost(
+                        sourcePID: app?.processIdentifier,
+                        frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    ) else { return }
+                    restore()
+                }
+            } else {
+                restore()
+            }
         }
         cancelCallback?()
     }

@@ -1677,6 +1677,14 @@ public final class VoiceDictationController: @unchecked Sendable {
                 destinationPID: lock.withLock { sessionSourceApp?.processIdentifier }
             )
             input = replacing?.original ?? ""
+            if replacing != nil, let field = record?.field {
+                let wasLeft = await MainActor.run { () -> Bool in
+                    guard VoiceInsertionField.wasLeft(field) else { return false }
+                    self.showLastInsertionFieldLeft()
+                    return true
+                }
+                if wasLeft { return true }
+            }
 
         case .selection:
             // Awaited, not read inside `MainActor.run`: the read runs off main and can spend its
@@ -1721,7 +1729,14 @@ public final class VoiceDictationController: @unchecked Sendable {
     ) -> SelectionReplacement? {
         guard let record, let destinationPID, destinationPID > 0,
               record.processIdentifier == destinationPID else { return nil }
-        return SelectionReplacement(original: record.text)
+        return SelectionReplacement(original: record.text, capturedElement: record.field?.element)
+    }
+
+    @MainActor
+    private func showLastInsertionFieldLeft() {
+        VoiceHUDPanel.shared.updateState(
+            .error(message: LocalizationManager.shared.s("recovery.refuse.selectionSource"))
+        )
     }
 
     /// Names what was missing, so "nothing happened" is never the whole story.
@@ -1764,7 +1779,14 @@ public final class VoiceDictationController: @unchecked Sendable {
                     case .success(let output) where !output.isEmpty:
                         self.lock.withLock { self.lastRetryableAICommand = nil }
                         VoiceHUDPanel.shared.updateState(.success(text: output))
-                        self.deliverAIText(output, to: destination, replacing: replacing)
+                        self.deliverAIText(
+                            output,
+                            to: destination,
+                            replacing: replacing,
+                            insertionField: command.target == .lastInsertion
+                                ? replacing?.capturedElement.map(AXElementHandle.init)
+                                : nil
+                        )
                     case .success:
                         self.lock.withLock { self.lastRetryableAICommand = nil }
                         VoiceHUDPanel.shared.updateState(.error(
@@ -1917,11 +1939,15 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// `replacing` is the text a `.selection` or `.lastInsertion` result must overwrite; the
     /// pipeline confirms it is selected (or selects it) before writing, and refuses rather than
     /// landing the result beside it. Spoken text inserts, so `nil`.
+    ///
+    /// `insertionField` is where a `.lastInsertion` text was typed. The user can change documents
+    /// while the model works, and the text check alone would accept the same words there.
     @MainActor
     private func deliverAIText(
         _ text: String,
         to destination: NSRunningApplication?,
-        replacing: SelectionReplacement? = nil
+        replacing: SelectionReplacement? = nil,
+        insertionField: AXElementHandle? = nil
     ) {
         guard !text.isEmpty else { return }
         SourceAppDelivery.perform(sourceApp: destination, onUnavailable: { _ in
@@ -1929,6 +1955,11 @@ public final class VoiceDictationController: @unchecked Sendable {
                 message: LocalizationManager.shared.s("voice.ai.targetUnavailable")
             ))
         }) { shouldContinue in
+            if let insertionField, VoiceInsertionField.wasLeft(insertionField) {
+                self.showLastInsertionFieldLeft()
+                return
+            }
+            let processIdentifier = destination?.processIdentifier ?? 0
             TextInjectionPipeline.shared.inject(
                 snippet: SnippetModel(title: "Voice AI", triggerKeyword: "", replacementText: text),
                 triggerLength: 0,
@@ -1937,7 +1968,19 @@ public final class VoiceDictationController: @unchecked Sendable {
                 preResolvedText: text,
                 secureClipboardPaste: false,
                 shouldContinue: shouldContinue,
-                replacingSelection: replacing
+                replacingSelection: replacing,
+                completion: { outcome in
+                    switch outcome {
+                    case .succeeded, .degradedAXOnly, .postedUnverified:
+                        Task { @MainActor in
+                            VoiceInsertionService.shared.recordInsertion(
+                                text, processIdentifier: processIdentifier
+                            )
+                        }
+                    case .refused, .failedSilent:
+                        break
+                    }
+                }
             )
         }
     }

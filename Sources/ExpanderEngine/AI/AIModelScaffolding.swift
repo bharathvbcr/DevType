@@ -15,21 +15,43 @@ public enum AIModelScaffolding {
         ("<thinking>", "</thinking>"),
         ("<thought>", "</thought>"),
         ("<reasoning>", "</reasoning>"),
-        ("[think]", "[/think]")
+        ("[think]", "[/think]"),
+        ("<|channel>", "<channel|>")
     ]
 
     /// Headers a template writes before the assistant's turn. Removed from the start only.
     private static let turnHeaders = [
+        "<|begin_of_text|>", "<bos>",
         "<|start_header_id|>assistant<|end_header_id|>",
-        "<|im_start|>assistant",
-        "<start_of_turn>model"
+        "<|im_start|>assistant", "<|im_sep|>",
+        "<start_of_turn>model", "<|turn>model",
+        "<|assistant|>", "<|message|>", "[/INST]",
+        "<｜begin▁of▁sentence｜>", "<｜Assistant｜>",
+        "<|START_OF_TURN_TOKEN|>", "<|CHATBOT_TOKEN|>", "<|START_RESPONSE|>"
     ]
 
     /// Tokens that end a turn or open the next one. Whatever follows is another turn.
     private static let turnBoundaries = [
         "<|im_end|>", "<|im_start|>", "<|eot_id|>", "<|eom_id|>", "<|start_header_id|>",
-        "<|end_of_text|>", "<|endoftext|>", "<|end|>", "<end_of_turn>", "<start_of_turn>"
+        "<|end_of_text|>", "<|endoftext|>", "<|end|>", "<end_of_turn>", "<start_of_turn>",
+        "<|turn>", "<turn|>", "<eos>", "<|user|>", "<|system|>", "<|observation|>",
+        "<|start|>", "<|channel|>", "<|message|>", "<|return|>", "<|call|>",
+        "<|assistant|>", "<|im_sep|>", "[INST]", "[/INST]",
+        "<｜end▁of▁sentence｜>", "<｜User｜>",
+        "<|END_OF_TURN_TOKEN|>", "<|END_RESPONSE|>"
     ]
+
+    /// Tags a model wraps its whole answer in.
+    private static let answerTags = [
+        "answer", "final_answer", "output", "response", "result", "corrected_text"
+    ]
+
+    /// gpt-oss "harmony" writes reasoning and answer as separate channels.
+    private static let harmonyChannel = "<|channel|>"
+    private static let harmonyMessage = "<|message|>"
+    /// What is left between the channels when a server drops the control tokens but keeps the
+    /// channel and role names. No language has this word.
+    private static let bareHarmonyAnswer = "assistantfinal"
 
     /// Headings `AITransformPipeline.resolvedInstructions` and `WritingStyleMemoryStore`
     /// write around per-request values. The values vary, so the whole line goes.
@@ -40,37 +62,86 @@ public enum AIModelScaffolding {
     /// The answer without scaffolding. Empty when the model never got past its reasoning,
     /// which callers already treat as a failed generation.
     public static func stripped(_ text: String, input: String, kind: AITransformKind) -> String {
-        // A turn header can precede a reasoning block or follow one, so removing either may
-        // uncover the other.
+        // Models nest these in any order, so removing one may uncover another.
         var out = text
         var previousCount: Int
         repeat {
             previousCount = out.utf8.count
+            out = harmonyAnswer(in: out, input: input)
             out = strippingTurnHeaders(out, input: input)
             out = strippingReasoning(out, input: input)
+            out = cuttingAtTurnBoundary(out, input: input)
+            if kind.mayComeWrapped { out = strippingAnswerTag(out, input: input) }
+            // Without a style section in the prompt, such a line is the answer's own.
+            if kind.acceptsStyleContext { out = strippingSectionLabels(out, input: input) }
+            out = AILeadIn.stripped(out, input: input, kind: kind)
         } while out.utf8.count < previousCount
-        out = cuttingAtTurnBoundary(out, input: input)
-        // Without a style section in the prompt, a line that looks like one is the answer's own.
-        return kind.acceptsStyleContext ? strippingSectionLabels(out, input: input) : out
+        return out
     }
 
     /// `stripped` for a snapshot that is still growing: also holds back a marker that has
     /// only half arrived, so "<thi" or "<|im_en" never flashes in the preview.
     static func strippedPartial(_ text: String, input: String, kind: AITransformKind) -> String {
         let out = stripped(text, input: input, kind: kind)
-        let leading = out.drop(while: \.isWhitespace).prefix(12).lowercased()
+        let body = out.drop(while: \.isWhitespace)
+        let leading = body.prefix(48).lowercased()
         if leading.isEmpty { return "" }
-        if leading.count < 12, reasoningTags.contains(where: { $0.open.hasPrefix(leading) }),
-           !input.lowercased().contains(leading) {
+        if leading.hasPrefix("<") || leading.hasPrefix("[") {
+            let openings = reasoningTags.map(\.open) + turnHeaders + [harmonyChannel]
+                + (kind.mayComeWrapped ? answerTags.map { "<\($0)>" } : [])
+            if openings.contains(where: { $0.lowercased().hasPrefix(leading) && !input.contains($0) }) {
+                return ""
+            }
+        }
+        // "analysisThe user wants": a word cannot continue with a capital, so this is a channel
+        // name run into the reasoning. If it is not, the finished answer still shows it.
+        if "analysis".hasPrefix(body.prefix(8)), body.dropFirst(8).first?.isUppercase != false,
+           !input.contains("analysis") {
             return ""
         }
-        guard let start = out.lastIndex(of: "<") else { return out }
+        if AILeadIn.mayBeArriving(in: out, input: input, kind: kind) { return "" }
+
+        guard let start = out.lastIndex(where: { $0 == "<" || $0 == "[" }) else { return out }
         let tail = out[start...]
-        guard tail.count >= 2, tail.hasPrefix("<|") || tail.hasPrefix("<s") || tail.hasPrefix("<e"),
-              (turnBoundaries + turnHeaders).contains(where: { $0.hasPrefix(tail) && !input.contains($0) }) else {
-            return out
-        }
+        var markers = turnBoundaries + turnHeaders + ["</s>"]
+        if kind.mayComeWrapped { markers += answerTags.map { "</\($0)>" } }
+        guard markers.contains(where: { $0.hasPrefix(tail) && !input.contains($0) }) else { return out }
         return String(out[..<start])
+    }
+
+    /// The final channel of a harmony reply, or nothing while only its reasoning has arrived.
+    private static func harmonyAnswer(in text: String, input: String) -> String {
+        if text.utf8.contains(0x3C), text.contains(harmonyChannel), !input.contains(harmonyChannel) {
+            let answer = text.range(of: harmonyChannel + "final", options: .backwards)
+            if let answer, let message = text[answer.upperBound...].range(of: harmonyMessage) {
+                return String(text[message.upperBound...].drop(while: \.isWhitespace))
+            }
+            let body = text.drop(while: \.isWhitespace)
+            if body.hasPrefix(harmonyChannel) || body.hasPrefix("<|start|>") { return "" }
+        }
+        if text.drop(while: \.isWhitespace).hasPrefix("analysis"),
+           let marker = text.range(of: bareHarmonyAnswer, options: .backwards),
+           !input.contains(bareHarmonyAnswer) {
+            return String(text[marker.upperBound...].drop(while: \.isWhitespace))
+        }
+        return text
+    }
+
+    /// Unwraps an answer that is one tag from end to end, or whose closing tag has not come.
+    private static func strippingAnswerTag(_ text: String, input: String) -> String {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasPrefix("<") else { return text }
+        for tag in answerTags {
+            let open = "<\(tag)>", close = "</\(tag)>"
+            // `<Result id="1">` in the selection makes the element the author's too.
+            guard body.hasPrefix(open), input.range(of: "<\(tag)", options: .caseInsensitive) == nil,
+                  input.range(of: "</\(tag)", options: .caseInsensitive) == nil else { continue }
+            var inner = body.dropFirst(open.count)
+            if inner.hasSuffix(close) { inner = inner.dropLast(close.count) }
+            guard !inner.contains(close), !inner.contains(open) else { return text }
+            return inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 
     private static func strippingReasoning(_ text: String, input: String) -> String {
@@ -102,7 +173,7 @@ public enum AIModelScaffolding {
     }
 
     private static func strippingTurnHeaders(_ text: String, input: String) -> String {
-        guard text.contains("<") else { return text }
+        guard text.contains("<") || text.contains("[") else { return text }
         var out = text
         for header in turnHeaders where !input.contains(header) {
             let body = out.drop(while: \.isWhitespace)
@@ -114,14 +185,25 @@ public enum AIModelScaffolding {
     }
 
     private static func cuttingAtTurnBoundary(_ text: String, input: String) -> String {
-        guard text.contains("<") else { return text }
-        var out = text
-        for token in turnBoundaries where !input.contains(token) {
-            if let range = out.range(of: token) {
-                out = String(out[..<range.lowerBound])
+        let text = strippingSentencePieceTokens(text, input: input)
+        // One pass over the bytes: this runs on every streamed snapshot.
+        for (start, byte) in zip(text.utf8.indices, text.utf8) where byte == 0x3C || byte == 0x5B {
+            let rest = text[start...]
+            if turnBoundaries.contains(where: { rest.hasPrefix($0) && !input.contains($0) }) {
+                return String(text[..<start])
             }
         }
-        return out
+        return text
+    }
+
+    /// `<s>` and `</s>` are also strikethrough in HTML, so only an unpaired one is a token.
+    private static func strippingSentencePieceTokens(_ text: String, input: String) -> String {
+        guard text.utf8.contains(0x3C) else { return text }
+        let opens = text.contains("<s>"), closes = text.contains("</s>")
+        guard opens != closes, !input.contains("<s>"), !input.contains("</s>") else { return text }
+        if closes, let end = text.range(of: "</s>") { return String(text[..<end.lowerBound]) }
+        let body = text.drop(while: \.isWhitespace)
+        return body.hasPrefix("<s>") ? String(body.dropFirst(3).drop(while: \.isWhitespace)) : text
     }
 
     private static func strippingSectionLabels(_ text: String, input: String) -> String {
@@ -134,6 +216,128 @@ public enum AIModelScaffolding {
                 return !active.contains { body.hasPrefix($0) }
             }
             .joined(separator: "\n")
+    }
+}
+
+private extension AITransformKind {
+    /// Whether an `<output>…</output>` around the whole answer is taken for the model's wrapper.
+    /// Code may be exactly that element, and a custom or enhanced prompt may ask for the tag.
+    var mayComeWrapped: Bool {
+        switch self {
+        case .custom, .promptEnhance, .fixCode, .generateDocstring, .generateUnitTests, .toMarkdown:
+            return false
+        default:
+            return true
+        }
+    }
+}
+
+/// Finds a line such as "Here is the corrected text:" above the answer.
+///
+/// That is also a line people write, so all of it must hold: the first line is nothing but the
+/// announcement and its colon, in words that name this very transform; the answer follows on
+/// the next line; and the selection neither opens with a line ending in a colon nor has the words.
+enum AILeadIn {
+    private static let maximumLength = 80
+
+    static func stripped(_ text: String, input: String, kind: AITransformKind) -> String {
+        let body = text.drop(while: \.isWhitespace)
+        guard let end = body.prefix(maximumLength + 1).firstIndex(where: \.isNewline) else { return text }
+        let line = body[..<end]
+        guard isAnnouncement(line),
+              let label = labels(for: kind).first(where: { opening(line).hasSuffix($0) }),
+              announcements[kind]?.contains(opening(line)) == true,
+              isAbsent(label, from: input, kind: kind) else { return text }
+        let answer = body[end...].drop(while: \.isWhitespace)
+        return answer.isEmpty ? text : String(answer)
+    }
+
+    /// Whether a growing answer may still turn out to open with such a line.
+    static func mayBeArriving(in text: String, input: String, kind: AITransformKind) -> Bool {
+        let body = text.drop(while: \.isWhitespace)
+        let head = body.prefix(maximumLength + 1)
+        let end = head.firstIndex(where: \.isNewline) ?? head.endIndex
+        guard body[end...].allSatisfy(\.isWhitespace),
+              labels(for: kind).contains(where: { isAbsent($0, from: input, kind: kind) }) else { return false }
+        let line = opening(body[..<end])
+        guard !line.isEmpty else { return body.allSatisfy { $0 == "*" || $0 == "_" } }
+        if end < body.endIndex || body.last == ":" {
+            return isAnnouncement(body[..<end]) && announcements[kind]?.contains(line) == true
+        }
+        return announcements[kind]?.contains { $0.hasPrefix(line) } == true
+    }
+
+    private static func opening(_ line: Substring) -> String {
+        AIPromptEcho.normalized(String(line))
+    }
+
+    /// Ends in a colon, whatever emphasis the model put around it.
+    private static func isAnnouncement(_ line: Substring) -> Bool {
+        line.last { !$0.isWhitespace && $0 != "*" && $0 != "_" } == ":"
+    }
+
+    private static func isAbsent(_ label: String, from input: String, kind: AITransformKind) -> Bool {
+        let first = input.drop(while: \.isWhitespace).prefix { !$0.isNewline }
+        let marks: Set<Character> = [":", "：", "﹕"]
+        switch kind {
+        case .translate, .translateTelugu, .translateHindi:
+            // The words cannot be compared across languages, so any colon there is a heading.
+            return !first.contains(where: marks.contains)
+        default:
+            return first.last { !$0.isWhitespace && $0 != "*" && $0 != "_" }.map(marks.contains) != true
+                && !AIPromptEcho.normalized(input).contains(label)
+        }
+    }
+
+    private static let announcements: [AITransformKind: Set<String>] = {
+        var found: [AITransformKind: Set<String>] = [:]
+        for kind in AITransformKind.allCases {
+            var lines = Set<String>()
+            for label in labels(for: kind) {
+                for start in ["", "here is ", "heres ", "here are ", "this is "] {
+                    for article in ["", "the ", "your ", "a ", "an "] {
+                        lines.insert(start + article + label)
+                        guard !start.isEmpty else { continue }
+                        for opener in ["sure ", "certainly ", "of course ", "okay ", "ok ", "absolutely "] {
+                            lines.insert(opener + start + article + label)
+                        }
+                    }
+                }
+            }
+            found[kind] = lines
+        }
+        return found
+    }()
+
+    /// What each transform calls its own answer. Bare nouns such as "text" are left out.
+    private static func labels(for kind: AITransformKind) -> [String] {
+        func versions(_ adjectives: [String]) -> [String] {
+            adjectives.flatMap { ["\($0) text", "\($0) version", "\($0) version of the text", "\($0) version of your text"] }
+        }
+        switch kind {
+        case .proofread: return versions(["corrected", "proofread", "edited", "fixed"])
+        case .rewrite: return versions(["rewritten", "revised", "improved"])
+        case .paraphrase: return versions(["paraphrased", "rewritten"])
+        case .expand: return versions(["expanded"])
+        case .condense: return versions(["condensed", "shortened", "shorter"])
+        case .mergeRewrite: return versions(["merged", "combined"])
+        case .formal: return versions(["formal", "professional", "rewritten", "revised"])
+        case .friendly: return versions(["friendly", "friendlier", "rewritten", "revised"])
+        case .bulletize: return ["bullet list", "bulleted list", "bullet point list", "concise bullet list"]
+        case .translate: return versions(["translated"]) + ["translation", "english translation"]
+        case .translateTelugu:
+            return versions(["translated"]) + ["translation", "telugu translation", "romanized telugu translation"]
+        case .translateHindi:
+            return versions(["translated"]) + ["translation", "hindi translation", "romanized hindi translation"]
+        case .toMarkdown: return versions(["formatted"]) + ["formatted markdown"]
+        case .fixCode: return ["corrected code", "fixed code"]
+        case .toJson: return ["json output", "formatted json", "valid json"]
+        case .generateUnitTests: return ["unit tests"]
+        case .sqlQuery: return ["sql query", "optimized sql query"]
+        case .gitCommitMessage: return ["commit message", "git commit message", "conventional commit message"]
+        case .explainCode, .explainRegex, .generateDocstring, .promptEnhance, .custom, .toTable, .removeMarkdown:
+            return []
+        }
     }
 }
 
@@ -168,8 +372,7 @@ final class AIStreamedPartialScreen: @unchecked Sendable {
         self.input = input
         self.markdownPolicy = markdownPolicy
         self.preservedConstructs = preservedConstructs
-        let normalizedInput = AIPromptEcho.normalized(input)
-        phrases = AIPromptLeakGuard.phrases(for: kind).filter { !normalizedInput.contains($0) }
+        phrases = AIPromptEcho.unauthored(AIPromptLeakGuard.phrases(for: kind), input: input)
         // Doubled: the raw text carries punctuation and line breaks the phrase does not.
         overlap = 2 * (phrases.map(\.utf8.count).max() ?? 0) + 64
     }

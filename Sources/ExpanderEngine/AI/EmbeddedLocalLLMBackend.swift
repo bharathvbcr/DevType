@@ -646,13 +646,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         userPrompt: String,
         contextSize: Int
     ) -> Int {
-        let asciiBytes = prompt.utf8.reduce(into: 0) { count, byte in
-            if byte < 0x80 { count += 1 }
-        }
-        let nonASCIIScalars = prompt.unicodeScalars.reduce(into: 0) { count, scalar in
-            if !scalar.isASCII { count += 1 }
-        }
-        let room = contextSize - (asciiBytes / 3 + nonASCIIScalars)
+        let room = contextSize - AITokenBudget.conservativeTokenEstimate(prompt)
         let runawayCap = max(2_048, userPrompt.utf8.count * 2)
         return max(requested, min(room, runawayCap))
     }

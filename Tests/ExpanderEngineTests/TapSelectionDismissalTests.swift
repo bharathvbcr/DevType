@@ -37,6 +37,16 @@ final class TapSelectionDismissalTests: TapEventTestCase {
         XCTAssertEqual(dismissals, 0)
     }
 
+    /// Return sends a chat message or replaces the selection, unless it completes a trigger.
+    func testReturnDismissesOnlyWhenItCompletesNoTrigger() {
+        for keyCode in [kVK_Return, kVK_ANSI_KeypadEnter] {
+            dismissals = 0
+            type("hello")
+            key("\r", keyCode: Int64(keyCode))
+            XCTAssertEqual(dismissals, 1, "key code \(keyCode)")
+        }
+    }
+
     func testKeysThatNeverReachTheFieldDoNotDismiss() {
         key("", keyCode: Int64(kVK_LeftArrow), synthetic: true)
         engine.onEscapeKey = { true }

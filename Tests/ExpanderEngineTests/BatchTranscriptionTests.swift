@@ -142,6 +142,18 @@ final class BatchTranscriptionTests: XCTestCase {
         }
     }
 
+    /// Only another chunk can repeat a phrase because of the cut. In one chunk the speaker did.
+    func testMergeChunkSegmentsKeepsAPhraseSaidTwice() {
+        func segment(_ id: String, _ start: Double, _ text: String) -> SpeechSegment {
+            SpeechSegment(segmentID: id, startSeconds: start, durationSeconds: 0.8, text: text, finality: .final)
+        }
+        let merged = AudioChunker.mergeChunkSegments([
+            (offsetSeconds: 0, segments: [segment("s1", 0, "No."), segment("s2", 1, "No."), segment("s3", 9, "Go.")]),
+            (offsetSeconds: 9, segments: [segment("s1", 0, "Go."), segment("s2", 1, "Go.")])
+        ])
+        XCTAssertEqual(merged.map(\.text), ["No.", "No.", "Go.", "Go."])
+    }
+
     // MARK: - TranscriptExporter
 
     func testTranscriptExporterProducesValidTXTSRTVTTAndMarkdown() throws {

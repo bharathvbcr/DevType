@@ -157,7 +157,8 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
             }
         }
 
-        let joined = corrected.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = FoundationLanguageModelCorrector.joined(corrected)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
     }
     #endif

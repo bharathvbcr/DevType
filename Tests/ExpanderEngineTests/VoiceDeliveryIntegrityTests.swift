@@ -1,3 +1,4 @@
+import ApplicationServices
 import XCTest
 @testable import ExpanderEngine
 
@@ -47,6 +48,29 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
         _ = await service.deliver(text: "never landed", targetLease: lease,
                                   sessionID: VoiceSessionID(), generation: SessionGeneration(rawValue: 2))
         XCTAssertEqual(service.lastInsertion?.text, "their going home")
+    }
+
+    @MainActor
+    func testLastInsertionNamesTheFieldAndFollowsAVoiceCommandResult() async {
+        var field = AXElementHandle(AXUIElementCreateApplication(1))
+        let first = field
+        let service = VoiceInsertionService(
+            submit: { _, completion in completion(.succeeded) },
+            focusedField: { _ in field }
+        )
+        service.beginSession()
+        _ = await service.deliver(text: "their going home",
+                                  targetLease: TargetLease(bundleIdentifier: nil, processIdentifier: 0),
+                                  sessionID: VoiceSessionID(), generation: SessionGeneration(rawValue: 1))
+        XCTAssertEqual(service.lastInsertion?.field, first)
+
+        field = AXElementHandle(AXUIElementCreateApplication(2))
+        service.recordInsertion("", processIdentifier: 7)
+        XCTAssertEqual(service.lastInsertion?.text, "their going home")
+        service.recordInsertion("They're going home.", processIdentifier: 7)
+        XCTAssertEqual(service.lastInsertion?.text, "They're going home.")
+        XCTAssertEqual(service.lastInsertion?.processIdentifier, 7)
+        XCTAssertEqual(service.lastInsertion?.field, field)
     }
 
     @MainActor

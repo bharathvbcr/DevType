@@ -217,7 +217,7 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         try presentRecording()
         try showPartial(useful)
         let next = try finish(.failure(.decodingFailure))
-        XCTAssertEqual(next.text, useful, "The previous rejectedGeneration must not block the next panel")
+        XCTAssertEqual(next.text, useful, "The previous completion must not block the next panel")
         XCTAssertTrue(next.canReplace)
         XCTAssertEqual(next.error, LocalizationManager.shared.s("ai.error.decoding"))
         try perform("replaceTapped")
@@ -243,6 +243,34 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         try perform("replaceTapped")
         XCTAssertEqual(inserted, [success])
         XCTAssertNotEqual(inserted.first, refusal)
+    }
+
+    /// A partial that arrives after the completion must not cut the finished text short or return
+    /// the panel to streaming, where Replace stays off with nothing left to turn it back on.
+    func testLatePartialDoesNotReplaceAFinishedResult() throws {
+        let partial = "The quarterly revenue"
+        let finished = "The quarterly revenue fell four percent after the merger closed last spring."
+        let endings: [(result: Result<String, AITransformError>, text: String)] = [
+            (.success(finished), finished),
+            (.failure(.decodingFailure), partial)
+        ]
+        for ending in endings {
+            AIPreviewPanel.close()
+            inserted = []
+            try presentRecording()
+            try showPartial(partial)
+            let settled = try finish(ending.result)
+            XCTAssertEqual(settled.text, ending.text)
+
+            try XCTUnwrap(deliverPartial)("The")
+            spin(0.1)
+            let late = try presentation()
+            XCTAssertEqual(late.text, ending.text)
+            XCTAssertTrue(late.canReplace)
+            XCTAssertTrue(late.canRetry)
+            try perform("replaceTapped")
+            XCTAssertEqual(inserted, [ending.text])
+        }
     }
 
     /// Empty, whitespace, and a huge not-yet-refusal prefix must still end empty, quickly.

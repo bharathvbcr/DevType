@@ -115,21 +115,32 @@ public enum CorrectionValidator {
         let rawTokens = rawText.split(whereSeparator: \.isWhitespace)
         let candidateTokens = candidateText.split(whereSeparator: \.isWhitespace)
 
+        // Nothing was said, so every word of the candidate is the model's own.
         if rawTokens.isEmpty {
-            return .accepted(metrics: [
-                "tokenCount": Double(candidateTokens.count),
-                "latencyMs": candidate.latencyMs,
-                "totalChunks": Double(candidate.totalChunks),
-                "fallbackChunks": Double(candidate.fallbackChunks),
-                "degradedChunks": Double(candidate.degradedChunks)
-            ])
+            return .fallbackToRaw(reason: .correctionHallucination)
+        }
+
+        // Fixed rules cannot reply, and a rewriting transform changes words by design and checks
+        // its own output.
+        let isCleanupModel = candidate.providerID != DeterministicCorrector.providerID
+            && !AITransformCorrector.isTransformProvider(candidate.providerID)
+        if isCleanupModel, repliesInsteadOfCleaning(candidateText, spoken: rawText) {
+            return .fallbackToRaw(reason: .correctionHallucination)
         }
 
         let rawCount = Double(rawTokens.count)
         let candidateCount = Double(candidateTokens.count)
 
-        let additionRatio = max(0.0, (candidateCount - rawCount) / rawCount)
-        let deletionRatio = max(0.0, (rawCount - candidateCount) / rawCount)
+        var additionRatio = max(0.0, (candidateCount - rawCount) / rawCount)
+        var deletionRatio = max(0.0, (rawCount - candidateCount) / rawCount)
+        // Text without spaces is one token however long it is, so it is measured in characters.
+        // Hesitations are a large share of a short sentence and are meant to go.
+        let spokenLength = Double(contentLength(DeterministicCorrector.removingHesitations(from: rawText)))
+        if isCleanupModel, usesUnspacedScript(rawText), spokenLength >= 8 {
+            let length = Double(contentLength(candidateText))
+            additionRatio = max(0, length / Double(contentLength(rawText)) - 1)
+            deletionRatio = max(0, 1 - length / spokenLength)
+        }
 
         if additionRatio > policy.maxAdditionRatio {
             return .fallbackToRaw(reason: .correctionHallucination)
@@ -151,5 +162,50 @@ public enum CorrectionValidator {
         ]
 
         return .accepted(metrics: metrics)
+    }
+
+    // MARK: - Replies
+
+    private static let questionWords: Set<String> = [
+        "what", "who", "whom", "whose", "when", "where", "why", "how", "which",
+        "whats", "whos", "whens", "wheres", "whys", "hows"
+    ]
+
+    /// Whether the candidate answers the speech ("What is the capital of France" becoming "The
+    /// capital of France is Paris") instead of punctuating it.
+    ///
+    /// A cleanup keeps the speaker's words, so new ones are the evidence. Two shapes count: most
+    /// of the text is new, or a question lost its question word and gained something else. A
+    /// wrong hit costs the polish and never a word, because the raw transcript is delivered.
+    static func repliesInsteadOfCleaning(_ candidate: String, spoken: String) -> Bool {
+        // Kana may legitimately come back as kanji, which shares no characters with it.
+        guard !usesUnspacedScript(spoken) else { return false }
+        let spokenRun = spoken.lowercased().filter { $0.isLetter || $0.isNumber }
+        let candidateRun = candidate.lowercased().filter { $0.isLetter || $0.isNumber }
+        let words = AIPromptEcho.normalized(candidate).split(separator: " ")
+        guard !words.isEmpty, !spokenRun.isEmpty else { return false }
+
+        // Compared against the run of letters so a changed word break ("every one") is not new,
+        // and digits are left out because a spoken number is written as one.
+        let added = words.filter { word in
+            !word.contains(where: \.isNumber) && !spokenRun.contains(word)
+        }
+        if added.count >= 3, added.count * 2 > words.count { return true }
+
+        guard !added.isEmpty, !candidate.contains("?"),
+              let opening = AIPromptEcho.normalized(spoken).split(separator: " ").first.map(String.init),
+              questionWords.contains(opening) else { return false }
+        return !candidateRun.contains(opening)
+    }
+
+    private static func contentLength(_ text: String) -> Int {
+        text.reduce(into: 0) { count, character in
+            if character.isLetter || character.isNumber { count += 1 }
+        }
+    }
+
+    /// Han and kana. Korean separates words with spaces.
+    private static func usesUnspacedScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
     }
 }

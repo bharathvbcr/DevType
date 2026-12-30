@@ -357,16 +357,14 @@ public enum AITransformPipeline {
             var assembled = ""
             for (index, plan) in planned.enumerated() {
                 try Task.checkCancellation()
-                let piece = try await generateValidated(
+                let piece = try await generateChunk(
                     kind: kind,
                     instructions: instructions,
-                    input: plan.segment.body,
+                    body: plan.segment.body,
                     intentContext: intentContext,
                     markdownPolicy: markdownPolicy,
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
-                    streamPartials: false,
-                    onPartial: { _ in },
                     tracker: tracker,
                     generateRaw: generateRaw
                 )
@@ -421,6 +419,60 @@ public enum AITransformPipeline {
             contextSize: contextSize,
             tokenBudgetMultiplier: kind.tokenBudgetMultiplier
         )
+    }
+
+    /// One chunk of a chunked run. A chunk can hold several lines, and the model flattens those
+    /// as readily as it flattens a whole selection, so they get the same line-by-line repair.
+    private static func generateChunk(
+        kind: AITransformKind,
+        instructions: String,
+        body: String,
+        intentContext: AppIntentContext?,
+        markdownPolicy: AIMarkdownPolicy,
+        maxResponseTokens: Int,
+        attempt: Int,
+        tracker: PipelineMetricsTracker,
+        generateRaw: @escaping @Sendable (
+            GenerationRequest,
+            @escaping @Sendable (String) -> Void
+        ) async throws -> String
+    ) async throws -> String {
+        guard AITransformText.hasTransformableText(body) else { return body }
+        let piece = try await generateValidated(
+            kind: kind,
+            instructions: instructions,
+            input: body,
+            intentContext: intentContext,
+            markdownPolicy: markdownPolicy,
+            maxResponseTokens: maxResponseTokens,
+            attempt: attempt,
+            streamPartials: false,
+            onPartial: { _ in },
+            tracker: tracker,
+            generateRaw: generateRaw
+        )
+        let lines = AITransformText.segments(body, granularity: .line)
+        guard kind.preservesLineStructure, lines.count > 1,
+              !AITransformText.preservesLineStructure(input: body, output: piece) else {
+            return piece
+        }
+        tracker.markUsedLineRepair()
+        var bodies: [String] = []
+        for line in lines {
+            // A line is its own only line, so this never repairs twice.
+            bodies.append(try await generateChunk(
+                kind: kind,
+                instructions: instructions,
+                body: line.body,
+                intentContext: intentContext,
+                markdownPolicy: markdownPolicy,
+                maxResponseTokens: maxResponseTokens,
+                attempt: attempt,
+                tracker: tracker,
+                generateRaw: generateRaw
+            ))
+        }
+        return AITransformText.joined(lines, bodies: bodies)
     }
 
     private static func generateValidated(
@@ -540,7 +592,9 @@ public enum AITransformPipeline {
                 continue
             }
 
-            return cleaned
+            // Whitespace around the answer is the model's. The caller restores the author's, and
+            // between chunks it would add to the author's own separators.
+            return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         throw lastFailure

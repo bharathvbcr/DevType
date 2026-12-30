@@ -943,10 +943,9 @@ private final class AIPreviewController: NSViewController {
     )
     /// The request whose partials the coalescer is currently carrying.
     private var partialGeneration: UInt64 = 0
-    /// Set when this generation's output was rejected (`invalidatesPartial`), so a partial
-    /// that arrives after the completion cannot put it back on screen. Other failures do
-    /// not set it.
-    private var rejectedGeneration: UInt64?
+    /// The generation that has completed. A partial that arrives after it cannot put rejected
+    /// text back, cut a finished result short, or return the panel to `.streaming` for good.
+    private var completedGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
     private let intentContext: AppIntentContext?
@@ -1874,9 +1873,7 @@ private final class AIPreviewController: NSViewController {
 
     private func applyPartial(_ partial: String?, generation: UInt64) {
         guard isLive(generation), let partial else { return }
-        // A rejected completion already cleared this generation. A later snapshot must
-        // not put that text back; other failures still accept a late partial.
-        guard rejectedGeneration != generation else { return }
+        guard completedGeneration != generation else { return }
         partialGeneration = generation
         partialCoalescer.offer(partial)
     }
@@ -1884,7 +1881,7 @@ private final class AIPreviewController: NSViewController {
     /// Applies the newest queued partial. Growth is appended to the text storage, which lays
     /// out only the new tail; a revision of earlier text replaces the view.
     private func showPartial(_ partial: String, isStreaming: Bool = true) {
-        guard isLive(partialGeneration), rejectedGeneration != partialGeneration else { return }
+        guard isLive(partialGeneration) else { return }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
             if !tail.isEmpty {
@@ -1918,6 +1915,7 @@ private final class AIPreviewController: NSViewController {
         // unexpected rewrite) is not insertable: that partial is not shown, and anything
         // already on screen is cleared. The error label stays.
         let unshownPartial = partialCoalescer.takePending()
+        completedGeneration = generation
         discardHandle = nil
 
         // `.discarded` for the *live* request is unreachable from this panel — every discard
@@ -1951,7 +1949,6 @@ private final class AIPreviewController: NSViewController {
         case .failure(let error):
             if error.invalidatesPartial {
                 speechSession.stop()
-                rejectedGeneration = generation
                 resultText = ""
                 setPlainResultText("")
                 showingDiff = false

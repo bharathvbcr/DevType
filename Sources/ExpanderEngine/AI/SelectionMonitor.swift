@@ -67,12 +67,18 @@ public final class SelectionMonitor {
         public let bundleID: String
         public let changeToken: UInt64
         public let timestamp: Date
+        /// Where the text sat in its field, in UTF-16 units. `nil` when the host did not answer or
+        /// answered with a range that is not this text's.
+        public let range: NSRange?
 
-        public init(text: String, bundleID: String, changeToken: UInt64, timestamp: Date) {
+        public init(
+            text: String, bundleID: String, changeToken: UInt64, timestamp: Date, range: NSRange? = nil
+        ) {
             self.text = text
             self.bundleID = bundleID
             self.changeToken = changeToken
             self.timestamp = timestamp
+            self.range = range
         }
 
         public func isFresh(asOf now: Date = Date(), maxAge: TimeInterval = SelectionMonitor.defaultTTL) -> Bool {
@@ -209,6 +215,7 @@ public final class SelectionMonitor {
         var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
+        var selectedRange: (AXUIElement) -> NSRange? = { _ in nil }
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
@@ -222,7 +229,8 @@ public final class SelectionMonitor {
                 SelectionReader.copySelectedText(
                     from: $0, allowFallbackAttributes: $1, allowValueSlice: false
                 )
-            }
+            },
+            selectedRange: { DeliveryVerifier.selectedRange(for: $0) }
         )
     }
 
@@ -876,8 +884,16 @@ public final class SelectionMonitor {
             lock.unlock()
             text = environment.axReads.copySelectedText(element, true)
         }
+        // A second read, so the selection may have moved since the first: only a range as long as
+        // the text can be that text's. Skipped while typing, when there is no selection to place.
+        var range: NSRange?
+        if let text, !text.isEmpty, let live = environment.axReads.selectedRange(element),
+           live.length == text.utf16.count {
+            range = live
+        }
         applySelectionRefresh(
             text: text,
+            range: range,
             bundleID: owner,
             element: element,
             frontmostIsOwnProcess: context.frontmostIsOwnProcess,
@@ -899,6 +915,7 @@ public final class SelectionMonitor {
     /// `dismissalCount` stamps it the same way against `noteSelectionDismissed()`.
     private func applySelectionRefresh(
         text: String?,
+        range: NSRange? = nil,
         bundleID: String,
         element: AXUIElement?,
         frontmostIsOwnProcess: Bool? = nil,
@@ -932,7 +949,8 @@ public final class SelectionMonitor {
             return
         }
         storeCache(
-            text: text, bundleID: bundleID, element: element, epoch: epoch, dismissalCount: dismissalCount
+            text: text, range: range, bundleID: bundleID, element: element,
+            epoch: epoch, dismissalCount: dismissalCount
         )
     }
 
@@ -959,6 +977,7 @@ public final class SelectionMonitor {
 
     private func storeCache(
         text: String,
+        range: NSRange?,
         bundleID: String,
         element: AXUIElement?,
         epoch: UInt64?,
@@ -973,7 +992,8 @@ public final class SelectionMonitor {
             text: text,
             bundleID: bundleID,
             changeToken: token,
-            timestamp: Date()
+            timestamp: Date(),
+            range: range
         )
         cacheElement = element
         // Still stored for the explicit paths, which confirm against a live read; the typed path

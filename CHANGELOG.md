@@ -14,6 +14,11 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Embedded models** keep emoji and non-Latin letters intact, and accept longer text.
 - **Voice commands** work when dictation adds a full stop, as in "Dev, rewrite this." "Proofread final insertion" now works on the last inserted text.
 - **Suggestions** no longer repeat what you typed, and they keep the space before the next word.
+- **Long selections with Ollama** are no longer cut short without notice. DevType asks for a larger context when it needs one, and says so when the text is too long.
+- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly.
+- **Dictation cleanup** no longer answers what you said, removes real words after "sorry", or types text when nothing was said.
+- **"Proofread final insertion"** stops when it can tell that you moved to a different field.
+- **Typed AI triggers** no longer use text you had selected but have since sent or typed over.
 - Results from a copied line are always previewed first, because some editors copy the whole line when nothing is selected.
 
 ### Permissions and setup

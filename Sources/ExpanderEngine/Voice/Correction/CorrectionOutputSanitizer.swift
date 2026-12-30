@@ -106,9 +106,9 @@ public enum CorrectionOutputSanitizer {
             result = result.trimmingCharacters(in: .whitespacesAndNewlines)
             result = strippingChatTokens(result, original: original)
             result = strippingFence(result)
-            result = strippingPreamble(result)
+            result = strippingPreamble(result, original: original)
             result = strippingTrailingLabel(result, original: original)
-            result = strippingWrappingQuotes(result)
+            result = strippingWrappingQuotes(result, original: original)
             result = result.trimmingCharacters(in: .whitespacesAndNewlines)
 
             if result == before { break }
@@ -168,22 +168,34 @@ public enum CorrectionOutputSanitizer {
     }
 
     /// Removes one leading label, case-insensitively.
-    private static func strippingPreamble(_ text: String) -> String {
-        for preamble in preambles {
-            if text.lowercased().hasPrefix(preamble.lowercased()) {
-                return String(text.dropFirst(preamble.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+    private static func strippingPreamble(_ text: String, original: String) -> String {
+        for preamble in preambles where text.lowercased().hasPrefix(preamble.lowercased()) {
+            let body = String(text.dropFirst(preamble.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // "Result colon shipped" is a heading the speaker dictated. It is the model's label
+            // only when the speaker's own opening word follows it.
+            let label = words(preamble)
+            guard words(original).starts(with: label), !words(body).starts(with: label) else { return body }
+            return text
         }
         return text
     }
 
+    private static func words(_ text: String) -> [Substring] {
+        AIPromptEcho.normalized(text).split(separator: " ")
+    }
+
     /// Removes quotes wrapping the whole answer — but only when they wrap it. A transcript
     /// that legitimately opens and closes with quoted speech keeps them.
-    private static func strippingWrappingQuotes(_ text: String) -> String {
+    private static func strippingWrappingQuotes(_ text: String, original: String) -> String {
         guard text.count >= 2 else { return text }
 
         let pairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’")]
+        // Quotes the recognizer wrote, or the speaker spoke ("open quote hello close quote").
+        let spoken = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let opening = spoken.first, pairs.contains(where: { $0.0 == opening }) { return text }
+        if words(spoken).starts(with: ["open", "quote"]) || words(spoken).first == "quote" { return text }
+
         guard let first = text.first, let last = text.last,
               pairs.contains(where: { $0.0 == first && $0.1 == last }) else { return text }
 

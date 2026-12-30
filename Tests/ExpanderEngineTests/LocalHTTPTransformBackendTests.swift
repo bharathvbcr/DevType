@@ -797,6 +797,243 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         ) { XCTAssertEqual($0 as? AITransformError, .responseTruncated) }
     }
 
+    private func parse(
+        _ api: LocalLLMEndpointRoute.API,
+        _ body: String
+    ) -> (text: String, failure: AITransformError?) {
+        var parser = LocalLLMStreamParser(api: api)
+        let deltas = parser.consume(Data(body.utf8)) + parser.finish()
+        return (deltas.joined(), parser.failure)
+    }
+
+    func testStreamCutOffBeforeTheEndIsNotAnAnswer() {
+        let openHalf = #"data: {"choices":[{"delta":{"content":"Half"},"finish_reason":null}]}"# + "\n"
+        let cut: [(LocalLLMEndpointRoute.API, String)] = [
+            (.ollamaChat, #"{"message":{"content":"Half"},"done":false}"# + "\n"),
+            (.ollamaGenerate, #"{"response":"Half","done":false}"# + "\n"),
+            // How Ollama's `/v1` route ends when the model runner dies mid-answer.
+            (.openAIChatCompletions, openHalf)
+        ]
+        for (api, body) in cut {
+            XCTAssertEqual(parse(api, body).failure, .responseTruncated, body)
+        }
+        // Cut inside a line.
+        XCTAssertNotNil(parse(.openAIChatCompletions, openHalf + #"data: {"choices":[{"delta":{"con"#).failure)
+    }
+
+    func testOpenAICompatibleStreamsMayJustClose() {
+        let plain = #"data: {"choices":[{"delta":{"content":"Done."}}]}"#
+        let finished = #"data: {"choices":[{"delta":{"content":"Done."},"finish_reason":null}]}"# + "\n"
+            + #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"# + "\n"
+            + #"data: {"choices":[],"usage":{"total_tokens":9}}"# + "\n"
+        for body in [plain, finished, "event: ping\n: comment\ndata: {\"object\":\"extension\"}\n" + plain] {
+            XCTAssertNil(parse(.openAIChatCompletions, body).failure, body)
+            XCTAssertEqual(parse(.openAIChatCompletions, body).text, "Done.", body)
+        }
+    }
+
+    func testUnreadableLineFailsInsteadOfLeavingAHole() {
+        var parser = LocalLLMStreamParser(api: .openAIChatCompletions)
+        _ = parser.consume(Data("data: {\"choices\":[{\"delta\":{\"content\":\"".utf8) + Data([0xFF, 0x0A]))
+        XCTAssertEqual(parser.failure, .decodingFailure)
+        XCTAssertEqual(parse(.ollamaChat, "{\"message\":{\"content\":\n").failure, .decodingFailure)
+
+        // A character split between chunks is not an unreadable line.
+        let line = Data(#"{"message":{"content":"안녕 👋"},"done":true}"#.utf8) + Data([0x0A])
+        var split = LocalLLMStreamParser(api: .ollamaChat)
+        XCTAssertEqual(line.flatMap { split.consume(Data([$0])) }, ["안녕 👋"])
+        XCTAssertNil(split.failure)
+    }
+
+    func testStreamParserReadsAPlainJSONBody() {
+        let pretty = """
+        {
+          "choices": [
+            {
+              "index": 0,
+              "message": { "content": "One.\\nTwo." },
+              "finish_reason": "stop"
+            }
+          ]
+        }
+        """
+        XCTAssertNil(parse(.openAIChatCompletions, pretty).failure)
+        XCTAssertEqual(parse(.openAIChatCompletions, pretty).text, "One.\nTwo.")
+        XCTAssertEqual(parse(.openAIChatCompletions, String(pretty.dropLast(3))).failure, .responseTruncated)
+    }
+
+    func testSecondChoiceIsNotSplicedIntoTheAnswer() throws {
+        let sse = #"data: {"choices":[{"index":0,"delta":{"content":"A"}}]}"# + "\n"
+            + #"data: {"choices":[{"index":1,"delta":{"content":"X"}}]}"# + "\n"
+            + #"data: {"choices":[{"index":0,"delta":{"content":"B"}}]}"# + "\n"
+        XCTAssertEqual(parse(.openAIChatCompletions, sse).text, "AB")
+        let body = Data(#"{"choices":[{"index":1,"message":{"content":"X"}},{"index":0,"message":{"content":"A"}}]}"#.utf8)
+        XCTAssertEqual(
+            try LocalHTTPTransformBackend.decodeNonStreamingResponse(data: body, api: .openAIChatCompletions),
+            "A"
+        )
+    }
+
+    // MARK: - Context window
+
+    func testContextSizeIsRequestedOnlyWhenNeededAndInSteps() throws {
+        func size(_ input: String, loaded: Int? = nil) throws -> Int? {
+            try LocalHTTPTransformBackend.contextSize(
+                kind: .proofread,
+                instructions: AITransformKind.proofread.instructions,
+                input: input,
+                loaded: loaded
+            )
+        }
+        XCTAssertNil(try size("Teh quick brown fox."))
+        XCTAssertNil(try size(String(repeating: "word ", count: 300)))
+        XCTAssertEqual(try size(String(repeating: "word ", count: 1_500)), 8_192)
+        XCTAssertEqual(try size(String(repeating: "word ", count: 4_000)), 16_384)
+        XCTAssertEqual(try size(String(repeating: "word ", count: 8_000)), 32_768)
+        // As many characters as the 300-word sample, but about a token each.
+        XCTAssertEqual(try size(String(repeating: "안녕하세요", count: 300)), 8_192)
+        XCTAssertThrowsError(try size(String(repeating: "word ", count: 30_000))) {
+            guard case .inputTooLarge = $0 as? AITransformError else { return XCTFail("\($0)") }
+        }
+        // A server set up with a larger window keeps it: no reload, and no limit of ours.
+        XCTAssertNil(try size("Teh quick brown fox.", loaded: 131_072))
+        XCTAssertEqual(try size(String(repeating: "word ", count: 1_500), loaded: 131_072), 131_072)
+        XCTAssertEqual(try size(String(repeating: "word ", count: 30_000), loaded: 131_072), 131_072)
+        XCTAssertEqual(try size(String(repeating: "word ", count: 1_500), loaded: 4_096), 8_192)
+    }
+
+    func testLoadedOllamaWindowIsReused() async throws {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        let bodies = ThreadSafeArray<String>()
+        LocalTransformStubURLProtocol.setHandler { request in
+            let answer: String
+            if request.url?.path == "/api/ps" {
+                answer = #"{"models":[{"name":"other:latest","context_length":4096},"#
+                    + #"{"name":"llama3.2:3b","context_length":131072}]}"#
+            } else {
+                bodies.append(LocalTransformStubURLProtocol.bodyText(of: request))
+                answer = #"{"message":{"content":"Shorter."},"done":true}"#
+            }
+            return .stream(statusCode: 200, chunks: [Data(answer.utf8)], chunkDelayNanoseconds: 0)
+        }
+        let backend = try makeBackend(endpoint: "http://127.0.0.1:11434/api/chat", session: session)
+        let huge = String(repeating: "A plain sentence here. ", count: 5_000)
+        let result = await backend.transform(kind: .condense, input: huge)
+        XCTAssertEqual(result, .success("Shorter. "))
+        XCTAssertEqual(bodies.snapshot().count, 1)
+        XCTAssertTrue(bodies.snapshot().first?.contains(#""num_ctx":131072"#) == true)
+    }
+
+    func testOllamaRequestsRefuseSilentTruncation() throws {
+        for path in ["api/chat", "api/generate"] {
+            let route = try LocalLLMEndpointRoute.resolve(
+                try XCTUnwrap(URL(string: "http://localhost:11434/\(path)"))
+            )
+            for contextSize in [nil, 8_192] as [Int?] {
+                let request = try LocalHTTPTransformBackend.buildRequest(
+                    route: route,
+                    model: "m",
+                    systemInstructions: "S",
+                    userPrompt: "U",
+                    temperature: 0,
+                    stream: false,
+                    timeout: 5,
+                    contextSize: contextSize
+                )
+                let body = try XCTUnwrap(
+                    JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any]
+                )
+                XCTAssertEqual(body["truncate"] as? Bool, false)
+                XCTAssertEqual(body["shift"] as? Bool, false)
+                XCTAssertEqual((body["options"] as? [String: Any])?["num_ctx"] as? Int, contextSize)
+            }
+        }
+    }
+
+    func testFullContextErrorIsNotReportedAsAnUnreachableServer() throws {
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(URL(string: "http://localhost:8080/v1/chat/completions")),
+            statusCode: 400,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        ))
+        for (body, expected) in [
+            (#"{"error":"the input length exceeds the context length"}"#, AITransformError.exceededContextWindowSize),
+            (#"{"error":{"type":"exceed_context_size_error"}}"#, .exceededContextWindowSize),
+            (#"{"error":"model not found"}"#, .localServerUnreachable)
+        ] {
+            XCTAssertThrowsError(
+                try LocalHTTPTransformBackend.validateHTTPResponse(response, body: Data(body.utf8))
+            ) { XCTAssertEqual($0 as? AITransformError, expected, body) }
+        }
+    }
+
+    /// The default endpoint is Ollama's `/v1` route, which cannot carry `num_ctx`.
+    func testLongPromptUsesTheNativeRouteOnlyWhenOllamaServesTheEndpoint() async throws {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        let long = String(repeating: "A plain sentence here. ", count: 400)
+
+        for (rootBody, expected) in [
+            ("Ollama is running", ["/proxy/", "/proxy/api/ps", "/proxy/api/chat"]),
+            ("<html>LM Studio</html>", ["/proxy/", "/proxy/v1/chat/completions"])
+        ] {
+            let paths = ThreadSafeArray<String>()
+            let bodies = ThreadSafeArray<String>()
+            LocalTransformStubURLProtocol.setHandler { request in
+                // `URL.path` drops the trailing slash.
+                let path = request.url.flatMap {
+                    URLComponents(url: $0, resolvingAgainstBaseURL: false)?.path
+                } ?? ""
+                paths.append(path)
+                bodies.append(LocalTransformStubURLProtocol.bodyText(of: request))
+                let answer: String
+                if path == "/proxy/" {
+                    answer = rootBody
+                } else if path.hasSuffix("/api/chat") {
+                    answer = #"{"message":{"content":"Shorter."},"done":true}"#
+                } else {
+                    answer = #"{"choices":[{"message":{"content":"Shorter."},"finish_reason":"stop"}]}"#
+                }
+                return .stream(statusCode: 200, chunks: [Data(answer.utf8)], chunkDelayNanoseconds: 0)
+            }
+            let backend = try makeBackend(endpoint: "http://127.0.0.1:11434/proxy/v1/chat/completions", session: session)
+            let result = await backend.transform(kind: .condense, input: long)
+            XCTAssertEqual(result, .success("Shorter. "), rootBody)
+            XCTAssertEqual(paths.snapshot(), expected)
+            XCTAssertEqual(
+                bodies.snapshot().last?.contains("num_ctx"),
+                rootBody == "Ollama is running",
+                rootBody
+            )
+
+            // A short prompt goes straight to the configured endpoint.
+            _ = await backend.transform(kind: .condense, input: "A short sentence.")
+            XCTAssertEqual(paths.snapshot(), expected + ["/proxy/v1/chat/completions"])
+        }
+    }
+
+    func testOversizedPromptFailsForOllamaButIsLeftToOtherServers() async throws {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        let huge = String(repeating: "A plain sentence here. ", count: 8_000)
+        LocalTransformStubURLProtocol.setHandler { _ in
+            .stream(
+                statusCode: 200,
+                chunks: [Data(#"{"choices":[{"message":{"content":"Shorter."}}]}"#.utf8)],
+                chunkDelayNanoseconds: 0
+            )
+        }
+        let ollama = try makeBackend(endpoint: "http://127.0.0.1:11434/api/chat", session: session)
+        let refused = await ollama.transform(kind: .proofread, input: huge)
+        guard case .failure(.inputTooLarge) = refused else { return XCTFail("\(refused)") }
+
+        let other = try makeBackend(endpoint: "http://127.0.0.1:1234/v1/chat/completions", session: session)
+        let answered = await other.transform(kind: .condense, input: huge)
+        XCTAssertEqual(answered, .success("Shorter. "))
+    }
+
     func testOllamaGenerateKeepsInstructionsOutOfThePrompt() throws {
         let route = try LocalLLMEndpointRoute.resolve(
             try XCTUnwrap(URL(string: "http://localhost:11434/api/generate"))

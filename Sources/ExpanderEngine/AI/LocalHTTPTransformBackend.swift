@@ -6,9 +6,15 @@ struct LocalLLMStreamParser: Sendable {
     let api: LocalLLMEndpointRoute.API
     private var buffer = Data()
     private(set) var isDone = false
-    /// Set when the server reported an error or stopped at its token limit. Either way the text
-    /// so far is a fragment and must not be delivered as the finished answer.
+    /// Set when the server reported an error, stopped at its token limit, or went away before it
+    /// finished. The text so far is a fragment and must not be delivered as the finished answer.
     private(set) var failure: AITransformError?
+    /// The server gave a reason for stopping, whether or not `[DONE]` follows.
+    private(set) var sawFinishReason = false
+    /// The server sends `finish_reason: null` while it generates, so it owes a final reason.
+    private var owesFinishReason = false
+    /// Lines of a plain JSON body, sent by a server that ignored `stream: true`.
+    private var jsonBody = ""
 
     init(api: LocalLLMEndpointRoute.API) {
         self.api = api
@@ -28,21 +34,39 @@ struct LocalLLMStreamParser: Sendable {
         return deltas
     }
 
+    /// Call once the body has ended. Sets `failure` when it ended before the answer did.
     mutating func finish() -> [String] {
-        guard !isDone, !buffer.isEmpty else {
-            buffer.removeAll(keepingCapacity: false)
-            return []
-        }
         let remaining = buffer
         buffer.removeAll(keepingCapacity: false)
-        if let delta = parseLine(remaining) {
-            return [delta]
+        guard !isDone else { return [] }
+        let delta = parseLine(remaining)
+        if failure == nil, !jsonBody.isEmpty || endedEarly {
+            failure = .responseTruncated
         }
-        return []
+        return delta.map { [$0] } ?? []
+    }
+
+    /// Ollama always closes with `done: true`. OpenAI-compatible servers may just close, so there
+    /// only one that was reporting an open `finish_reason` counts as cut off: that is also how
+    /// Ollama's `/v1` route ends when its model runner dies.
+    private var endedEarly: Bool {
+        switch api {
+        case .ollamaChat, .ollamaGenerate: return !isDone
+        case .openAIChatCompletions: return !isDone && !sawFinishReason && owesFinishReason
+        }
+    }
+
+    /// A line that cannot be read is a hole in the answer, not something to skip.
+    private mutating func failUnreadable() {
+        failure = .decodingFailure
+        isDone = true
     }
 
     private mutating func parseLine(_ rawLine: Data) -> String? {
-        guard var line = String(data: rawLine, encoding: .utf8) else { return nil }
+        guard var line = String(data: rawLine, encoding: .utf8) else {
+            failUnreadable()
+            return nil
+        }
         if line.hasSuffix("\r") {
             line.removeLast()
         }
@@ -74,6 +98,7 @@ struct LocalLLMStreamParser: Sendable {
         }
         guard let data = line.data(using: .utf8),
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            if !Self.isJSON(line) { failUnreadable() }
             return nil
         }
         if let failure = LocalLLMErrorField.failure(error: chunk.error, stopReason: chunk.doneReason) {
@@ -102,6 +127,7 @@ struct LocalLLMStreamParser: Sendable {
         }
         guard let data = line.data(using: .utf8),
               let chunk = try? JSONDecoder().decode(Chunk.self, from: data) else {
+            if !Self.isJSON(line) { failUnreadable() }
             return nil
         }
         if let failure = LocalLLMErrorField.failure(error: chunk.error, stopReason: chunk.doneReason) {
@@ -123,9 +149,12 @@ struct LocalLLMStreamParser: Sendable {
         let payload: String
         if line.hasPrefix("data:") {
             payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-        } else if line.hasPrefix("{") {
-            // Non-SSE JSON fallback if a server returns a single JSON object.
-            payload = line
+        } else if line.hasPrefix("{") || !jsonBody.isEmpty {
+            // Non-SSE JSON fallback if a server returns a single JSON object, on one line or many.
+            jsonBody += line + "\n"
+            guard line.hasSuffix("}"), Self.isJSON(jsonBody) else { return nil }
+            payload = jsonBody
+            jsonBody = ""
         } else {
             return nil
         }
@@ -139,14 +168,26 @@ struct LocalLLMStreamParser: Sendable {
             struct Choice: Decodable {
                 struct Delta: Decodable { let content: String? }
                 struct Message: Decodable { let content: String? }
+                let index: Int?
                 let delta: Delta?
                 let message: Message?
                 let finishReason: String?
+                let reportsFinishReason: Bool
 
                 enum CodingKeys: String, CodingKey {
+                    case index
                     case delta
                     case message
                     case finishReason = "finish_reason"
+                }
+
+                init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    index = try container.decodeIfPresent(Int.self, forKey: .index)
+                    delta = try container.decodeIfPresent(Delta.self, forKey: .delta)
+                    message = try container.decodeIfPresent(Message.self, forKey: .message)
+                    finishReason = try container.decodeIfPresent(String.self, forKey: .finishReason)
+                    reportsFinishReason = container.contains(.finishReason)
                 }
             }
 
@@ -156,20 +197,27 @@ struct LocalLLMStreamParser: Sendable {
 
         guard let data = payload.data(using: .utf8),
               let parsed = try? JSONDecoder().decode(SSEChunk.self, from: data) else {
+            // Valid JSON of another shape is an extension event and carries no answer text.
+            if payload.hasPrefix("{"), !Self.isJSON(payload) { failUnreadable() }
             return nil
         }
-        if let failure = LocalLLMErrorField.failure(
-            error: parsed.error,
-            stopReason: parsed.choices?.first?.finishReason
-        ) {
+        // One answer is requested; a second one must not be spliced into it.
+        let choice = parsed.choices?.first { ($0.index ?? 0) == 0 }
+        if let failure = LocalLLMErrorField.failure(error: parsed.error, stopReason: choice?.finishReason) {
             self.failure = failure
             isDone = true
             return nil
         }
-        guard let choice = parsed.choices?.first else { return nil }
+        guard let choice else { return nil }
+        owesFinishReason = owesFinishReason || choice.reportsFinishReason
+        if let reason = choice.finishReason, !reason.isEmpty { sawFinishReason = true }
         let text = choice.delta?.content ?? choice.message?.content
         guard let text, !text.isEmpty else { return nil }
         return text
+    }
+
+    private static func isJSON(_ text: String) -> Bool {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil
     }
 }
 
@@ -178,14 +226,17 @@ struct LocalLLMStreamParser: Sendable {
 struct LocalLLMErrorField: Decodable, Sendable {
     init(from _: Decoder) throws {}
 
-    static func isLengthStop(_ reason: String?) -> Bool {
-        CorrectionGenerationStop.classify(reason: reason) == .length
-    }
-
-    /// Why the answer so far is only a fragment, or `nil` while nothing went wrong.
+    /// Why the answer so far is only a fragment, or `nil` while nothing went wrong. Reasons that
+    /// are not known to cut an answer short pass, because servers invent their own.
     static func failure(error: LocalLLMErrorField?, stopReason: String?) -> AITransformError? {
         if error != nil { return .decodingFailure }
-        return isLengthStop(stopReason) ? .responseTruncated : nil
+        if CorrectionGenerationStop.classify(reason: stopReason) == .length { return .responseTruncated }
+        switch stopReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "max_tokens", "model_length", "model_context_window_exceeded": return .responseTruncated
+        case "content_filter", "refusal": return .refusal
+        case "error": return .decodingFailure
+        default: return nil
+        }
     }
 }
 
@@ -614,14 +665,41 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
         do {
             try Task.checkCancellation()
+            var requestRoute = route
+            var contextSize: Int?
+            let demand = Result {
+                try Self.contextSize(kind: kind, instructions: instructions, input: trimmed)
+            }
+            if case .success(nil) = demand {
+                // Fits whatever the server loaded.
+            } else {
+                // Only Ollama truncates in silence, and only its native API can ask for more. Other
+                // servers refuse a prompt that does not fit, and some hold far more than any
+                // limit assumed here, so theirs is sent as it is.
+                if !route.isOllamaNative, let native = await ollamaChatRoute(behind: route) {
+                    requestRoute = native
+                }
+                try Task.checkCancellation()
+                if requestRoute.isOllamaNative {
+                    let loaded = await loadedContextSize(of: effectiveModel, on: requestRoute)
+                    try Task.checkCancellation()
+                    contextSize = try Self.contextSize(
+                        kind: kind,
+                        instructions: instructions,
+                        input: trimmed,
+                        loaded: loaded
+                    )
+                }
+            }
             let request = try Self.buildRequest(
-                route: route,
+                route: requestRoute,
                 model: effectiveModel,
                 systemInstructions: instructions,
                 userPrompt: userPrompt,
                 temperature: temperature,
                 stream: streamPartials,
-                timeout: timeoutInterval
+                timeout: timeoutInterval,
+                contextSize: contextSize
             )
 
             metrics.generationCalls = 1
@@ -631,7 +709,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             if streamPartials {
                 raw = try await executeStreaming(
                     request: request,
-                    route: route,
+                    route: requestRoute,
                     screen: AIStreamedPartialScreen(
                         kind: kind,
                         input: trimmed,
@@ -644,7 +722,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             } else {
                 raw = try await executeNonStreaming(
                     request: request,
-                    route: route
+                    route: requestRoute
                 )
             }
 
@@ -699,6 +777,16 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             for: request,
             maximumResponseBytes: maximumResponseBytes
         )
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            var body = Data()
+            do {
+                for try await chunk in chunks { body.append(chunk) }
+            } catch {
+                // The status alone already says that the request failed.
+            }
+            try Task.checkCancellation()
+            try Self.validateHTTPResponse(response, body: body)
+        }
         try Self.validateHTTPResponse(response)
 
         var parser = LocalLLMStreamParser(api: route.api)
@@ -708,7 +796,10 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             try Task.checkCancellation()
             let deltas = parser.consume(chunk)
             if let failure = parser.failure { throw failure }
-            guard !deltas.isEmpty else { continue }
+            guard !deltas.isEmpty else {
+                if parser.isDone { break }
+                continue
+            }
             for delta in deltas {
                 accumulated.append(delta)
             }
@@ -748,8 +839,54 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             for: request,
             maximumResponseBytes: maximumResponseBytes
         )
-        try Self.validateHTTPResponse(response)
+        try Self.validateHTTPResponse(response, body: data)
         return try Self.decodeNonStreamingResponse(data: data, api: route.api)
+    }
+
+    /// The native chat route of the Ollama server behind an OpenAI-compatible endpoint, or `nil`
+    /// when something else is serving it.
+    private func ollamaChatRoute(behind route: LocalLLMEndpointRoute) async -> LocalLLMEndpointRoute? {
+        guard let endpoints = Self.ollamaEndpoints(behind: route) else { return nil }
+        var request = URLRequest(url: endpoints.root)
+        request.timeoutInterval = 2.0
+        let reply = try? await fetchData(
+            for: request,
+            maximumResponseBytes: LocalEndpointSecurity.maximumReadinessResponseBytes
+        )
+        guard let reply, (reply.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let text = String(data: reply.0, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text == "Ollama is running" else { return nil }
+        return try? LocalLLMEndpointRoute.resolve(endpoints.chat)
+    }
+
+    /// The window Ollama loaded `model` with, `nil` when it is not loaded or an older server does
+    /// not say.
+    private func loadedContextSize(of model: String, on route: LocalLLMEndpointRoute) async -> Int? {
+        struct Running: Decodable {
+            struct Model: Decodable {
+                let name: String?
+                let contextLength: Int?
+
+                enum CodingKeys: String, CodingKey {
+                    case name
+                    case contextLength = "context_length"
+                }
+            }
+
+            let models: [Model]?
+        }
+        // `…/api/chat` and `…/api/generate` both sit beside `…/api/ps`.
+        var request = URLRequest(
+            url: route.endpointURL.deletingLastPathComponent().appendingPathComponent("ps")
+        )
+        request.timeoutInterval = 2.0
+        let reply = try? await fetchData(
+            for: request,
+            maximumResponseBytes: LocalEndpointSecurity.maximumReadinessResponseBytes
+        )
+        guard let reply, (reply.1 as? HTTPURLResponse)?.statusCode == 200,
+              let running = try? JSONDecoder().decode(Running.self, from: reply.0) else { return nil }
+        return running.models?.first { $0.name == model || $0.name == model + ":latest" }?.contextLength
     }
 
     private func fetchData(
@@ -797,6 +934,72 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         )
     }
 
+    // MARK: - Context window
+
+    /// Ollama's smallest default. A prompt that fits it needs no `num_ctx`, and so no reload.
+    static let safeDefaultContextSize = 2_048
+    /// Beyond this a model that runs on a Mac spends more memory on the window than on itself.
+    static let maximumContextSize = 32_768
+    /// Kept free for a reasoning model, whose thinking shares the window with its answer.
+    private static let reasoningReserveTokens = 2_048
+
+    /// The heuristic counts characters, but scripts outside ASCII take about a token per character.
+    static func estimatedTokens(_ text: String) -> Int {
+        let wideBytes = text.utf8.reduce(0) { $0 + ($1 >= 0x80 ? 1 : 0) }
+        return AITokenBudget.estimateTokensHeuristic(text) + wideBytes / 2
+    }
+
+    /// The `num_ctx` this request needs, `nil` when Ollama's default is enough. Few, coarse steps,
+    /// because every change reloads the model. For the same reason a window that is already
+    /// `loaded` and large enough is asked for again, whatever its size: leaving `num_ctx` out would
+    /// make Ollama go back to its default.
+    ///
+    /// - Throws: `.inputTooLarge` when no allowed window holds the prompt and its answer.
+    static func contextSize(
+        kind: AITransformKind,
+        instructions: String,
+        input: String,
+        loaded: Int? = nil
+    ) throws -> Int? {
+        let inputTokens = estimatedTokens(input)
+        let instructionTokens = estimatedTokens(instructions)
+        let framingTokens = estimatedTokens(kind.framing)
+        func requireFit(_ size: Int) throws {
+            _ = try AITokenBudget.evaluate(
+                inputTokens: inputTokens,
+                instructionTokens: instructionTokens,
+                framingTokens: framingTokens,
+                contextSize: size,
+                tokenBudgetMultiplier: kind.tokenBudgetMultiplier
+            )
+        }
+        if (try? requireFit(safeDefaultContextSize)) != nil { return nil }
+        if let loaded, (try? requireFit(loaded - reasoningReserveTokens)) != nil { return loaded }
+        for size in [8_192, 16_384] where (try? requireFit(size - reasoningReserveTokens)) != nil {
+            return size
+        }
+        try requireFit(maximumContextSize - reasoningReserveTokens)
+        return maximumContextSize
+    }
+
+    /// Where Ollama would answer if it serves this `…/v1/chat/completions` endpoint.
+    static func ollamaEndpoints(behind route: LocalLLMEndpointRoute) -> (root: URL, chat: URL)? {
+        guard route.api == .openAIChatCompletions,
+              var components = URLComponents(url: route.endpointURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let prefix = components.percentEncodedPath
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .dropLast(3)
+            .map { "/" + $0 }
+            .joined()
+        components.percentEncodedPath = prefix + "/"
+        guard let root = components.url else { return nil }
+        components.percentEncodedPath = prefix + "/api/chat"
+        guard let chat = components.url else { return nil }
+        return (root, chat)
+    }
+
     // MARK: - Pure request building & post-processing
 
     static func resolvedInstructions(
@@ -840,8 +1043,11 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         userPrompt: String,
         temperature: Double,
         stream: Bool,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        contextSize: Int? = nil
     ) throws -> URLRequest {
+        var ollamaOptions: [String: Any] = ["temperature": temperature]
+        if let contextSize { ollamaOptions["num_ctx"] = contextSize }
         let body: [String: Any]
         switch route.api {
         case .ollamaChat:
@@ -852,9 +1058,11 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     ["role": "user", "content": userPrompt]
                 ],
                 "stream": stream,
-                "options": [
-                    "temperature": temperature
-                ]
+                // Report a full window instead of dropping the start of the prompt. Servers too
+                // old to know these fields ignore them.
+                "truncate": false,
+                "shift": false,
+                "options": ollamaOptions
             ]
         case .ollamaGenerate:
             body = [
@@ -864,9 +1072,9 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 "system": systemInstructions,
                 "prompt": userPrompt,
                 "stream": stream,
-                "options": [
-                    "temperature": temperature
-                ]
+                "truncate": false,
+                "shift": false,
+                "options": ollamaOptions
             ]
         case .openAIChatCompletions:
             body = [
@@ -891,7 +1099,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         return request
     }
 
-    static func validateHTTPResponse(_ response: URLResponse) throws {
+    static func validateHTTPResponse(_ response: URLResponse, body: Data = Data()) throws {
         guard let http = response as? HTTPURLResponse else {
             throw AITransformError.localServerUnreachable
         }
@@ -899,8 +1107,18 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             throw AITransformError.rateLimited
         }
         guard (200...299).contains(http.statusCode) else {
-            throw AITransformError.localServerUnreachable
+            throw reportsFullContext(body)
+                ? AITransformError.exceededContextWindowSize
+                : AITransformError.localServerUnreachable
         }
+    }
+
+    /// Whether an error body says the prompt did not fit, in the words Ollama, llama.cpp, LM Studio
+    /// and vLLM use. Classifies only: the text itself is never shown.
+    private static func reportsFullContext(_ body: Data) -> Bool {
+        guard let text = String(data: body.prefix(8_192), encoding: .utf8)?.lowercased() else { return false }
+        return ["context length", "context size", "context window", "context_length", "context_size"]
+            .contains { text.contains($0) }
     }
 
     static func decodeNonStreamingResponse(
@@ -912,19 +1130,21 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             struct Response: Decodable {
                 struct Message: Decodable { let content: String? }
                 let message: Message?
+                let done: Bool?
                 let doneReason: String?
 
                 enum CodingKeys: String, CodingKey {
-                    case message
+                    case message, done
                     case doneReason = "done_reason"
                 }
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
                 throw AITransformError.decodingFailure
             }
-            guard !LocalLLMErrorField.isLengthStop(parsed.doneReason) else {
-                throw AITransformError.responseTruncated
+            if let failure = LocalLLMErrorField.failure(error: nil, stopReason: parsed.doneReason) {
+                throw failure
             }
+            guard parsed.done != false else { throw AITransformError.responseTruncated }
             guard let content = parsed.message?.content else {
                 throw AITransformError.decodingFailure
             }
@@ -932,19 +1152,21 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         case .ollamaGenerate:
             struct Response: Decodable {
                 let response: String?
+                let done: Bool?
                 let doneReason: String?
 
                 enum CodingKeys: String, CodingKey {
-                    case response
+                    case response, done
                     case doneReason = "done_reason"
                 }
             }
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
                 throw AITransformError.decodingFailure
             }
-            guard !LocalLLMErrorField.isLengthStop(parsed.doneReason) else {
-                throw AITransformError.responseTruncated
+            if let failure = LocalLLMErrorField.failure(error: nil, stopReason: parsed.doneReason) {
+                throw failure
             }
+            guard parsed.done != false else { throw AITransformError.responseTruncated }
             guard let content = parsed.response else {
                 throw AITransformError.decodingFailure
             }
@@ -953,11 +1175,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             struct Response: Decodable {
                 struct Choice: Decodable {
                     struct Message: Decodable { let content: String? }
+                    let index: Int?
                     let message: Message?
                     let finishReason: String?
 
                     enum CodingKeys: String, CodingKey {
-                        case message
+                        case index, message
                         case finishReason = "finish_reason"
                     }
                 }
@@ -967,10 +1190,11 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             guard let parsed = try? JSONDecoder().decode(Response.self, from: data) else {
                 throw AITransformError.decodingFailure
             }
-            guard !LocalLLMErrorField.isLengthStop(parsed.choices.first?.finishReason) else {
-                throw AITransformError.responseTruncated
+            let choice = parsed.choices.first { ($0.index ?? 0) == 0 }
+            if let failure = LocalLLMErrorField.failure(error: nil, stopReason: choice?.finishReason) {
+                throw failure
             }
-            guard let content = parsed.choices.first?.message?.content else {
+            guard let content = choice?.message?.content else {
                 throw AITransformError.decodingFailure
             }
             return content
@@ -1139,6 +1363,8 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
     private static func diagnosticLabel(for error: AITransformError) -> String {
         switch error {
+        case .inputTooLarge: return "inputTooLarge"
+        case .exceededContextWindowSize: return "exceededContextWindowSize"
         case .localServerUnreachable: return "localServerUnreachable"
         case .localEndpointInvalid: return "localEndpointInvalid"
         case .localResponseTooLarge: return "localResponseTooLarge"

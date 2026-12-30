@@ -199,7 +199,7 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
                 if current.isEmpty {
                     current = piece
                 } else if current.count + 1 + piece.count <= budgetCharacters {
-                    current += " " + piece
+                    current = joined([current, piece])
                 } else {
                     chunks.append(current)
                     current = piece
@@ -211,6 +211,23 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
             chunks.append(current)
         }
         return chunks.isEmpty ? [text] : chunks
+    }
+
+    /// Puts chunks back together with a space, except where neither side's script uses one.
+    static func joined(_ pieces: [String]) -> String {
+        func isUnspaced(_ character: Character?) -> Bool {
+            guard let scalar = character?.unicodeScalars.first else { return false }
+            // CJK punctuation, kana, Han, and full-width forms.
+            return (0x3001...0x30FF).contains(scalar.value)
+                || (0x4E00...0x9FFF).contains(scalar.value)
+                || (0xFF01...0xFF60).contains(scalar.value)
+        }
+        return pieces.reduce(into: "") { result, piece in
+            if !result.isEmpty, !piece.isEmpty, !(isUnspaced(result.last) && isUnspaced(piece.first)) {
+                result += " "
+            }
+            result += piece
+        }
     }
 
     /// Splits an oversized sentence without ever returning an empty piece or dropping a
@@ -253,9 +270,13 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
     private static func sentences(in text: String) -> [String] {
         var result: [String] = []
         var current = ""
-        for character in text {
+        for (index, character) in zip(text.indices, text) {
             current.append(character)
-            if ".!?".contains(character) {
+            // The mark inside "3.5" or "example.com" ends nothing, and a cut there would come
+            // back as "3. 5".
+            let next = text.index(after: index)
+            let endsWord = next == text.endIndex || text[next].isWhitespace
+            if (".!?".contains(character) && endsWord) || "。！？".contains(character) {
                 let trimmed = current.trimmingCharacters(in: .whitespaces)
                 if !trimmed.isEmpty { result.append(trimmed) }
                 current = ""
@@ -309,6 +330,7 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
                 dictationLanguage: request.dictationLanguage
             )
             guard let piece = await responder(chunkInstructions, chunk, request.deadline),
+                  !CorrectionValidator.repliesInsteadOfCleaning(piece, spoken: chunk),
                   !CorrectionPromptBuilder.introducesForeignSpan(output: piece, chunk: chunk, spans: request.protectedSpans)
             else {
                 fallbackChunks += 1
@@ -318,7 +340,7 @@ public final class FoundationLanguageModelCorrector: TranscriptCorrector, @unche
             corrected.append(piece)
         }
 
-        let joined = corrected.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = Self.joined(corrected).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !joined.isEmpty else { return nil }
         return ChunkedResult(
             text: joined,

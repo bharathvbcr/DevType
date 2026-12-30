@@ -51,7 +51,8 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         _ reads: Reads,
         enabled: Bool = true,
         isElementSecure: @escaping (AXUIElement) -> Bool = { _ in false },
-        selectedText: @escaping () -> String? = { "picked text" }
+        selectedText: @escaping () -> String? = { "picked text" },
+        selectedRange: @escaping () -> NSRange? = { nil }
     ) -> SelectionMonitor {
         let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
         defaults.set(enabled, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
@@ -72,7 +73,8 @@ final class SelectionMonitorThreadingTests: XCTestCase {
                 return isElementSecure(element)
             },
             ownerBundleID: { _ in reads.read("ownerBundleID"); return nil },
-            copySelectedText: { _, _ in reads.read("copySelectedText"); return selectedText() }
+            copySelectedText: { _, _ in reads.read("copySelectedText"); return selectedText() },
+            selectedRange: { _ in selectedRange() }
         )
         return SelectionMonitor(defaults: defaults, environment: environment)
     }
@@ -98,6 +100,21 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         XCTAssertEqual(reads.frontmostReadsOffMain, 0, "NSWorkspace is main-only: resolved in the callback")
         XCTAssertEqual(monitor.rawCachedSelection()?.text, "picked text")
         XCTAssertEqual(monitor.rawCachedSelection()?.bundleID, "com.example.app.1")
+    }
+
+    /// The typed path places the trigger against this range, so a range read after the selection
+    /// moved must not be stored beside the older text.
+    func testTheRangeIsCachedOnlyWhenItCanBeThatTextsOwn() {
+        let own = NSRange(location: 7, length: "picked text".utf16.count)
+        for (reported, expected) in [
+            (own, own), (NSRange(location: 7, length: 3), nil), (NSRange(location: 7, length: 0), nil), (nil, nil)
+        ] as [(NSRange?, NSRange?)] {
+            let monitor = makeMonitor(Reads(), selectedRange: { reported })
+            monitor.handleAXNotification()
+            monitor.waitForRefreshesForTesting()
+            XCTAssertEqual(monitor.rawCachedSelection()?.text, "picked text")
+            XCTAssertEqual(monitor.rawCachedSelection()?.range, expected)
+        }
     }
 
     /// A burst arriving while a read is held collapses to the running read plus ONE follow-up that

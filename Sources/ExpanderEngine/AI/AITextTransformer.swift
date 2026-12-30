@@ -296,6 +296,41 @@ public enum AITokenBudget {
         let room = max(minimumResponseTokens, contextSize - fixed)
         return min(maxResponse, room)
     }
+
+    /// High-side token estimate, for deciding how much room a prompt leaves. Counts scalars
+    /// outside ASCII one each, because Indic and CJK text takes at least that many.
+    static func conservativeTokenEstimate(_ text: String) -> Int {
+        var asciiScalars = 0
+        var otherScalars = 0
+        for scalar in text.unicodeScalars {
+            if scalar.isASCII { asciiScalars += 1 } else { otherScalars += 1 }
+        }
+        return asciiScalars / 3 + otherScalars
+    }
+
+    /// `maximumResponseTokens` for a request `evaluate` admitted with `budgeted`.
+    ///
+    /// Foundation Models stops at that limit without saying so, and the fragment reads as a
+    /// finished answer. `budgeted` scales with the input, which is far too small for "explain
+    /// this regex" and for scripts the heuristic undercounts, so the limit is raised to the room
+    /// left in the context. The ceiling bounds a looping model; for a kind held to a length
+    /// policy it sits just past what that policy would reject anyway.
+    static func responseLimit(
+        budgeted: Int,
+        kind: AITransformKind,
+        input: String,
+        instructions: String,
+        contextSize: Int
+    ) -> Int {
+        let room = contextSize - schemaReserveTokens
+            - conservativeTokenEstimate(instructions)
+            - conservativeTokenEstimate(kind.framing)
+            - conservativeTokenEstimate(input)
+        let ceiling = kind.lengthPolicy == .correction
+            ? max(256, input.utf8.count)
+            : max(2_048, input.utf8.count * 2)
+        return max(budgeted, min(room, ceiling))
+    }
 }
 
 // MARK: - Chunk budgeting and bounded static-token cache (no FoundationModels dependency)
@@ -424,9 +459,36 @@ public enum AITransformText {
         return out
     }
 
+    /// Whether a chunk holds anything to transform. A rule, a bullet, or a number alone on its
+    /// line does not, and a model handed one answers with prose about it.
+    static func hasTransformableText(_ body: String) -> Bool {
+        body.contains(where: \.isLetter)
+    }
+
+    /// The sentence end nearest `midpoint` within `range`, as the span to split out. A chunk cut
+    /// mid-sentence comes back "corrected" with a period and a capital at the seam.
+    private static func sentenceBreak(
+        in characters: [Character],
+        range: ClosedRange<Int>,
+        midpoint: Int
+    ) -> Range<Int>? {
+        for index in range.sorted(by: { abs($0 - midpoint) < abs($1 - midpoint) }) {
+            let next = index + 1
+            guard next < characters.count else { continue }
+            if characters[next].isWhitespace, ".!?…。！？।".contains(characters[index]) {
+                guard let end = characters[next...].firstIndex(where: { !$0.isWhitespace }) else { continue }
+                return next..<end
+            }
+            // CJK sentences follow one another without a space.
+            if "。！？".contains(characters[index]), characters[next].isLetter { return next..<next }
+        }
+        return nil
+    }
+
     /// Splits one segment at a safe `Character` boundary while preserving every source character.
-    /// A whitespace run near the midpoint becomes the separator between the two new segments; an
-    /// unbroken token is split at the nearest grapheme boundary instead. The original trailing
+    /// Prefers a sentence end near the midpoint. Otherwise a whitespace run there becomes the
+    /// separator between the two new segments, and an unbroken token is split at the nearest
+    /// grapheme boundary instead. The original trailing
     /// separator remains owned by the second segment, so `joined` is byte-identical when both
     /// bodies are unchanged.
     public static func splitForChunking(_ segment: Segment) -> (first: Segment, second: Segment)? {
@@ -439,6 +501,15 @@ public enum AITransformText {
         let searchRadius = max(1, characters.count / 4)
         let lowerBound = max(0, midpoint - searchRadius)
         let upperBound = min(characters.count - 1, midpoint + searchRadius)
+
+        if let sentence = sentenceBreak(
+            in: characters, range: lowerBound...upperBound, midpoint: midpoint
+        ) {
+            return (
+                Segment(body: String(characters[..<sentence.lowerBound]), separator: String(characters[sentence])),
+                Segment(body: String(characters[sentence.upperBound...]), separator: segment.separator)
+            )
+        }
 
         for index in lowerBound...upperBound where characters[index].isWhitespace {
             var start = index
@@ -765,13 +836,13 @@ public enum AIPromptEcho: Sendable {
     /// Precomputed-phrase variant. Callers that check many outputs against one prompt
     /// surface (the transformer, `AIPromptLeakGuard`) extract once and reuse.
     public static func stripped(_ output: String, input: String, phrases: [String]) -> String {
-        let inputNormalized = normalized(input)
+        let phrases = unauthored(phrases, input: input)
         var out = output
         // Framing has at most a handful of clauses; a small fixed bound terminates
         // even if a pathological answer repeats them.
         for _ in 0..<8 {
             var strippedSomething = false
-            for phrase in phrases where !inputNormalized.contains(phrase) {
+            for phrase in phrases {
                 if let head = stripLeadingPhrase(out, phrase: phrase) {
                     out = head
                     strippedSomething = true
@@ -803,11 +874,52 @@ public enum AIPromptEcho: Sendable {
         input: String,
         phrases: [String]
     ) -> Bool {
-        let inputNormalized = normalized(input)
-        return contaminated(
-            outputWords: wordForm(output),
-            activePhrases: phrases.filter { !inputNormalized.contains($0) }
-        )
+        contaminated(outputWords: wordForm(output), activePhrases: unauthored(phrases, input: input))
+    }
+
+    /// The phrases the author did not write, which are the only ones an answer can be echoing.
+    ///
+    /// One misspelled word still counts as written: correcting "transform this txt" yields the
+    /// prompt's own words, and treating those as an echo deletes or refuses the user's sentence.
+    static func unauthored(_ phrases: [String], input: String) -> [String] {
+        let form = normalized(input)
+        guard !form.isEmpty else { return phrases }
+        let words = form.split(separator: " ")
+        return phrases.filter { phrase in
+            guard !form.contains(phrase) else { return false }
+            let wanted = phrase.split(separator: " ")
+            guard wanted.count >= 3, words.count >= wanted.count else { return true }
+            return !(0...(words.count - wanted.count)).contains { start in
+                var misspelled = 0
+                for offset in wanted.indices where words[start + offset] != wanted[offset] {
+                    misspelled += 1
+                    guard misspelled == 1, isMisspelling(words[start + offset], of: wanted[offset]) else {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+    }
+
+    /// Same first letter, and either the same letters in another order or a few of them wrong.
+    private static func isMisspelling(_ word: Substring, of correct: Substring) -> Bool {
+        guard word.first == correct.first, abs(word.count - correct.count) <= 2, correct.count >= 3 else {
+            return false
+        }
+        if word.count == correct.count, word.sorted() == correct.sorted() { return true }
+        let correct = Array(correct)
+        var row = Array(0...correct.count)
+        for (index, letter) in word.enumerated() {
+            var diagonal = row[0]
+            row[0] = index + 1
+            for column in correct.indices {
+                let substitution = diagonal + (letter == correct[column] ? 0 : 1)
+                diagonal = row[column + 1]
+                row[column + 1] = min(substitution, diagonal + 1, row[column] + 1)
+            }
+        }
+        return row[correct.count] <= min(2, correct.count / 2)
     }
 
     /// Whole words only: "retransform this text" does not quote "transform this text".
@@ -878,6 +990,13 @@ public enum AIPromptEcho: Sendable {
             phrase: String(phrase.reversed())
         ) else { return nil }
         var restored = String(cut.reversed())
+        // An echo is a sentence of its own. One that finishes the author's sentence stays, for
+        // `contaminated` to judge: cutting it here would leave half a sentence behind.
+        let gap = text.dropFirst(restored.count).prefix { !$0.isLetter && !$0.isNumber }
+        if let last = restored.last(where: { !$0.isWhitespace }), last.isLetter || last.isNumber,
+           !gap.contains(where: { $0.isNewline || ":—-\"\u{201C}".contains($0) }) {
+            return nil
+        }
         // The whitespace that separated content from echo leaves with the echo.
         while let last = restored.last, last == " " || last == "\t" || last == "\n" || last == "\r" {
             restored.removeLast()
@@ -1618,15 +1737,13 @@ public actor AITextTransformer {
                 // A chunked run is the longest thing this actor does; it must be
                 // abandonable between chunks rather than only at the end.
                 try Task.checkCancellation()
-                let piece = try await generateOnce(
+                let piece = try await generateChunk(
                     kind: kind,
                     instructions: instructions,
-                    input: chunk.body,
+                    body: chunk.body,
                     markdownPolicy: markdownPolicy,
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
-                    streamPartials: false,
-                    onPartial: { _ in },
                     metrics: &metrics
                 )
                 pieces.append(piece)
@@ -1672,6 +1789,51 @@ public actor AITextTransformer {
                 once: once
             )
         }
+    }
+
+    /// One chunk of a chunked run. A chunk can hold several lines, and the model flattens those
+    /// as readily as it flattens a whole selection, so they get the same line-by-line repair.
+    private func generateChunk(
+        kind: AITransformKind,
+        instructions: String,
+        body: String,
+        markdownPolicy: AIMarkdownPolicy,
+        maxResponseTokens: Int,
+        attempt: Int,
+        metrics: inout TransformMetrics
+    ) async throws -> String {
+        guard AITransformText.hasTransformableText(body) else { return body }
+        let piece = try await generateOnce(
+            kind: kind,
+            instructions: instructions,
+            input: body,
+            markdownPolicy: markdownPolicy,
+            maxResponseTokens: maxResponseTokens,
+            attempt: attempt,
+            streamPartials: false,
+            onPartial: { _ in },
+            metrics: &metrics
+        )
+        let lines = AITransformText.segments(body, granularity: .line)
+        guard kind.preservesLineStructure, lines.count > 1,
+              !AITransformText.preservesLineStructure(input: body, output: piece) else {
+            return piece
+        }
+        metrics.usedLineRepair = true
+        var bodies: [String] = []
+        for line in lines {
+            // A line is its own only line, so this never repairs twice.
+            bodies.append(try await generateChunk(
+                kind: kind,
+                instructions: instructions,
+                body: line.body,
+                markdownPolicy: markdownPolicy,
+                maxResponseTokens: maxResponseTokens,
+                attempt: attempt,
+                metrics: &metrics
+            ))
+        }
+        return AITransformText.joined(lines, bodies: bodies)
     }
 
     /// Generates, then enforces the kind's script and length policies. A violation is
@@ -1857,6 +2019,17 @@ public actor AITextTransformer {
             raw = response.content
         }
 
+        // Not for a guided table: `raw` is rendered from it, so its length says nothing.
+        if kind != .toTable, await reachedResponseLimit(raw, limit: maxResponseTokens) {
+            record(
+                violation: "responseTruncated",
+                detail: "answer filled its token limit",
+                kind: kind,
+                attempt: attempt
+            )
+            throw AITransformError.responseTruncated
+        }
+
         // Order matters: the echo pass and `sanitize` remove the wrapper *around* the
         // answer, and only then is what is left the answer whose Markdown may come off.
         // Stripping first would hand those two a body whose fence it had already eaten,
@@ -1906,7 +2079,9 @@ public actor AITextTransformer {
             )
             throw AITransformError.refusal
         }
-        return cleaned
+        // Whitespace around the answer is the model's. The caller restores the author's, and
+        // between chunks it would add to the author's own separators.
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Fills `AITableFormat`'s schema and returns the Markdown rendered from it.
@@ -2068,7 +2243,25 @@ public actor AITextTransformer {
             contextSize: context,
             tokenBudgetMultiplier: kind.tokenBudgetMultiplier
         )
-        return (maxResponse, context)
+        let limit = AITokenBudget.responseLimit(
+            budgeted: maxResponse,
+            kind: kind,
+            input: input,
+            instructions: instructions,
+            contextSize: context
+        )
+        return (limit, context)
+    }
+
+    /// Whether an answer was cut at `maximumResponseTokens`. The framework reports no such
+    /// thing, so this counts the answer back; before macOS 26.4 it cannot be counted.
+    private func reachedResponseLimit(_ text: String, limit: Int) async -> Bool {
+        // No token is shorter than a byte, so a shorter answer cannot have reached the limit.
+        guard text.utf8.count >= limit else { return false }
+        if #available(macOS 26.4, *), let tokens = try? await model.tokenCount(for: text) {
+            return tokens >= limit
+        }
+        return false
     }
 
     private func estimateTokenCount(_ text: String) async -> Int {
