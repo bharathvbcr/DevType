@@ -34,6 +34,9 @@ README_EXPORTER_LABELS: dict[str, str] = {
     "devTypePackage": "DevType Package (`.devtype`)",
     "devTypePackageZip": "DevType Package Archive (`.devtype.zip`)",
     "devTypeArchive": "DevType Archive (`.devtypelib`)",
+    "textExpander": "TextExpander (`.textexpander`)",
+    "raycastJSON": "Raycast JSON",
+    "alfred": "Alfred (`.alfredsnippets`)",
     "macOSTextReplacement": "macOS Text Replacements (`.plist`)",
 }
 
@@ -54,6 +57,9 @@ HTML_EXPORTER_BODY_LABELS: dict[str, str] = {
     "devTypePackage": "DevType Package (.devtype)",
     "devTypePackageZip": "DevType Package Archive (.devtype.zip)",
     "devTypeArchive": "DevType Archive (.devtypelib)",
+    "textExpander": "TextExpander (.textexpander)",
+    "raycastJSON": "Raycast JSON",
+    "alfred": "Alfred (.alfredsnippets)",
     "macOSTextReplacement": "macOS Text Replacements (.plist)",
 }
 
@@ -109,9 +115,25 @@ USER_GUIDE_EXPORTER_DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "",
         "A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.",
     ),
+    "textExpander": (
+        " (`.textexpander`)",
+        "Standalone TextExpander XML property list with cursor (`%|`) and date-token translation.",
+    ),
+    "raycastJSON": (
+        " (`.json`)",
+        "Raycast snippet JSON array with translated dynamic placeholders (`{cursor}`, `{clipboard}`, `{date}`, `{argument}`).",
+    ),
+    "alfred": (
+        " (`.alfredsnippets`)",
+        "Alfred snippet archive with translated dynamic placeholders (`{cursor}`, `{clipboard}`, `{date}`, `{random}`, `{snippet}`).",
+    ),
     "csv": (
         "",
         "Spreadsheet-friendly export with columns for title, trigger, replacement, and group.",
+    ),
+    "tsv": (
+        "",
+        "Tab-separated spreadsheet export with the same columns and formula-injection protection as CSV.",
     ),
     "macOSTextReplacement": (
         " (`.plist`)",

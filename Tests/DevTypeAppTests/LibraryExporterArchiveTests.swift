@@ -579,4 +579,88 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertEqual(importedSnippets.map(\.triggerKeyword), ["omw", "omw!"])
         XCTAssertEqual(importedSnippets.map(\.replacementText), ["On my way!", "On my way!"])
     }
+
+    func testCompetitorAndTSVChoicesWriteAndRoundTrip() throws {
+        XCTAssertEqual(LibraryExporter.Choice.textExpander.fileExtension, "textexpander")
+        XCTAssertEqual(LibraryExporter.Choice.raycastJSON.fileExtension, "json")
+        XCTAssertEqual(LibraryExporter.Choice.raycastJSON.contentType, .json)
+        XCTAssertEqual(LibraryExporter.Choice.alfred.fileExtension, "alfredsnippets")
+        XCTAssertEqual(LibraryExporter.Choice.tsv.fileExtension, "tsv")
+        XCTAssertEqual(LibraryExporter.Choice.tsv.contentType, .tabSeparatedText)
+
+        let group = SnippetGroup(
+            name: "Portable",
+            snippets: [
+                SnippetModel(
+                    title: "Greeting",
+                    triggerKeyword: ";hi",
+                    replacementText: "Hello {{clipboard}} {{cursor}}"
+                )
+            ]
+        )
+
+        let teURL = root.appendingPathComponent("export.textexpander")
+        try LibraryExporter.write(choice: .textExpander, groups: [group], to: teURL)
+        XCTAssertEqual(try TEImporter.importFrom(teURL).snippetCount, 1)
+
+        let rcURL = root.appendingPathComponent("export-raycast.json")
+        try LibraryExporter.write(choice: .raycastJSON, groups: [group], to: rcURL)
+        XCTAssertEqual(try RaycastJSONImporter.importFile(rcURL).snippetCount, 1)
+
+        let alfredURL = root.appendingPathComponent("export.alfredsnippets")
+        try LibraryExporter.write(choice: .alfred, groups: [group], to: alfredURL)
+        XCTAssertEqual(try AlfredImporter.importArchive(alfredURL).snippetCount, 1)
+
+        let tsvURL = root.appendingPathComponent("export.tsv")
+        try LibraryExporter.write(choice: .tsv, groups: [group], to: tsvURL)
+        XCTAssertEqual(try CSVImporter.importFile(tsvURL).snippetCount, 1)
+    }
+
+    func testLossyFormatNoticeDistinguishesTranslatableAndUntranslatableMacros() {
+        let loc = LocalizationManager()
+
+        let translatableGroups = [
+            SnippetGroup(name: "Translatable", snippets: [
+                SnippetModel(
+                    title: "Today",
+                    triggerKeyword: ";today",
+                    replacementText: "Date: {{date:yyyy-MM-dd}} {{clipboard}} {{cursor}}"
+                )
+            ])
+        ]
+        for choice in [
+            LibraryExporter.Choice.espansoYAML,
+            .espansoDirectory,
+            .textExpander,
+            .raycastJSON,
+            .alfred
+        ] {
+            XCTAssertNil(
+                LibraryExporter.lossyFormatNotice(for: choice, groups: translatableGroups, loc: loc),
+                "Expected no false-positive macro loss notice for fully translatable macros in \(choice)"
+            )
+        }
+
+        let untranslatableGroups = [
+            SnippetGroup(name: "Advanced", snippets: [
+                SnippetModel(
+                    title: "Calc",
+                    triggerKeyword: ";calc",
+                    replacementText: "Total: {{calc:2+2}} %counter:id=num%"
+                )
+            ])
+        ]
+        for choice in [
+            LibraryExporter.Choice.espansoYAML,
+            .textExpander,
+            .raycastJSON,
+            .alfred,
+            .tsv
+        ] {
+            let notice = LibraryExporter.lossyFormatNotice(for: choice, groups: untranslatableGroups, loc: loc)
+            XCTAssertNotNil(notice, "Expected macro loss notice for \(choice)")
+            XCTAssertTrue(notice?.contains("{{calc}}") == true)
+            XCTAssertTrue(notice?.contains("%counter") == true)
+        }
+    }
 }
