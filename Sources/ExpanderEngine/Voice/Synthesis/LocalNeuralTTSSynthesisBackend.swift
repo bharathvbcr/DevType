@@ -32,12 +32,21 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
     private let localeProvider: @Sendable () -> Locale
     private let synthesisTimeout: TimeInterval
 
+    private enum PlaybackPhase {
+        case idle
+        case synthesizing
+        case pausedBeforePlayback
+        case playing
+    }
+
     private var eventHandler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
     private var activeGeneration: SessionGeneration?
     private var activeSequence: UInt64 = 0
     private var activeTask: Task<Void, Never>?
     private var activeSessionID: VoiceSessionID?
     private var activeSynthesizer: (any SpeechSynthesizer)?
+    private var playbackPhase: PlaybackPhase = .idle
+    private var resumeContinuation: CheckedContinuation<Void, Error>?
 
     public init(
         registry: SynthesisProviderRegistry = .shared,
@@ -53,6 +62,15 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         self.voiceProvider = voiceProvider
         self.localeProvider = localeProvider
         self.synthesisTimeout = max(1.0, synthesisTimeout)
+    }
+
+    deinit {
+        let pendingContinuation: CheckedContinuation<Void, Error>? = lock.withLock {
+            let current = resumeContinuation
+            resumeContinuation = nil
+            return current
+        }
+        pendingContinuation?.resume(throwing: CancellationError())
     }
 
     public var activeProviderDescriptor: SynthesisProviderDescriptor {
@@ -122,12 +140,18 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         let deadline = Date().addingTimeInterval(synthesisTimeout)
 
         // Recorded before the task exists: it stops at once if this is not the current generation.
-        lock.withLock {
+        let supersededContinuation: CheckedContinuation<Void, Error>? = lock.withLock {
+            let previousContinuation = resumeContinuation
             activeGeneration = generation
             activeSequence = 0
+            activeTask = nil
             activeSessionID = sessionID
             activeSynthesizer = nil
+            playbackPhase = .synthesizing
+            resumeContinuation = nil
+            return previousContinuation
         }
+        supersededContinuation?.resume(throwing: CancellationError())
         let task = Task { [weak self] in
             guard let self else { return }
             await self.runSynthesis(
@@ -157,41 +181,103 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
     }
 
     public func pause() -> Bool {
-        let currentGeneration = lock.withLock { activeGeneration }
-        guard let currentGeneration else { return false }
-        guard player.pause() else { return false }
-        emit(.didPause, for: currentGeneration, clearTracking: false)
-        return true
+        enum PauseOutcome {
+            case handled
+            case ignored
+            case delegateToPlayer(SessionGeneration)
+        }
+
+        let outcome: PauseOutcome = lock.withLock {
+            guard let currentGeneration = activeGeneration else {
+                return .ignored
+            }
+            switch playbackPhase {
+            case .synthesizing:
+                playbackPhase = .pausedBeforePlayback
+                _ = emitLocked(.didPause, for: currentGeneration, clearTracking: false)
+                return .handled
+            case .pausedBeforePlayback, .idle:
+                return .ignored
+            case .playing:
+                return .delegateToPlayer(currentGeneration)
+            }
+        }
+
+        switch outcome {
+        case .handled:
+            return true
+        case .ignored:
+            return false
+        case .delegateToPlayer(let currentGeneration):
+            guard player.pause() else { return false }
+            emit(.didPause, for: currentGeneration, clearTracking: false)
+            return true
+        }
     }
 
     public func resume() -> Bool {
-        let currentGeneration = lock.withLock { activeGeneration }
-        guard let currentGeneration else { return false }
-        guard player.resume() else { return false }
-        emit(.didContinue, for: currentGeneration, clearTracking: false)
-        return true
+        enum ResumeOutcome {
+            case handled(CheckedContinuation<Void, Error>?)
+            case ignored
+            case delegateToPlayer(SessionGeneration)
+        }
+
+        let outcome: ResumeOutcome = lock.withLock {
+            guard let currentGeneration = activeGeneration else {
+                return .ignored
+            }
+            switch playbackPhase {
+            case .pausedBeforePlayback:
+                playbackPhase = .synthesizing
+                let continuation = resumeContinuation
+                resumeContinuation = nil
+                _ = emitLocked(.didContinue, for: currentGeneration, clearTracking: false)
+                return .handled(continuation)
+            case .synthesizing, .idle:
+                return .ignored
+            case .playing:
+                return .delegateToPlayer(currentGeneration)
+            }
+        }
+
+        switch outcome {
+        case .handled(let continuation):
+            continuation?.resume()
+            return true
+        case .ignored:
+            return false
+        case .delegateToPlayer(let currentGeneration):
+            guard player.resume() else { return false }
+            emit(.didContinue, for: currentGeneration, clearTracking: false)
+            return true
+        }
     }
 
     @discardableResult
     public func stopImmediately() -> Bool {
-        let (task, sessionID, synthesizer, hadActive): (
+        let (task, sessionID, synthesizer, continuation, hadActive): (
             Task<Void, Never>?,
             VoiceSessionID?,
             (any SpeechSynthesizer)?,
+            CheckedContinuation<Void, Error>?,
             Bool
         ) = lock.withLock {
             let hadWork = activeGeneration != nil || activeTask != nil
             let currentTask = activeTask
             let currentSessionID = activeSessionID
             let currentSynthesizer = activeSynthesizer
+            let currentContinuation = resumeContinuation
             activeGeneration = nil
             activeSequence = 0
             activeTask = nil
             activeSessionID = nil
             activeSynthesizer = nil
-            return (currentTask, currentSessionID, currentSynthesizer, hadWork)
+            playbackPhase = .idle
+            resumeContinuation = nil
+            return (currentTask, currentSessionID, currentSynthesizer, currentContinuation, hadWork)
         }
 
+        continuation?.resume(throwing: CancellationError())
         task?.cancel()
         if let sessionID, let synthesizer {
             Task {
@@ -275,6 +361,18 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
 
         guard isCurrentGeneration(generation), !Task.isCancelled else { return }
 
+        do {
+            try await waitUntilReadyForPlayback(for: generation)
+        } catch is CancellationError {
+            emit(.didCancel, for: generation, clearTracking: true)
+            return
+        } catch {
+            emit(.didFail(.localTTSUnavailable), for: generation, clearTracking: true)
+            return
+        }
+
+        guard isCurrentGeneration(generation), !Task.isCancelled else { return }
+
         emit(.didStart, for: generation, clearTracking: false)
         emit(.willSpeak(utf16Location: 0, utf16Length: 0), for: generation, clearTracking: false)
 
@@ -309,26 +407,104 @@ public final class LocalNeuralTTSSynthesisBackend: SpeechSynthesizingBackend, @u
         lock.withLock { activeGeneration == generation }
     }
 
+    private func waitUntilReadyForPlayback(for generation: SessionGeneration) async throws {
+        while true {
+            try Task.checkCancellation()
+            let shouldWait: Bool = lock.withLock {
+                guard activeGeneration == generation else {
+                    return false
+                }
+                switch playbackPhase {
+                case .synthesizing:
+                    playbackPhase = .playing
+                    return false
+                case .pausedBeforePlayback:
+                    return true
+                case .playing, .idle:
+                    return false
+                }
+            }
+            if !shouldWait {
+                return
+            }
+
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    let immediateResult: Result<Void, Error>? = lock.withLock {
+                        guard activeGeneration == generation, !Task.isCancelled else {
+                            return .failure(CancellationError())
+                        }
+                        switch playbackPhase {
+                        case .pausedBeforePlayback:
+                            resumeContinuation = continuation
+                            return nil
+                        case .synthesizing, .playing:
+                            return .success(())
+                        case .idle:
+                            return .failure(CancellationError())
+                        }
+                    }
+                    if let immediateResult {
+                        continuation.resume(with: immediateResult)
+                    }
+                }
+            } onCancel: {
+                self.cancelPendingResumeContinuation()
+            }
+        }
+    }
+
+    private func cancelPendingResumeContinuation() {
+        let pendingContinuation: CheckedContinuation<Void, Error>? = lock.withLock {
+            let current = resumeContinuation
+            resumeContinuation = nil
+            return current
+        }
+        pendingContinuation?.resume(throwing: CancellationError())
+    }
+
     private func emit(
         _ event: SpeechSynthesisDelegateEvent,
         for generation: SessionGeneration,
         clearTracking: Bool
     ) {
-        lock.withLock {
-            guard activeGeneration == generation, let handler = eventHandler else { return }
+        let pendingContinuation = lock.withLock {
+            emitLocked(event, for: generation, clearTracking: clearTracking)
+        }
+        pendingContinuation?.resume(throwing: CancellationError())
+    }
+
+    private func emitLocked(
+        _ event: SpeechSynthesisDelegateEvent,
+        for generation: SessionGeneration,
+        clearTracking: Bool
+    ) -> CheckedContinuation<Void, Error>? {
+        guard activeGeneration == generation else { return nil }
+        let handler = eventHandler
+        var sequence: UInt64 = 0
+        if handler != nil {
             activeSequence &+= 1
-            let sequence = activeSequence
-            if clearTracking {
-                activeGeneration = nil
-                activeSequence = 0
-                activeTask = nil
-                activeSessionID = nil
-                activeSynthesizer = nil
-            }
+            sequence = activeSequence
+        }
+        let pendingContinuation: CheckedContinuation<Void, Error>?
+        if clearTracking {
+            pendingContinuation = resumeContinuation
+            resumeContinuation = nil
+            playbackPhase = .idle
+            activeGeneration = nil
+            activeSequence = 0
+            activeTask = nil
+            activeSessionID = nil
+            activeSynthesizer = nil
+        } else {
+            pendingContinuation = nil
+        }
+        if let handler {
             deliveryQueue.async {
                 handler(generation, sequence, event)
             }
         }
+        return pendingContinuation
     }
 
     private static func mapFailure(_ failure: VoiceFailure?) -> SpeechSynthesisFailure {
