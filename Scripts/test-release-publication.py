@@ -462,6 +462,7 @@ class PublicationTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -629,6 +630,7 @@ class PublicationTests(unittest.TestCase):
         head_commit = self.git("rev-parse", "HEAD")
         suites = [
             "AuditBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FollowThroughBenchmarkTests",
             "LocalAITransformBenchmarkTests",

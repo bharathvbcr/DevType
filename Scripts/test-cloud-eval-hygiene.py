@@ -42,8 +42,8 @@ class CloudEvalHygieneTests(unittest.TestCase):
             "org-1234567890abcdef1234",
         ]
         for sample in samples:
-            issues = HYGIENE.scan_text_for_secrets(sample, "test-artifact")
-            self.assertTrue(issues, f"expected secret scanner to flag: {sample}")
+            issues = HYGIENE.find_forbidden_content_issues(sample, "test-artifact")
+            self.assertTrue(issues, f"expected forbidden content scanner to flag: {sample}")
 
     def test_cassette_validator_rejects_forbidden_headers_and_real_domains(self) -> None:
         with tempfile.TemporaryDirectory(prefix="devtype-cassette-test-") as tmp:
