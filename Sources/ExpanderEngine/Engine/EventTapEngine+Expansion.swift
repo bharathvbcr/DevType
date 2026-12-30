@@ -282,12 +282,7 @@ extension EventTapEngine {
 
         let lookup = matchSnapshot.nestedResolver.lookup
 
-        let nestedBudget = MacroParser.NestedSnippetBudget()
-        let nestedResolved = MacroRenderer.resolveMustacheNested(
-            MacroParser.resolveNested(snippet.replacementText, lookup: lookup, budget: nestedBudget),
-            lookup: lookup,
-            budget: nestedBudget
-        )
+        let nestedResolved = NestedSnippetResolver.resolve(snippet.replacementText, lookup: lookup)
         let selectedText: String
         if MacroRenderer.referencesSelection(inResolvedContent: nestedResolved, captures: captures),
            env.isSelectionCachingEnabled(),
@@ -297,33 +292,23 @@ extension EventTapEngine {
         } else {
             selectedText = ""
         }
-        let scriptCommands: [ScriptCommandDescriptor]
-        switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
-        case .none:
-            scriptCommands = []
-        case .run(let commands):
-            scriptCommands = commands
-        case .refusedNestedExecutable:
+        let scriptPlan: ScriptMacroExecutionCoordinator.PreparedPlan
+        switch scriptExecutionCoordinator.prepare(
+            snippet: snippet,
+            nestedResolved: nestedResolved
+        ) {
+        case .success(let plan):
+            scriptPlan = plan
+        case .failure(let failure):
             refuseAfterSwallow(
-                reason: "Shell/script macro comes from a nested snippet",
+                reason: failure.diagnosticReason,
                 drop: .renderFailed,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 trace: trace
             )
-            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.nested")
+            notifyScriptMacroHint(titleKey: failure.toastTitleKey, messageKey: failure.messageKey)
             return
-        }
-        if !scriptCommands.isEmpty {
-            guard validateScriptExecutionAllowed(
-                snippet: snippet,
-                commands: scriptCommands,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            ) else {
-                return
-            }
         }
 
         let needsClipboard = MacroRenderer.referencesClipboard(inResolvedContent: nestedResolved, captures: captures)
@@ -340,7 +325,7 @@ extension EventTapEngine {
         // Defer clipboard macro rendering until after `BoardHoldOff.untilFree` completes inside
         // `TextInjectionPipeline.injectOnMain`, so back-to-back expansions never read DevType's
         // own in-flight paste payload.
-        if needsClipboard, !hasFillIn, scriptCommands.isEmpty {
+        if needsClipboard, !hasFillIn, !scriptPlan.hasExecutableCommands {
             finishDeferredClipboardInject(
                 snippet: snippet,
                 triggerUTF16Length: triggerUTF16Length,
@@ -460,18 +445,16 @@ extension EventTapEngine {
                                 }
                                 // Double-arm quiescence on panel close (panel Return must not abort).
                                 let postPanel = self.inputClock.arm()
-                                if !scriptCommands.isEmpty {
-                                    let activeExecution = Self.activeScriptExecution(
-                                        for: nestedResolved,
-                                        approvedCommands: scriptCommands,
+                                if scriptPlan.hasExecutableCommands {
+                                    let activeExecution = self.scriptExecutionCoordinator.activeExecution(
+                                        for: scriptPlan,
                                         fillValues: values
                                     )
-                                    if !activeExecution.commands.isEmpty {
+                                    if !activeExecution.isEmpty {
                                         self.executeScriptMacrosAndInject(
                                             snippet: snippet,
-                                            commands: activeExecution.commands,
+                                            plan: scriptPlan,
                                             fillValues: values,
-                                            fillInputs: activeExecution.fillInputs,
                                             lookup: lookup,
                                             clipboardSnapshot: clipboardSnapshot,
                                             renderContext: renderContext,
@@ -525,10 +508,10 @@ extension EventTapEngine {
             return
         }
 
-        if !scriptCommands.isEmpty {
+        if scriptPlan.hasExecutableCommands {
             executeScriptMacrosAndInject(
                 snippet: snippet,
-                commands: scriptCommands,
+                plan: scriptPlan,
                 fillValues: [:],
                 lookup: lookup,
                 clipboardSnapshot: clipboardSnapshot,
@@ -1414,51 +1397,6 @@ extension EventTapEngine {
         }
     }
 
-    /// Validates policy and per-snippet SHA-256 trust before any subprocess is spawned.
-    private func validateScriptExecutionAllowed(
-        snippet: SnippetModel,
-        commands: [ScriptCommandDescriptor],
-        erasePlan: ErasePlan,
-        swallowed: SwallowedKey,
-        trace: ExpansionTraceRecorder? = nil
-    ) -> Bool {
-        if snippet.isSecret {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are blocked in secret snippets",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
-            return false
-        }
-        guard ScriptMacroPreferences.isEnabled() else {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are disabled in Preferences",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
-            return false
-        }
-        guard let hash = ScriptMacroExtractor.contentHash(for: commands),
-              ScriptTrustLedger.shared.isApproved(snippetID: snippet.id, contentHash: hash) else {
-            refuseAfterSwallow(
-                reason: "Shell/script macro requires approval",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
-            return false
-        }
-        return true
-    }
-
     /// Records refuse and reinjects the swallowed key while `isExpanding` still suppresses rematch.
     ///
     /// The one owner of "a matched expansion was abandoned after the claim": `drop` is required,
@@ -1645,14 +1583,12 @@ extension EventTapEngine {
         approvedCommands: [ScriptCommandDescriptor],
         fillValues: [Int: String]
     ) -> (commands: [ScriptCommandDescriptor], fillInputs: [String: String]) {
-        guard !approvedCommands.isEmpty else { return ([], [:]) }
-        let approvedSet = Set(approvedCommands)
-        let tokens = MacroParser.parse(content)
-        let activeCommands = MacroParser.activeScriptCommands(in: tokens, fillValues: fillValues)
-            .filter { approvedSet.contains($0) }
-        guard !activeCommands.isEmpty else { return ([], [:]) }
-        let activeInputs = MacroParser.activeFillInputs(in: tokens, fillValues: fillValues)
-        return (activeCommands, activeInputs)
+        let active = ScriptMacroExecutionCoordinator.activeExecution(
+            for: content,
+            approvedCommands: approvedCommands,
+            fillValues: fillValues
+        )
+        return (active.commands, active.fillInputs)
     }
 
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
@@ -1660,9 +1596,8 @@ extension EventTapEngine {
     /// injecting the final literal-provenance result.
     private func executeScriptMacrosAndInject(
         snippet: SnippetModel,
-        commands: [ScriptCommandDescriptor],
+        plan: ScriptMacroExecutionCoordinator.PreparedPlan,
         fillValues: [Int: String],
-        fillInputs: [String: String] = [:],
         lookup: @escaping (String) -> String?,
         clipboardSnapshot: String?,
         renderContext: MacroRenderContext,
@@ -1682,12 +1617,12 @@ extension EventTapEngine {
         // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
         endExpansion()
 
-        let timeout = ScriptMacroPreferences.timeout()
         trace?.beginScriptMacro()
-        ScriptMacroRunner.resolveAllAsync(
-            commands: commands,
-            timeout: timeout,
-            fillInputs: fillInputs
+        scriptExecutionCoordinator.execute(
+            plan: plan,
+            fillValues: fillValues,
+            baseEnvironment: renderContext.environment,
+            checkSecureInput: false
         ) { [weak self] result in
             trace?.endScriptMacro()
             guard let self else {
@@ -1699,7 +1634,7 @@ extension EventTapEngine {
                 trace?.cancel()
                 self.processingQueue.async {
                     self.refuseScriptMacroAfterRelease(
-                        reason: failure.localizationKey,
+                        reason: failure.diagnosticReason,
                         erasePlan: erasePlan,
                         swallowed: swallowed,
                         quiescence: quiescence,
@@ -1707,15 +1642,15 @@ extension EventTapEngine {
                     )
                 }
                 self.notifyScriptMacroHint(
-                    titleKey: "script.toast.failed.title",
-                    messageKey: failure.localizationKey
+                    titleKey: failure.toastTitleKey,
+                    messageKey: failure.messageKey
                 )
 
-            case .success(let outputs):
+            case .success(let scriptEnvironment):
                 self.processingQueue.async {
                     self.completeScriptMacroInject(
                         snippet: snippet,
-                        outputs: outputs,
+                        scriptEnvironment: scriptEnvironment,
                         fillValues: fillValues,
                         lookup: lookup,
                         clipboardSnapshot: clipboardSnapshot,
@@ -1740,7 +1675,7 @@ extension EventTapEngine {
 
     private func completeScriptMacroInject(
         snippet: SnippetModel,
-        outputs: [ScriptCommandDescriptor: String],
+        scriptEnvironment: MacroEnvironment,
         fillValues: [Int: String],
         lookup: @escaping (String) -> String?,
         clipboardSnapshot: String?,
@@ -1834,25 +1769,7 @@ extension EventTapEngine {
             return
         }
 
-        var outputByKey: [String: String] = [:]
-        for (descriptor, value) in outputs {
-            outputByKey["\(descriptor.kind.rawValue)\u{0}\(descriptor.command)"] = value
-        }
-
-        var scriptEnv = renderContext.environment
-        scriptEnv.scriptResolver = { kind, command in
-            let key = "\(kind.rawValue)\u{0}\(command)"
-            guard let output = outputByKey[key] else {
-                return .failure(.unapproved)
-            }
-            return .success(output)
-        }
-        let scriptContext = MacroRenderContext(
-            clipboardText: clipboardSnapshot ?? "",
-            selectedText: renderContext.selectedText,
-            now: renderContext.now,
-            environment: scriptEnv
-        )
+        let scriptContext = renderContext.withEnvironment(scriptEnvironment)
 
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
@@ -1860,7 +1777,7 @@ extension EventTapEngine {
             lookup: lookup,
             clipboardText: clipboardSnapshot,
             now: renderContext.now,
-            environment: scriptEnv,
+            environment: scriptEnvironment,
             context: scriptContext,
             caseShape: caseShape
         )
