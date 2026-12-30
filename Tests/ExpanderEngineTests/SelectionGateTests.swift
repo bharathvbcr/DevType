@@ -155,13 +155,33 @@ final class SelectionGateTests: XCTestCase {
     }
 
     /// An unknown/empty bundle ID must not accidentally match a muted entry.
-    func testEmptyFrontmostBundleIDIsNotTreatedAsMuted() {
-        let outcome = evaluate(
-            frontmostBundleID: "",
-            candidates: [candidate("text")],
-            muted: [""]
-        )
-        XCTAssertEqual(outcome.result?.text, "text")
+    /// The gate asks the store about blank IDs, so this runs against the real denylist rules.
+    func testEmptyFrontmostBundleIDIsNotTreatedAsMuted() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeSelectionGate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AppMuteStore(fileURL: dir.appendingPathComponent("muted-apps.json"))
+        store.setMode(.denylist)
+        store.addListed("")
+        store.addListed("com.example.muted")
+
+        func outcome(frontmost: String) -> SelectionReader.Outcome {
+            SelectionReader.evaluate(
+                axTrusted: true,
+                secureInputActive: false,
+                frontmostBundleID: frontmost,
+                frontmostIsOwnProcess: false,
+                focusAvailable: true,
+                candidates: [candidate("text")],
+                cached: nil,
+                now: now,
+                isMuted: { store.isMuted($0) },
+                isWeakAX: { _ in false }
+            )
+        }
+        XCTAssertEqual(outcome(frontmost: "").result?.text, "text")
+        XCTAssertEqual(outcome(frontmost: "com.example.muted").failure, .appMuted("com.example.muted"))
     }
 
     // MARK: - Blank selections are not selections
