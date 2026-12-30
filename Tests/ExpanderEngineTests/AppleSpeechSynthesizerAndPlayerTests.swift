@@ -470,7 +470,234 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         XCTAssertGreaterThan(stereo.frameLength, 0)
     }
 
+    func testStaleTaskCancellationDoesNotStopReplacementUtterance() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+
+        for _ in 0..<50 {
+            let tracker = MockPlaybackSessionTracker()
+            let firstScheduled = expectation(description: "First utterance scheduled")
+            let secondScheduled = expectation(description: "Second utterance scheduled")
+
+            let player = AVAudioSynthesisPlayer { _, _ in
+                let index = tracker.nextIndex()
+                let session = MockSynthesisAudioPlaybackSession(
+                    stopTriggersCompletionSynchronously: true,
+                    onScheduled: {
+                        if index == 0 {
+                            firstScheduled.fulfill()
+                        } else if index == 1 {
+                            secondScheduled.fulfill()
+                        }
+                    }
+                )
+                tracker.append(session)
+                return session
+            }
+
+            let firstTask = Task<Void, Error> {
+                try await player.play(audio)
+            }
+            await fulfillment(of: [firstScheduled], timeout: 10)
+
+            let secondTask = Task<Void, Error> {
+                try await player.play(audio)
+            }
+            // Cancel the superseded task concurrently with the replacement utterance starting.
+            firstTask.cancel()
+            await fulfillment(of: [secondScheduled], timeout: 10)
+
+            // Cancel again after the replacement is active; must not affect the second utterance.
+            firstTask.cancel()
+
+            guard let secondSession = tracker.session(at: 1) else {
+                XCTFail("Expected second playback session to be created")
+                return
+            }
+            XCTAssertEqual(secondSession.stopCount, 0, "Stale cancellation must not stop replacement utterance")
+
+            secondSession.triggerCompletion()
+            try await secondTask.value
+
+            do {
+                try await firstTask.value
+                XCTFail("Expected superseded first utterance to throw CancellationError")
+            } catch is CancellationError {
+                // Expected
+            }
+            XCTAssertEqual(tracker.totalPlayWhileStoppedCount, 0)
+            XCTAssertEqual(tracker.totalConcurrentAccessCount, 0)
+        }
+    }
+
+    func testStopImmediatelyWithSynchronousBufferCompletionDoesNotDeadlock() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let scheduled = expectation(description: "Playback scheduled")
+        let completionCalled = expectation(description: "onCompletion invoked")
+        let completionCount = AdapterLockedInt()
+        let completionWasCancellation = AdapterLockedBool()
+
+        let session = MockSynthesisAudioPlaybackSession(
+            stopTriggersCompletionSynchronously: true,
+            onScheduled: { scheduled.fulfill() }
+        )
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        let task = Task<Void, Error> {
+            try await player.play(audio, volume: 0.75) { error in
+                completionCount.increment()
+                if error is CancellationError {
+                    completionWasCancellation.set(true)
+                }
+                completionCalled.fulfill()
+            }
+        }
+
+        await fulfillment(of: [scheduled], timeout: 10)
+        player.stopImmediately()
+        await fulfillment(of: [completionCalled], timeout: 10)
+
+        do {
+            try await task.value
+            XCTFail("Expected stopImmediately() to cancel active playback")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        XCTAssertEqual(completionCount.value, 1)
+        XCTAssertTrue(completionWasCancellation.value)
+        XCTAssertEqual(session.stopCount, 1)
+        XCTAssertEqual(session.playWhileStoppedCount, 0)
+        XCTAssertEqual(session.concurrentAccessCount, 0)
+    }
+
+    func testSynchronousCompletionDuringScheduleDoesNotDeadlock() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let completionCount = AdapterLockedInt()
+        let session = MockSynthesisAudioPlaybackSession(
+            scheduleTriggersCompletionSynchronously: true
+        )
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        try await player.play(audio, volume: 1.0) { error in
+            XCTAssertNil(error)
+            completionCount.increment()
+        }
+
+        XCTAssertEqual(completionCount.value, 1)
+        XCTAssertEqual(session.stopCount, 1)
+        XCTAssertEqual(session.playWhileStoppedCount, 0)
+        XCTAssertEqual(session.concurrentAccessCount, 0)
+    }
+
+    func testPauseAndResumeLifecycleAndStoppedEngineSafety() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let scheduled = expectation(description: "Playback scheduled")
+        let session = MockSynthesisAudioPlaybackSession(
+            stopTriggersCompletionSynchronously: true,
+            onScheduled: { scheduled.fulfill() }
+        )
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        let task = Task<Void, Error> {
+            try await player.play(audio)
+        }
+        await fulfillment(of: [scheduled], timeout: 10)
+
+        XCTAssertTrue(player.pause())
+        XCTAssertFalse(player.pause(), "Pausing an already paused player should return false")
+        XCTAssertEqual(session.pauseCount, 1)
+
+        session.setShouldFailResume(true)
+        XCTAssertFalse(player.resume(), "Failed engine restart during resume should return false")
+
+        session.setShouldFailResume(false)
+        XCTAssertTrue(player.resume(), "Resume should succeed after prior failure rolled back to paused")
+        XCTAssertEqual(session.resumeCount, 1)
+
+        XCTAssertTrue(player.pause())
+        player.stopImmediately()
+        XCTAssertFalse(player.resume(), "Resume after stopImmediately() must not touch a stopped engine")
+
+        do {
+            try await task.value
+            XCTFail("Expected stopped playback to throw CancellationError")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        XCTAssertEqual(session.playWhileStoppedCount, 0)
+        XCTAssertEqual(session.concurrentAccessCount, 0)
+    }
+
+    func testConcurrentPlayStopPauseResumeRaceSerializesEngineLifecycle() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let tracker = MockPlaybackSessionTracker()
+        let player = AVAudioSynthesisPlayer { _, _ in
+            let session = MockSynthesisAudioPlaybackSession(
+                stopTriggersCompletionSynchronously: true,
+                lifecycleDelayMicroseconds: 50
+            )
+            tracker.append(session)
+            return session
+        }
+
+        for _ in 0..<100 {
+            let playTask = Task<Void, Error> {
+                try await player.play(audio, volume: 0.9, onCompletion: nil)
+            }
+
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    _ = player.pause()
+                    _ = player.resume()
+                }
+                group.addTask {
+                    player.setVolume(0.5)
+                    player.stopImmediately()
+                }
+                group.addTask {
+                    playTask.cancel()
+                }
+                await group.waitForAll()
+            }
+
+            player.stopImmediately()
+            _ = try? await playTask.value
+        }
+
+        player.stopImmediately()
+        XCTAssertEqual(
+            tracker.totalPlayWhileStoppedCount,
+            0,
+            "AVAudioPlayerNode.play() must never execute on a stopped engine"
+        )
+        XCTAssertEqual(
+            tracker.totalConcurrentAccessCount,
+            0,
+            "Engine lifecycle calls must be serialized"
+        )
+    }
+
     // MARK: - Helpers
+
+    private static func makeTestSynthesizedAudio() throws -> SynthesizedAudio {
+        let pcm = Data(repeating: 0, count: 64)
+        let wav = WavTestData.createWavData(fromPCM: pcm, sampleRate: 24_000, channels: 1, bitsPerSample: 16)
+        let layout = try SynthesisAudioValidator.validate(data: wav, format: .wav)
+        return SynthesizedAudio(
+            data: wav,
+            format: .wav,
+            sampleRate: layout.sampleRate,
+            channelCount: layout.channelCount,
+            bitsPerSample: layout.bitsPerSample,
+            isFloatPCM: layout.isFloatPCM,
+            pcmDataRange: layout.pcmDataRange,
+            frameCount: layout.frameCount,
+            providerID: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
+            modelVersion: "system",
+            voiceID: Self.samanthaVoice.identifier
+        )
+    }
 
     private static func makeFloatPCMBuffer(
         samples: [Float],
@@ -616,5 +843,255 @@ private final class AdapterLateBufferHolder: @unchecked Sendable {
             return callback
         }()
         handler?(buffer)
+    }
+}
+
+private final class AdapterLockedBool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = false
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
+    }
+}
+
+private final class MockPlaybackSessionTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextSessionIndex = 0
+    private var sessions: [MockSynthesisAudioPlaybackSession] = []
+
+    func nextIndex() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let index = nextSessionIndex
+        nextSessionIndex += 1
+        return index
+    }
+
+    func append(_ session: MockSynthesisAudioPlaybackSession) {
+        lock.lock()
+        sessions.append(session)
+        lock.unlock()
+    }
+
+    func session(at index: Int) -> MockSynthesisAudioPlaybackSession? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard sessions.indices.contains(index) else { return nil }
+        return sessions[index]
+    }
+
+    var totalPlayWhileStoppedCount: Int {
+        let snapshot: [MockSynthesisAudioPlaybackSession] = {
+            lock.lock()
+            defer { lock.unlock() }
+            return sessions
+        }()
+        return snapshot.reduce(0) { $0 + $1.playWhileStoppedCount }
+    }
+
+    var totalConcurrentAccessCount: Int {
+        let snapshot: [MockSynthesisAudioPlaybackSession] = {
+            lock.lock()
+            defer { lock.unlock() }
+            return sessions
+        }()
+        return snapshot.reduce(0) { $0 + $1.concurrentAccessCount }
+    }
+}
+
+private final class MockSynthesisAudioPlaybackSession: SynthesisAudioPlaybackSession, @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = false
+    private var stopped = false
+    private var inFlightLifecycleCalls = 0
+    private var completionHandler: (@Sendable () -> Void)?
+
+    private var pauseCountStorage = 0
+    private var resumeCountStorage = 0
+    private var stopCountStorage = 0
+    private var playWhileStoppedCountStorage = 0
+    private var concurrentAccessCountStorage = 0
+    private var shouldFailResumeStorage = false
+
+    let stopTriggersCompletionSynchronously: Bool
+    let scheduleTriggersCompletionSynchronously: Bool
+    let lifecycleDelayMicroseconds: UInt32
+    let onScheduled: (@Sendable () -> Void)?
+
+    init(
+        stopTriggersCompletionSynchronously: Bool = false,
+        scheduleTriggersCompletionSynchronously: Bool = false,
+        lifecycleDelayMicroseconds: UInt32 = 0,
+        onScheduled: (@Sendable () -> Void)? = nil
+    ) {
+        self.stopTriggersCompletionSynchronously = stopTriggersCompletionSynchronously
+        self.scheduleTriggersCompletionSynchronously = scheduleTriggersCompletionSynchronously
+        self.lifecycleDelayMicroseconds = lifecycleDelayMicroseconds
+        self.onScheduled = onScheduled
+    }
+
+    var pauseCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pauseCountStorage
+    }
+
+    var resumeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return resumeCountStorage
+    }
+
+    var stopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopCountStorage
+    }
+
+    var playWhileStoppedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return playWhileStoppedCountStorage
+    }
+
+    var concurrentAccessCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return concurrentAccessCountStorage
+    }
+
+    func setShouldFailResume(_ shouldFail: Bool) {
+        lock.lock()
+        shouldFailResumeStorage = shouldFail
+        lock.unlock()
+    }
+
+    func setVolume(_ volume: Float) {
+        _ = volume
+        enterLifecycle()
+        exitLifecycle()
+    }
+
+    func start() throws {
+        lock.lock()
+        running = true
+        stopped = false
+        lock.unlock()
+    }
+
+    func scheduleAndPlay(
+        buffer: AVAudioPCMBuffer,
+        onComplete: @escaping @Sendable () -> Void
+    ) {
+        _ = buffer
+        enterLifecycle()
+        defer { exitLifecycle() }
+
+        if lifecycleDelayMicroseconds > 0 {
+            usleep(lifecycleDelayMicroseconds)
+        }
+
+        let triggerNow: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if !running || stopped {
+                playWhileStoppedCountStorage += 1
+            }
+            completionHandler = onComplete
+            return scheduleTriggersCompletionSynchronously
+        }()
+
+        onScheduled?()
+        if triggerNow {
+            onComplete()
+        }
+    }
+
+    func reconnect(format: AVAudioFormat) throws {
+        _ = format
+        enterLifecycle()
+        exitLifecycle()
+    }
+
+    func pause() {
+        enterLifecycle()
+        defer { exitLifecycle() }
+
+        lock.lock()
+        pauseCountStorage += 1
+        lock.unlock()
+    }
+
+    func resume() throws {
+        enterLifecycle()
+        defer { exitLifecycle() }
+
+        if lifecycleDelayMicroseconds > 0 {
+            usleep(lifecycleDelayMicroseconds)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        if shouldFailResumeStorage {
+            throw NSError(domain: "MockSynthesisAudioPlaybackSession", code: 1)
+        }
+        if stopped || !running {
+            playWhileStoppedCountStorage += 1
+        }
+        resumeCountStorage += 1
+    }
+
+    func stop() {
+        enterLifecycle()
+        defer { exitLifecycle() }
+
+        let synchronousCompletion: (@Sendable () -> Void)? = {
+            lock.lock()
+            defer { lock.unlock() }
+            running = false
+            stopped = true
+            stopCountStorage += 1
+            guard stopTriggersCompletionSynchronously else { return nil }
+            let handler = completionHandler
+            completionHandler = nil
+            return handler
+        }()
+
+        synchronousCompletion?()
+    }
+
+    func triggerCompletion() {
+        let handler: (@Sendable () -> Void)? = {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = completionHandler
+            completionHandler = nil
+            return current
+        }()
+        handler?()
+    }
+
+    private func enterLifecycle() {
+        lock.lock()
+        inFlightLifecycleCalls += 1
+        if inFlightLifecycleCalls > 1 {
+            concurrentAccessCountStorage += 1
+        }
+        lock.unlock()
+    }
+
+    private func exitLifecycle() {
+        lock.lock()
+        inFlightLifecycleCalls -= 1
+        lock.unlock()
     }
 }

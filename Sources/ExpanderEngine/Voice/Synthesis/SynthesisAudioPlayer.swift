@@ -81,9 +81,94 @@ public extension SynthesisPlaybackEngine {
     }
 }
 
+protocol SynthesisAudioPlaybackSession: AnyObject, Sendable {
+    func setVolume(_ volume: Float)
+    func start() throws
+    /// Appends `buffer` to the queue and makes sure the node is playing.
+    func scheduleAndPlay(
+        buffer: AVAudioPCMBuffer,
+        onComplete: @escaping @Sendable () -> Void
+    ) throws
+    /// Reconnects the drained player node for buffers in `format`.
+    func reconnect(format: AVAudioFormat) throws
+    func pause()
+    func resume() throws
+    func stop()
+}
+
+private final class LiveAVAudioPlaybackSession: SynthesisAudioPlaybackSession, @unchecked Sendable {
+    private let engine: AVAudioEngine
+    private let playerNode: AVAudioPlayerNode
+
+    init(format: AVAudioFormat, volume: Float) {
+        let engine = AVAudioEngine()
+        let playerNode = AVAudioPlayerNode()
+        playerNode.volume = volume
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        self.playerNode = playerNode
+    }
+
+    func setVolume(_ volume: Float) {
+        playerNode.volume = volume
+    }
+
+    func start() throws {
+        try engine.start()
+    }
+
+    func scheduleAndPlay(
+        buffer: AVAudioPCMBuffer,
+        onComplete: @escaping @Sendable () -> Void
+    ) throws {
+        // Minutes can pass between chunks, and a device change stops the engine. Playing a node on
+        // a stopped engine raises an exception that Swift cannot catch.
+        if !engine.isRunning {
+            try engine.start()
+        }
+        playerNode.scheduleBuffer(
+            buffer,
+            at: nil,
+            options: [],
+            completionCallbackType: .dataPlayedBack
+        ) { _ in
+            onComplete()
+        }
+        playerNode.play()
+    }
+
+    func reconnect(format: AVAudioFormat) throws {
+        playerNode.stop()
+        engine.disconnectNodeOutput(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        if !engine.isRunning {
+            try engine.start()
+        }
+    }
+
+    func pause() {
+        playerNode.pause()
+    }
+
+    func resume() throws {
+        if !engine.isRunning {
+            try engine.start()
+        }
+        playerNode.play()
+    }
+
+    func stop() {
+        playerNode.stop()
+        engine.stop()
+    }
+}
+
 /// Decodes bounded in-memory WAV or PCM audio directly into `AVAudioPCMBuffer` and plays it via
 /// a single `AVAudioEngine` + `AVAudioPlayerNode` per utterance session. Zero disk persistence.
 public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
+    typealias SessionFactory = @Sendable (AVAudioFormat, Float) -> any SynthesisAudioPlaybackSession
+
     private enum PlaybackState {
         case idle
         case preparing
@@ -91,28 +176,63 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         case paused
     }
 
+    /// What a suspended caller is waiting for.
+    private enum WaitReason {
+        case resumed
+        case capacity
+        case drained
+    }
+
+    private struct Waiter {
+        let reason: WaitReason
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    /// Everything a finished or superseded session leaves to release once no lock is held.
+    private struct SessionSnapshot {
+        let session: (any SynthesisAudioPlaybackSession)?
+        let waiters: [Waiter]
+        let finish: CheckedContinuation<Void, Error>?
+    }
+
     /// Maximum buffers scheduled simultaneously on `AVAudioPlayerNode` (1 playing + 1 queued ahead).
     public static let defaultMaxQueuedBuffers = 2
 
-    private let lock = NSLock()
+    // Lock ordering: `stateLock` is always a leaf lock (never acquires `engineLock` and never
+    // invokes engine methods or external callbacks while held). `engineLock` serializes all
+    // `AVAudioEngine` / `AVAudioPlayerNode` lifecycle calls and may acquire `stateLock`.
+    private let stateLock = NSLock()
+    private let engineLock = NSLock()
+    private let completionQueue = DispatchQueue(
+        label: "com.devtype.speech.synthesisPlayer.completion",
+        qos: .userInteractive
+    )
+    private let sessionFactory: SessionFactory
     private let maxQueuedBuffers: Int
+
     private var nextSessionID: UInt64 = 0
     private var activeSessionID: UInt64?
-    private var activeEngine: AVAudioEngine?
-    private var activeNode: AVAudioPlayerNode?
+    private var activeSession: (any SynthesisAudioPlaybackSession)?
     private var activeFormat: AVAudioFormat?
     private var sessionVolume: Float = 1.0
     private var playbackState: PlaybackState = .idle
     private var pendingBufferCount = 0
-    private var isFinishingSession = false
     private var queuedStartCallbacks: [(@Sendable () -> Void)?] = []
-    private var resumeWaiters: [CheckedContinuation<Void, Error>] = []
-    private var capacityWaiters: [CheckedContinuation<Void, Error>] = []
-    private var drainWaiters: [CheckedContinuation<Void, Error>] = []
+    private var waiters: [Waiter] = []
     private var finishContinuation: CheckedContinuation<Void, Error>?
 
-    public init(maxQueuedBuffers: Int = AVAudioSynthesisPlayer.defaultMaxQueuedBuffers) {
+    public convenience init(maxQueuedBuffers: Int = AVAudioSynthesisPlayer.defaultMaxQueuedBuffers) {
+        self.init(maxQueuedBuffers: maxQueuedBuffers, sessionFactory: { format, volume in
+            LiveAVAudioPlaybackSession(format: format, volume: volume)
+        })
+    }
+
+    init(
+        maxQueuedBuffers: Int = AVAudioSynthesisPlayer.defaultMaxQueuedBuffers,
+        sessionFactory: @escaping SessionFactory
+    ) {
         self.maxQueuedBuffers = max(1, maxQueuedBuffers)
+        self.sessionFactory = sessionFactory
     }
 
     /// Converts validated in-memory `SynthesizedAudio` bytes into an `AVAudioPCMBuffer` without
@@ -299,9 +419,14 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         onCompletion: (@Sendable (Error?) -> Void)?
     ) async throws {
         do {
-            try beginQueuedSession(volume: volume)
-            try await enqueueChunk(audio, volume: volume, onPlaybackStarted: nil)
-            try await finishQueuedSession()
+            let sessionID = try beginSession(volume: volume)
+            do {
+                try await enqueue(audio, sessionID: sessionID, onPlaybackStarted: nil)
+                try await finish(sessionID: sessionID)
+            } catch {
+                teardownSession(expectedID: sessionID, error: error)
+                throw error
+            }
             onCompletion?(nil)
         } catch {
             onCompletion?(error)
@@ -310,18 +435,7 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
     }
 
     public func beginQueuedSession(volume: Float) throws {
-        stopImmediately()
-        try Task.checkCancellation()
-
-        lock.lock()
-        nextSessionID &+= 1
-        activeSessionID = nextSessionID
-        sessionVolume = Self.clampedVolume(volume)
-        playbackState = .preparing
-        pendingBufferCount = 0
-        isFinishingSession = false
-        queuedStartCallbacks.removeAll()
-        lock.unlock()
+        _ = try beginSession(volume: volume)
     }
 
     public func enqueueChunk(
@@ -329,327 +443,80 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         volume: Float,
         onPlaybackStarted: (@Sendable () -> Void)?
     ) async throws {
-        try Task.checkCancellation()
-        let decodedBuffer = try Self.makePCMBuffer(from: audio)
         _ = volume
-
-        while true {
-            try Task.checkCancellation()
-
-            let sessionID: UInt64? = {
-                lock.lock()
-                defer { lock.unlock() }
-                return activeSessionID
-            }()
-            guard let sessionID else {
-                throw CancellationError()
-            }
-
-            try await waitWhilePaused(sessionID: sessionID)
-            try await waitForQueueCapacity(sessionID: sessionID)
-            try Task.checkCancellation()
-
-            let snapshot: (
-                active: Bool,
-                paused: Bool,
-                engine: AVAudioEngine?,
-                node: AVAudioPlayerNode?,
-                format: AVAudioFormat?,
-                volume: Float
-            ) = {
-                lock.lock()
-                defer { lock.unlock() }
-                guard activeSessionID == sessionID else {
-                    return (false, false, nil, nil, nil, 1.0)
-                }
-                return (
-                    true,
-                    playbackState == .paused,
-                    activeEngine,
-                    activeNode,
-                    activeFormat,
-                    sessionVolume
-                )
-            }()
-
-            guard snapshot.active else {
-                throw CancellationError()
-            }
-            if snapshot.paused {
-                continue
-            }
-
-            if snapshot.engine == nil {
-                let engine = AVAudioEngine()
-                let playerNode = AVAudioPlayerNode()
-                playerNode.volume = snapshot.volume
-                engine.attach(playerNode)
-                engine.connect(playerNode, to: engine.mainMixerNode, format: decodedBuffer.format)
-
-                do {
-                    try engine.start()
-                } catch {
-                    engine.stop()
-                    teardownSession(expectedID: sessionID, error: nil)
-                    throw VoiceFailure(
-                        stage: .synthesis,
-                        code: .audioEncodingFailed,
-                        providerID: audio.providerID,
-                        retryClass: .afterUserAction,
-                        artifactState: .absent,
-                        redactedDetail: "AVAudioEngine failed to start for synthesis playback"
-                    )
-                }
-
-                let activated: Bool = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard activeSessionID == sessionID, !Task.isCancelled else {
-                        return false
-                    }
-                    activeEngine = engine
-                    activeNode = playerNode
-                    activeFormat = decodedBuffer.format
-                    playbackState = .playing
-                    pendingBufferCount = 1
-                    return true
-                }()
-
-                guard activated else {
-                    playerNode.stop()
-                    engine.stop()
-                    throw CancellationError()
-                }
-
-                playerNode.scheduleBuffer(
-                    decodedBuffer,
-                    at: nil,
-                    options: [],
-                    completionCallbackType: .dataPlayedBack
-                ) { [weak self] _ in
-                    self?.handleBufferCompleted(for: sessionID)
-                }
-                playerNode.play()
-                onPlaybackStarted?()
-                return
-            }
-
-            guard let engine = snapshot.engine,
-                  let node = snapshot.node,
-                  let currentFormat = snapshot.format else {
-                throw CancellationError()
-            }
-
-            let bufferToSchedule: AVAudioPCMBuffer
-            if Self.formatsMatch(decodedBuffer.format, currentFormat) {
-                bufferToSchedule = decodedBuffer
-            } else if let converted = try? Self.convertPCMBuffer(decodedBuffer, to: currentFormat) {
-                bufferToSchedule = converted
-            } else {
-                try await waitForDrain(sessionID: sessionID)
-                try await waitWhilePaused(sessionID: sessionID)
-                try Task.checkCancellation()
-
-                let stillActive: Bool = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    return activeSessionID == sessionID && activeEngine === engine && activeNode === node
-                }()
-                guard stillActive else {
-                    throw CancellationError()
-                }
-
-                node.stop()
-                engine.disconnectNodeOutput(node)
-                engine.connect(node, to: engine.mainMixerNode, format: decodedBuffer.format)
-                if !engine.isRunning {
-                    do {
-                        try engine.start()
-                    } catch {
-                        teardownSession(expectedID: sessionID, error: nil)
-                        throw VoiceFailure(
-                            stage: .synthesis,
-                            code: .audioEncodingFailed,
-                            providerID: audio.providerID,
-                            retryClass: .afterUserAction,
-                            artifactState: .absent,
-                            redactedDetail: "AVAudioEngine failed to restart after chunk format change"
-                        )
-                    }
-                }
-                lock.lock()
-                if activeSessionID == sessionID {
-                    activeFormat = decodedBuffer.format
-                }
-                lock.unlock()
-                bufferToSchedule = decodedBuffer
-            }
-
-            enum ScheduleDecision {
-                case cancelled
-                case retryPaused
-                case schedule(startImmediately: Bool)
-            }
-
-            let decision: ScheduleDecision = {
-                lock.lock()
-                defer { lock.unlock() }
-                guard activeSessionID == sessionID, !Task.isCancelled else {
-                    return .cancelled
-                }
-                if playbackState == .paused {
-                    return .retryPaused
-                }
-                let startImmediately = (pendingBufferCount == 0)
-                pendingBufferCount += 1
-                if !startImmediately {
-                    queuedStartCallbacks.append(onPlaybackStarted)
-                }
-                return .schedule(startImmediately: startImmediately)
-            }()
-
-            switch decision {
-            case .cancelled:
-                throw CancellationError()
-            case .retryPaused:
-                continue
-            case .schedule(let startImmediately):
-                node.scheduleBuffer(
-                    bufferToSchedule,
-                    at: nil,
-                    options: [],
-                    completionCallbackType: .dataPlayedBack
-                ) { [weak self] _ in
-                    self?.handleBufferCompleted(for: sessionID)
-                }
-                if startImmediately {
-                    if !node.isPlaying && engine.isRunning {
-                        node.play()
-                    }
-                    onPlaybackStarted?()
-                }
-                return
-            }
-        }
+        let sessionID = currentSessionID()
+        // Checked after the read: a superseded caller is cancelled before its successor's session
+        // opens, so it can never enqueue into that session.
+        try Task.checkCancellation()
+        guard let sessionID else { throw CancellationError() }
+        try await enqueue(audio, sessionID: sessionID, onPlaybackStarted: onPlaybackStarted)
     }
 
     public func finishQueuedSession() async throws {
+        let sessionID = currentSessionID()
         try Task.checkCancellation()
-
-        let immediateState: (sessionID: UInt64?, engine: AVAudioEngine?, node: AVAudioPlayerNode?, drained: Bool) = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard let sessionID = activeSessionID else {
-                return (nil, nil, nil, true)
-            }
-            if pendingBufferCount == 0 {
-                let engine = activeEngine
-                let node = activeNode
-                clearSessionStateLocked()
-                return (sessionID, engine, node, true)
-            }
-            return (sessionID, nil, nil, false)
-        }()
-
-        if immediateState.drained {
-            immediateState.node?.stop()
-            immediateState.engine?.stop()
-            return
-        }
-
-        guard let sessionID = immediateState.sessionID else { return }
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let finishedSnapshot: (engine: AVAudioEngine?, node: AVAudioPlayerNode?, outcome: Result<Void, Error>?) = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    if Task.isCancelled || activeSessionID != sessionID {
-                        return (nil, nil, .failure(CancellationError()))
-                    }
-                    if pendingBufferCount == 0 {
-                        let engine = activeEngine
-                        let node = activeNode
-                        clearSessionStateLocked()
-                        return (engine, node, .success(()))
-                    }
-                    isFinishingSession = true
-                    finishContinuation = continuation
-                    return (nil, nil, nil)
-                }()
-
-                if let outcome = finishedSnapshot.outcome {
-                    finishedSnapshot.node?.stop()
-                    finishedSnapshot.engine?.stop()
-                    continuation.resume(with: outcome)
-                }
-            }
-        } onCancel: {
-            self.teardownSession(expectedID: sessionID, error: CancellationError())
-        }
+        guard let sessionID else { return }
+        try await finish(sessionID: sessionID)
     }
 
     @discardableResult
     public func pause() -> Bool {
-        let node: AVAudioPlayerNode? = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard playbackState == .playing, let currentNode = activeNode else {
-                return nil
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let (accepted, session): (Bool, (any SynthesisAudioPlaybackSession)?) = withState {
+            switch playbackState {
+            case .preparing, .playing:
+                // Before the first buffer there is no node to pause; `enqueue` honours the state.
+                playbackState = .paused
+                return (true, activeSession)
+            case .idle, .paused:
+                return (false, nil)
             }
-            playbackState = .paused
-            return currentNode
-        }()
-        guard let node else { return false }
-        node.pause()
-        return true
+        }
+        session?.pause()
+        return accepted
     }
 
     @discardableResult
     public func resume() -> Bool {
-        let snapshot: (AVAudioEngine, AVAudioPlayerNode, [CheckedContinuation<Void, Error>])? = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard playbackState == .paused,
-                  let currentEngine = activeEngine,
-                  let currentNode = activeNode else {
-                return nil
-            }
-            playbackState = .playing
-            let waiters = resumeWaiters
-            resumeWaiters.removeAll()
-            return (currentEngine, currentNode, waiters)
-        }()
-        guard let (engine, node, waiters) = snapshot else { return false }
-        if !engine.isRunning {
-            do {
-                try engine.start()
-            } catch {
-                lock.lock()
-                if activeNode === node {
-                    playbackState = .paused
-                }
-                lock.unlock()
-                for waiter in waiters {
-                    waiter.resume(throwing: CancellationError())
-                }
-                return false
-            }
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let paused: (id: UInt64, session: (any SynthesisAudioPlaybackSession)?)? = withState {
+            guard playbackState == .paused, let sessionID = activeSessionID else { return nil }
+            return (sessionID, activeSession)
         }
-        node.play()
-        for waiter in waiters {
-            waiter.resume()
+        guard let paused else { return false }
+
+        do {
+            try paused.session?.resume()
+        } catch {
+            // Still paused, so waiting callers stay parked and a later resume can succeed.
+            return false
+        }
+
+        let woken: [Waiter] = withState {
+            guard activeSessionID == paused.id else { return [] }
+            playbackState = paused.session == nil ? .preparing : .playing
+            return takeUnblockedWaitersLocked()
+        }
+        for waiter in woken {
+            waiter.continuation.resume()
         }
         return true
     }
 
     public func setVolume(_ volume: Float) {
         let clamped = Self.clampedVolume(volume)
-        lock.lock()
-        sessionVolume = clamped
-        let node = activeNode
-        lock.unlock()
-        node?.volume = clamped
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let session = withState { () -> (any SynthesisAudioPlaybackSession)? in
+            sessionVolume = clamped
+            return activeSession
+        }
+        session?.setVolume(clamped)
     }
 
     public func stop() async {
@@ -660,94 +527,158 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         teardownSession(expectedID: nil, error: CancellationError())
     }
 
-    // MARK: - Private Session Coordination
+    // MARK: - Session Lifecycle
 
-    private func waitWhilePaused(sessionID: UInt64) async throws {
-        let needsWait: Bool = {
-            lock.lock()
-            defer { lock.unlock() }
-            return activeSessionID == sessionID && playbackState == .paused
-        }()
-        guard needsWait else { return }
+    /// Displaces any active session. The cancellation check and the takeover share one critical
+    /// section, so a cancelled caller can never displace the session that replaced it.
+    private func beginSession(volume: Float) throws -> UInt64 {
+        let (sessionID, displaced): (UInt64, SessionSnapshot?) = try withState {
+            try Task.checkCancellation()
+            let displaced = takeSessionLocked()
+            nextSessionID &+= 1
+            activeSessionID = nextSessionID
+            sessionVolume = Self.clampedVolume(volume)
+            playbackState = .preparing
+            return (nextSessionID, displaced)
+        }
+        if let displaced {
+            release(displaced, error: CancellationError())
+        }
+        return sessionID
+    }
 
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let immediateOutcome: Result<Void, Error>? = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    if Task.isCancelled || activeSessionID != sessionID {
-                        return .failure(CancellationError())
-                    }
-                    if playbackState != .paused {
-                        return .success(())
-                    }
-                    resumeWaiters.append(continuation)
-                    return nil
-                }()
-                if let immediateOutcome {
-                    continuation.resume(with: immediateOutcome)
+    private func enqueue(
+        _ audio: SynthesizedAudio,
+        sessionID: UInt64,
+        onPlaybackStarted: (@Sendable () -> Void)?
+    ) async throws {
+        let decoded = try Self.makePCMBuffer(from: audio)
+        // Started but not yet visible to pause, stop or volume changes.
+        var unpublished: (any SynthesisAudioPlaybackSession)?
+        defer { unpublished?.stop() }
+
+        while true {
+            try await wait(for: .resumed, sessionID: sessionID)
+            try await wait(for: .capacity, sessionID: sessionID)
+            try Task.checkCancellation()
+
+            let current: (format: AVAudioFormat?, volume: Float)? = withState {
+                activeSessionID == sessionID ? (activeFormat, sessionVolume) : nil
+            }
+            guard let current else { throw CancellationError() }
+
+            var buffer = decoded
+            var needsReconnect = false
+            if let format = current.format {
+                if let converted = try? Self.convertPCMBuffer(decoded, to: format) {
+                    buffer = converted
+                } else {
+                    needsReconnect = true
+                    try await wait(for: .drained, sessionID: sessionID)
+                }
+            } else if unpublished == nil {
+                let session = sessionFactory(decoded.format, current.volume)
+                unpublished = session
+                do {
+                    try session.start()
+                } catch {
+                    throw Self.engineFailure(providerID: audio.providerID)
                 }
             }
-        } onCancel: {
-            self.teardownSession(expectedID: sessionID, error: CancellationError())
+
+            let startsNow: Bool?
+            do {
+                startsNow = try schedule(
+                    buffer,
+                    sessionID: sessionID,
+                    unpublished: unpublished,
+                    needsReconnect: needsReconnect,
+                    onPlaybackStarted: onPlaybackStarted
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // `schedule` publishes before it touches the engine, so teardown owns the stop.
+                unpublished = nil
+                let failure = Self.engineFailure(providerID: audio.providerID)
+                teardownSession(expectedID: sessionID, error: failure)
+                throw failure
+            }
+            guard let startsNow else { continue }
+
+            unpublished = nil
+            if startsNow {
+                onPlaybackStarted?()
+            }
+            return
         }
     }
 
-    private func waitForQueueCapacity(sessionID: UInt64) async throws {
-        let needsWait: Bool = {
-            lock.lock()
-            defer { lock.unlock() }
-            return activeSessionID == sessionID && pendingBufferCount >= maxQueuedBuffers
-        }()
-        guard needsWait else { return }
+    /// Publishes a freshly started session if needed and queues `buffer`, all under `engineLock`, so
+    /// a concurrent stop or pause runs either before the queue changes or after the node is playing.
+    ///
+    /// - Returns: `true` when `buffer` starts playing now, `false` when it waits behind another
+    ///   buffer, and `nil` when the caller must wait and try again.
+    private func schedule(
+        _ buffer: AVAudioPCMBuffer,
+        sessionID: UInt64,
+        unpublished: (any SynthesisAudioPlaybackSession)?,
+        needsReconnect: Bool,
+        onPlaybackStarted: (@Sendable () -> Void)?
+    ) throws -> Bool? {
+        engineLock.lock()
+        defer { engineLock.unlock() }
 
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let immediateOutcome: Result<Void, Error>? = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    if Task.isCancelled || activeSessionID != sessionID {
-                        return .failure(CancellationError())
-                    }
-                    if pendingBufferCount < maxQueuedBuffers {
-                        return .success(())
-                    }
-                    capacityWaiters.append(continuation)
-                    return nil
-                }()
-                if let immediateOutcome {
-                    continuation.resume(with: immediateOutcome)
-                }
+        let plan: (session: any SynthesisAudioPlaybackSession, startsNow: Bool, volume: Float)? = try withState {
+            guard activeSessionID == sessionID, !Task.isCancelled else { throw CancellationError() }
+            guard playbackState != .paused,
+                  pendingBufferCount < maxQueuedBuffers,
+                  let session = activeSession ?? unpublished else {
+                return nil
             }
-        } onCancel: {
-            self.teardownSession(expectedID: sessionID, error: CancellationError())
+            activeSession = session
+            activeFormat = buffer.format
+            playbackState = .playing
+            let startsNow = pendingBufferCount == 0
+            pendingBufferCount += 1
+            if !startsNow {
+                queuedStartCallbacks.append(onPlaybackStarted)
+            }
+            return (session, startsNow, sessionVolume)
         }
+        guard let plan else { return nil }
+
+        if unpublished != nil {
+            plan.session.setVolume(plan.volume)
+        }
+        if needsReconnect {
+            try plan.session.reconnect(format: buffer.format)
+        }
+        try plan.session.scheduleAndPlay(buffer: buffer) { [weak self] in
+            self?.enqueueBufferCompletion(for: sessionID)
+        }
+        return plan.startsNow
     }
 
-    private func waitForDrain(sessionID: UInt64) async throws {
-        let needsWait: Bool = {
-            lock.lock()
-            defer { lock.unlock() }
-            return activeSessionID == sessionID && pendingBufferCount > 0
-        }()
-        guard needsWait else { return }
-
+    /// Waits for every queued buffer to play, then releases the session.
+    private func finish(sessionID: UInt64) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let immediateOutcome: Result<Void, Error>? = {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    if Task.isCancelled || activeSessionID != sessionID {
-                        return .failure(CancellationError())
+                let (outcome, drained): (Result<Void, Error>?, SessionSnapshot?) = withState {
+                    guard activeSessionID == sessionID, !Task.isCancelled else {
+                        return (.failure(CancellationError()), nil)
                     }
                     if pendingBufferCount == 0 {
-                        return .success(())
+                        return (.success(()), takeSessionLocked())
                     }
-                    drainWaiters.append(continuation)
-                    return nil
-                }()
-                if let immediateOutcome {
-                    continuation.resume(with: immediateOutcome)
+                    finishContinuation = continuation
+                    return (nil, nil)
+                }
+                if let drained {
+                    release(drained, error: nil)
+                }
+                if let outcome {
+                    continuation.resume(with: outcome)
                 }
             }
         } onCancel: {
@@ -755,123 +686,135 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         }
     }
 
-    private func handleBufferCompleted(for expectedSessionID: UInt64) {
-        let snapshot: (
-            nextStart: (@Sendable () -> Void)?,
-            capacity: [CheckedContinuation<Void, Error>],
-            drain: [CheckedContinuation<Void, Error>],
-            finishEngine: AVAudioEngine?,
-            finishNode: AVAudioPlayerNode?,
-            finishContinuation: CheckedContinuation<Void, Error>?
-        ) = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard activeSessionID == expectedSessionID else {
-                return (nil, [], [], nil, nil, nil)
-            }
+    /// `AVAudioPlayerNode` can call back from inside `stop()` or `scheduleBuffer`, while `engineLock`
+    /// is held, so completions are always handled on their own queue.
+    private func enqueueBufferCompletion(for sessionID: UInt64) {
+        completionQueue.async { [weak self] in
+            self?.handleBufferCompleted(for: sessionID)
+        }
+    }
+
+    private func handleBufferCompleted(for sessionID: UInt64) {
+        let (nextStart, woken, finished): ((@Sendable () -> Void)?, [Waiter], SessionSnapshot?) = withState {
+            guard activeSessionID == sessionID else { return (nil, [], nil) }
             pendingBufferCount = max(0, pendingBufferCount - 1)
             let nextStart = queuedStartCallbacks.isEmpty ? nil : queuedStartCallbacks.removeFirst()
-
-            var wokenCapacity: [CheckedContinuation<Void, Error>] = []
-            if pendingBufferCount < maxQueuedBuffers && !capacityWaiters.isEmpty {
-                wokenCapacity = capacityWaiters
-                capacityWaiters.removeAll()
+            if pendingBufferCount == 0, finishContinuation != nil {
+                return (nextStart, [], takeSessionLocked())
             }
-
-            var wokenDrain: [CheckedContinuation<Void, Error>] = []
-            if pendingBufferCount == 0 && !drainWaiters.isEmpty {
-                wokenDrain = drainWaiters
-                drainWaiters.removeAll()
-            }
-
-            if pendingBufferCount == 0 && isFinishingSession {
-                let engine = activeEngine
-                let node = activeNode
-                let continuation = finishContinuation
-                clearSessionStateLocked()
-                return (nextStart, wokenCapacity, wokenDrain, engine, node, continuation)
-            }
-
-            return (nextStart, wokenCapacity, wokenDrain, nil, nil, nil)
-        }()
-
-        for waiter in snapshot.capacity {
-            waiter.resume()
+            return (nextStart, takeUnblockedWaitersLocked(), nil)
         }
-        for waiter in snapshot.drain {
-            waiter.resume()
-        }
-        snapshot.nextStart?()
 
-        if let finishContinuation = snapshot.finishContinuation {
-            snapshot.finishNode?.stop()
-            snapshot.finishEngine?.stop()
-            finishContinuation.resume()
-        } else if snapshot.finishEngine != nil || snapshot.finishNode != nil {
-            snapshot.finishNode?.stop()
-            snapshot.finishEngine?.stop()
+        nextStart?()
+        for waiter in woken {
+            waiter.continuation.resume()
+        }
+        if let finished {
+            release(finished, error: nil)
         }
     }
 
-    private func teardownSession(expectedID: UInt64?, error: Error?) {
-        let snapshot: (
-            engine: AVAudioEngine?,
-            node: AVAudioPlayerNode?,
-            resume: [CheckedContinuation<Void, Error>],
-            capacity: [CheckedContinuation<Void, Error>],
-            drain: [CheckedContinuation<Void, Error>],
-            finish: CheckedContinuation<Void, Error>?
-        ) = {
-            lock.lock()
-            defer { lock.unlock() }
-            if let expectedID, activeSessionID != expectedID {
-                return (nil, nil, [], [], [], nil)
-            }
-            let engine = activeEngine
-            let node = activeNode
-            let wokenResume = resumeWaiters
-            let wokenCapacity = capacityWaiters
-            let wokenDrain = drainWaiters
-            let finish = finishContinuation
-            clearSessionStateLocked()
-            return (engine, node, wokenResume, wokenCapacity, wokenDrain, finish)
-        }()
+    private func teardownSession(expectedID: UInt64?, error: Error) {
+        let snapshot: SessionSnapshot? = withState {
+            if let expectedID, activeSessionID != expectedID { return nil }
+            return takeSessionLocked()
+        }
+        guard let snapshot else { return }
+        release(snapshot, error: error)
+    }
 
-        snapshot.node?.stop()
-        snapshot.engine?.stop()
-
-        let terminationError = error ?? CancellationError()
-        for waiter in snapshot.resume {
-            waiter.resume(throwing: terminationError)
+    /// Stops the engine and resumes everyone waiting on the session. Call without holding a lock.
+    private func release(_ snapshot: SessionSnapshot, error: Error?) {
+        if let session = snapshot.session {
+            engineLock.lock()
+            session.stop()
+            engineLock.unlock()
         }
-        for waiter in snapshot.capacity {
-            waiter.resume(throwing: terminationError)
+        for waiter in snapshot.waiters {
+            waiter.continuation.resume(throwing: error ?? CancellationError())
         }
-        for waiter in snapshot.drain {
-            waiter.resume(throwing: terminationError)
-        }
-        if let finish = snapshot.finish {
-            if let error {
-                finish.resume(throwing: error)
-            } else {
-                finish.resume()
-            }
+        if let error {
+            snapshot.finish?.resume(throwing: error)
+        } else {
+            snapshot.finish?.resume()
         }
     }
 
-    private func clearSessionStateLocked() {
+    // MARK: - Shared State
+
+    private func withState<T>(_ body: () throws -> T) rethrows -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return try body()
+    }
+
+    private func currentSessionID() -> UInt64? {
+        withState { activeSessionID }
+    }
+
+    /// Clears the active session and returns what must be released, or `nil` when none is active.
+    private func takeSessionLocked() -> SessionSnapshot? {
+        guard activeSessionID != nil else { return nil }
+        let snapshot = SessionSnapshot(session: activeSession, waiters: waiters, finish: finishContinuation)
         activeSessionID = nil
-        activeEngine = nil
-        activeNode = nil
+        activeSession = nil
         activeFormat = nil
         playbackState = .idle
         pendingBufferCount = 0
-        isFinishingSession = false
         queuedStartCallbacks.removeAll()
-        resumeWaiters.removeAll()
-        capacityWaiters.removeAll()
-        drainWaiters.removeAll()
+        waiters.removeAll()
         finishContinuation = nil
+        return snapshot
+    }
+
+    private func isBlockedLocked(_ reason: WaitReason) -> Bool {
+        switch reason {
+        case .resumed:
+            return playbackState == .paused
+        case .capacity:
+            return pendingBufferCount >= maxQueuedBuffers
+        case .drained:
+            return pendingBufferCount > 0
+        }
+    }
+
+    private func takeUnblockedWaitersLocked() -> [Waiter] {
+        let unblocked = waiters.filter { !isBlockedLocked($0.reason) }
+        waiters.removeAll { !isBlockedLocked($0.reason) }
+        return unblocked
+    }
+
+    private func wait(for reason: WaitReason, sessionID: UInt64) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let outcome: Result<Void, Error>? = withState {
+                    guard activeSessionID == sessionID, !Task.isCancelled else {
+                        return .failure(CancellationError())
+                    }
+                    guard isBlockedLocked(reason) else { return .success(()) }
+                    waiters.append(Waiter(reason: reason, continuation: continuation))
+                    return nil
+                }
+                if let outcome {
+                    continuation.resume(with: outcome)
+                }
+            }
+        } onCancel: {
+            self.teardownSession(expectedID: sessionID, error: CancellationError())
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func engineFailure(providerID: String) -> VoiceFailure {
+        VoiceFailure(
+            stage: .synthesis,
+            code: .audioEncodingFailed,
+            providerID: providerID,
+            retryClass: .afterUserAction,
+            artifactState: .absent,
+            redactedDetail: "AVAudioEngine failed to start for synthesis playback"
+        )
     }
 
     private static func formatsMatch(_ lhs: AVAudioFormat, _ rhs: AVAudioFormat) -> Bool {
