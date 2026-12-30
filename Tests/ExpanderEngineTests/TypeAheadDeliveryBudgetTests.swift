@@ -137,7 +137,7 @@ final class TypeAheadDeliveryBudgetTests: TapEventTestCase {
             readDeferredDelivery: {
                 .init(
                     verification: .unavailable,
-                    unavailableReason: .axUnreadable,
+                    unavailableReason: .fieldUnreadable,
                     replacementElement: nil
                 )
             },
@@ -156,7 +156,7 @@ final class TypeAheadDeliveryBudgetTests: TapEventTestCase {
                 finishedOutcome = outcome
                 guard let self else { return }
                 // Record LastExpansion for Backspace Undo (plain/cursor-only undo record).
-                let record = LastExpansion(
+                let record = TextInjectionPipeline.LastExpansion(
                     erasePlan: ErasePlan(text: "`sig"),
                     injectedText: "Sincerely",
                     triggerText: "`sig",
