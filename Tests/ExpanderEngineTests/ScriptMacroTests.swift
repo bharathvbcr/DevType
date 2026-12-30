@@ -373,12 +373,19 @@ final class ScriptMacroTests: XCTestCase {
         )
 
         // 3. Secret snippet with script macros is blocked even if enabled.
-        let secretWithScript = SnippetModel(
+        // The model blanks a secret's text on creation, so there is normally nothing to run.
+        // Putting a script back afterwards exercises the coordinator's own block.
+        var secretWithScript = SnippetModel(
             title: "Secret Script",
             triggerKeyword: ";sec",
             replacementText: "{{shell:echo nope}}",
             isSecret: true
         )
+        XCTAssertEqual(
+            coordinator.prepare(snippet: secretWithScript, lookup: { _ in nil }, checkSecureInput: true),
+            .success(.init(nestedResolved: "", approvedCommands: []))
+        )
+        secretWithScript.replacementText = "{{shell:echo nope}}"
         XCTAssertEqual(
             coordinator.prepare(snippet: secretWithScript, lookup: { _ in nil }, checkSecureInput: true),
             .failure(.blockedInSecretSnippet)
