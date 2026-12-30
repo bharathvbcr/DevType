@@ -160,7 +160,7 @@ public enum VoiceSessionSnapshotFactory {
         // Gemini: the user asked for their words to be proofread, and which recognizer
         // produced them does not change that. The registry probes it and falls back on its
         // own if Apple Intelligence is unavailable.
-        if VoicePreferences.isProofreadBeforeInsertEnabled, #available(macOS 26.0, *) {
+        if VoicePreferences.isProofreadBeforeInsertEnabled {
             return CorrectionProviderPlan(
                 preferred: descriptor(
                     id: ProviderID.proofreadCorrector,

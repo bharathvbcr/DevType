@@ -11,14 +11,17 @@ import XCTest
 final class ProofreadModeTests: XCTestCase {
 
     private var previousMode = false
+    private var previousAIEnabled = true
 
     override func setUp() {
         super.setUp()
         previousMode = VoicePreferences.isProofreadBeforeInsertEnabled
+        previousAIEnabled = AIPreferences.isEnabled
     }
 
     override func tearDown() {
         VoicePreferences.isProofreadBeforeInsertEnabled = previousMode
+        AIPreferences.isEnabled = previousAIEnabled
         super.tearDown()
     }
 
@@ -33,10 +36,7 @@ final class ProofreadModeTests: XCTestCase {
 
     /// The mode applies whatever produced the transcript. Which recognizer was used does not
     /// change that the user asked for their words to be proofread.
-    func testProofreadModeAppliesToEveryEngine() throws {
-        guard #available(macOS 26.0, *) else {
-            throw XCTSkip("Proofread mode needs macOS 26")
-        }
+    func testProofreadModeAppliesToEveryEngine() {
         let previousEngine = VoicePreferences.transcriptionEngine
         defer { VoicePreferences.transcriptionEngine = previousEngine }
 
@@ -177,5 +177,203 @@ final class ProofreadModeTests: XCTestCase {
             generation: SessionGeneration(rawValue: 1)
         )
         XCTAssertEqual(final.text, raw, "A mangled identifier must fall back to the raw transcript")
+    }
+
+    // MARK: - Router integration & privacy enforcement
+
+    /// `probe()` delegates to `AITransformRouter.availability()` rather than gating on macOS 26,
+    /// so configured local or cloud backends work on macOS 14 and 15.
+    func testProbeUsesRouterAvailabilityWithoutMacOS26Gate() async {
+        AIPreferences.isEnabled = true
+        VoicePreferences.isProofreadBeforeInsertEnabled = true
+
+        let readyBackend = ProofreadMockBackend(isAvailable: true)
+        let readyRouter = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: readyBackend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true }
+        )
+        let readyStatus = await AITransformCorrector(kind: .proofread, router: readyRouter).probe()
+        XCTAssertTrue(readyStatus.isReady, "Expected .ready when router backend is available, got \(readyStatus)")
+
+        let offlineBackend = ProofreadMockBackend(isAvailable: false)
+        let offlineRouter = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: offlineBackend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true }
+        )
+        let offlineStatus = await AITransformCorrector(kind: .proofread, router: offlineRouter).probe()
+        XCTAssertEqual(
+            offlineStatus,
+            .temporarilyUnavailable(retryAfterSeconds: nil, reason: .modelNotFound)
+        )
+    }
+
+    /// `AITransformCorrector` routes through `AITransformRouter` with `targetBundleID`, enforces
+    /// `.blockAI`, aborts remaining chunks on `.egressBlocked`, and falls back to
+    /// `DeterministicCorrector`.
+    func testCorrectorRespectsBlockAIPolicyAndAbortsMultiChunkEgressBlocked() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ProofreadModeTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        ruleStore.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.secretapp")
+
+        let localBackend = ProofreadMockBackend(isAvailable: true) { input in
+            "Proofread: \(input)"
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true },
+            secretLedger: RecentSecretFingerprintLedger(),
+            appRuleStore: ruleStore
+        )
+        let corrector = AITransformCorrector(kind: .proofread, router: router)
+
+        let allowedRequest = CorrectionRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            rawTranscript: "deploy the service now",
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            targetBundleID: "com.example.allowed"
+        )
+        let allowedCandidate = try await corrector.correct(allowedRequest)
+        XCTAssertEqual(allowedCandidate.providerID, AITransformCorrector.id(for: .proofread))
+        XCTAssertEqual(allowedCandidate.text, "Proofread: deploy the service now")
+        XCTAssertEqual(localBackend.recordedInputs().count, 1)
+
+        // Multi-chunk transcript aimed at a `.blockAI` app must abort immediately on the first
+        // blocked chunk without invoking the backend and fall back to `DeterministicCorrector`.
+        let longTranscript = String(
+            repeating: "um we should verify the staging cluster health before deploying. ",
+            count: 250
+        )
+        let blockedRequest = CorrectionRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 2),
+            rawTranscript: longTranscript,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            targetBundleID: "com.example.secretapp"
+        )
+        let blockedCandidate = try await corrector.correct(blockedRequest)
+        XCTAssertEqual(blockedCandidate.providerID, DeterministicCorrector.providerID)
+        XCTAssertEqual(
+            localBackend.recordedInputs().count,
+            1,
+            "Blocked app must never reach the backend"
+        )
+    }
+
+    /// `CorrectionPipeline.execute` forwards `targetBundleID` into `CorrectionRequest` so
+    /// `AITransformCorrector` enforces per-app rules end-to-end.
+    func testCorrectionPipelineForwardsTargetBundleIDToCorrector() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ProofreadPipelineTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        ruleStore.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.blocked")
+
+        let localBackend = ProofreadMockBackend(isAvailable: true) { input in
+            "Proofread: \(input)"
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true },
+            secretLedger: RecentSecretFingerprintLedger(),
+            appRuleStore: ruleStore
+        )
+        let corrector = AITransformCorrector(kind: .proofread, router: router)
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: VoiceFixtures.rawTranscript("um check the logs today"),
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: VocabularySnapshot(),
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            targetBundleID: "com.example.blocked"
+        )
+        XCTAssertEqual(final.correctionCandidate?.providerID, DeterministicCorrector.providerID)
+        XCTAssertTrue(localBackend.recordedInputs().isEmpty)
+    }
+}
+
+private final class ProofreadMockBackend: AITransformBackend, @unchecked Sendable {
+    let backendID: String
+    let dataLocality: AIDataLocality
+    private let isAvailable: Bool
+    private let lock = UnfairLock()
+    private var receivedInputs: [String] = []
+    private let transformHandler: @Sendable (String) -> String
+
+    init(
+        backendID: String = "mock.proofread",
+        dataLocality: AIDataLocality = .onDevice,
+        isAvailable: Bool = true,
+        transformHandler: @escaping @Sendable (String) -> String = { $0 }
+    ) {
+        self.backendID = backendID
+        self.dataLocality = dataLocality
+        self.isAvailable = isAvailable
+        self.transformHandler = transformHandler
+    }
+
+    func availability() async -> AIModelAvailability {
+        isAvailable ? .available : .unavailable(.localServerUnreachable)
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        lock.withLock { receivedInputs.append(input) }
+        return .success(transformHandler(input))
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let task = Task {
+            await previous?.settled()
+            self.lock.withLock { self.receivedInputs.append(input) }
+            let output = self.transformHandler(input)
+            onPartial?(output)
+            once.complete(.success(output))
+        }
+        handle.attach(task)
+        return handle
+    }
+
+    func recordedInputs() -> [String] {
+        lock.withLock { receivedInputs }
     }
 }
