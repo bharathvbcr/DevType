@@ -115,6 +115,12 @@ public enum InjectTiming {
     public static let backspaceTrailingDelay: TimeInterval = 0.01
     public static let arrowPerKeyDelay: TimeInterval = 0.0015
     public static let arrowTrailingDelay: TimeInterval = 0.005
+    /// Poll interval while waiting for a conflicting physical modifier (Option, Shift, Control,
+    /// Command) to be released before posting synthetic HID events.
+    public static let modifierReleasePollInterval: TimeInterval = 0.01
+    /// Maximum time an async HID post waits for a conflicting physical modifier to clear before
+    /// emitting synthetic modifier-up neutralization events and proceeding.
+    public static let modifierReleaseTimeout: TimeInterval = 0.15
 
     /// Bounds for per-app synthetic keystroke and backspace pacing delays (milliseconds).
     public static let keystrokeDelayFloorMs = 0
