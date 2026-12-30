@@ -146,11 +146,19 @@ public final class PostPasteActionCoordinator {
     }
 
     /// Resolves the effective `PostPasteActionMode` for an `.axUnreadable` paste.
-    public func effectivePostPasteActionMode(for bundleID: String?) -> PostPasteActionMode {
+    public func effectivePostPasteActionMode(
+        for bundleID: String?,
+        windowTitle: String? = nil,
+        browserURL: String? = nil
+    ) -> PostPasteActionMode {
         if let legacyOverride = legacyActionsAfterUnverifiedPasteOverride() {
             return legacyOverride ? .cursorAndTrailingKeys : .disabled
         }
-        return policyStore.resolvedPolicy(for: bundleID).postPasteActions
+        return policyStore.resolvedPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ).postPasteActions
     }
 
     /// Coordinates post-paste cursor placement, trailing key dispatch, and deferred AX

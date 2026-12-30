@@ -49,8 +49,15 @@
 "menu.allowlist.allow.named" = "Allow %@";
 "menu.allowlist.remove.named" = "Remove %@ from Allowed Apps";
 "menu.mute.apps" = "Muted Apps…";
+"menu.mute.context" = "Mute Current Context";
+"menu.mute.context.site" = "Mute Site (%@)";
+"menu.unmute.context.site" = "Unmute Site (%@)";
+"menu.mute.context.window" = "Mute Window (%@)";
+"menu.unmute.context.window" = "Unmute Window (%@)";
 "toast.appMuted" = "Muted in %@";
 "toast.appUnmuted" = "Unmuted in %@";
+"toast.contextMuted" = "Muted in %@";
+"toast.contextUnmuted" = "Unmuted in %@";
 "toast.appAllowlisted" = "Allowed in %@";
 "toast.appRemovedFromAllowlist" = "Removed %@ from Allowed Apps";
 "toast.muteFrontmost.unavailable" = "No active external app to mute";

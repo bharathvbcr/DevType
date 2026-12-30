@@ -381,6 +381,10 @@ public final class TextInjectionPipeline {
         /// Optional clipboard reader used when `deferredMacroRender` runs after a non-waived
         /// `BoardHoldOff`; defaults to `environment.readClipboardString`.
         deferredClipboardReader: (() -> String?)? = nil,
+        /// Cached active window title for context-aware delivery policy resolution.
+        windowTitle: String? = nil,
+        /// Cached active browser tab URL for context-aware delivery policy resolution.
+        browserURL: String? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -399,6 +403,8 @@ public final class TextInjectionPipeline {
             trace: trace,
             deferredMacroRender: deferredMacroRender,
             deferredClipboardReader: deferredClipboardReader,
+            windowTitle: windowTitle,
+            browserURL: browserURL,
             completion: completion
         )
     }
@@ -433,6 +439,8 @@ public final class TextInjectionPipeline {
         trace: ExpansionTraceRecorder? = nil,
         deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)? = nil,
         deferredClipboardReader: (() -> String?)? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -505,7 +513,9 @@ public final class TextInjectionPipeline {
                 replayKeptDelimiter: replayKeptDelimiter,
                 trace: trace,
                 deferredMacroRender: deferredMacroRender,
-                deferredClipboardReader: deferredClipboardReader
+                deferredClipboardReader: deferredClipboardReader,
+                windowTitle: windowTitle,
+                browserURL: browserURL
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -528,7 +538,9 @@ public final class TextInjectionPipeline {
             }
 
             let pacingPolicy = self.policyStore.resolvedPolicy(
-                for: self.environment.frontmostApp().bundleIdentifier
+                for: self.environment.frontmostApp().bundleIdentifier,
+                windowTitle: windowTitle,
+                browserURL: browserURL
             )
             let expectedCharCount: Int
             if let preResolvedText {
@@ -1405,6 +1417,10 @@ public final class TextInjectionPipeline {
         let deferredMacroRender: ((_ clipboardText: String) -> DeferredMacroRenderOutcome)?
         /// Optional clipboard reader used when `deferredMacroRender` runs on a free board.
         let deferredClipboardReader: (() -> String?)?
+        /// Cached active window title for context-aware delivery policy resolution.
+        let windowTitle: String?
+        /// Cached active browser tab URL for context-aware delivery policy resolution.
+        let browserURL: String?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1438,7 +1454,9 @@ public final class TextInjectionPipeline {
                 publicationGate: publicationGate,
                 trace: trace,
                 deferredMacroRender: nil,
-                deferredClipboardReader: nil
+                deferredClipboardReader: nil,
+                windowTitle: windowTitle,
+                browserURL: browserURL
             )
         }
 
@@ -1458,7 +1476,9 @@ public final class TextInjectionPipeline {
                 publicationGate: publicationGate,
                 trace: trace,
                 deferredMacroRender: deferredMacroRender,
-                deferredClipboardReader: deferredClipboardReader
+                deferredClipboardReader: deferredClipboardReader,
+                windowTitle: windowTitle,
+                browserURL: browserURL
             )
         }
     }
@@ -1539,6 +1559,8 @@ public final class TextInjectionPipeline {
         var replacesSelection: Bool { request.replacesSelection }
         var replayKeptDelimiter: Bool { request.replayKeptDelimiter }
         var trace: ExpansionTraceRecorder? { request.trace }
+        var windowTitle: String? { request.windowTitle }
+        var browserURL: String? { request.browserURL }
         var frontBundle: String { frontBundleID ?? "nil" }
     }
 
@@ -2144,7 +2166,11 @@ public final class TextInjectionPipeline {
         }
 
         let shellLike = environment.isFrontmostShellLikeContext(focus: initialFocus)
-        let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+        let forcePlainText = policyStore.resolvedPolicy(
+            for: context.frontBundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL
+        ).forcePlainText
 
         if context.snippet.isImageSnippet {
             if shellLike || forcePlainText {
@@ -2259,7 +2285,11 @@ public final class TextInjectionPipeline {
         let focus = FocusedElementSource.resolved(context.focusedElement)
         let focusedRole = context.focusedRole
         let isRichPaste = !resolved.richRepresentations.isEmpty
-        let resolvedPolicy = policyStore.resolvedPolicy(for: context.frontBundleID)
+        let resolvedPolicy = policyStore.resolvedPolicy(
+            for: context.frontBundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL
+        )
         let resolvedBackend = resolvedPolicy.backend
         var preferHID = eraseCheck.requiresHID || isRichPaste || resolvedBackend != .auto || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
             bundleID: frontBundle,
@@ -2620,6 +2650,8 @@ public final class TextInjectionPipeline {
                     baseline: hidPasteBaseline,
                     focus: focus,
                     bundleID: context.frontBundleID,
+                    windowTitle: context.windowTitle,
+                    browserURL: context.browserURL,
                     focusedRole: focusedRole,
                     followVouchedReplacement: { self.vouchedPasteTarget(context) },
                     publicationGate: context.request.publicationGate,
@@ -2938,7 +2970,11 @@ public final class TextInjectionPipeline {
                 )
                 return nil
             }
-            let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+            let forcePlainText = policyStore.resolvedPolicy(
+                for: context.frontBundleID,
+                windowTitle: context.windowTitle,
+                browserURL: context.browserURL
+            ).forcePlainText
             let isEmptyRTFD = (forcePlainText || compiled.attributedString.length == 0)
                 && InjectionPlanner.emptyExpansionDecision(
                     text: compiled.plainText,
@@ -3053,7 +3089,11 @@ public final class TextInjectionPipeline {
                 rawSegments,
                 isMarkdownFormatted: context.snippet.isMarkdownFormatted,
                 forcePlainText: context.snippet.isMarkdownFormatted
-                    && policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+                    && policyStore.resolvedPolicy(
+                        for: context.frontBundleID,
+                        windowTitle: context.windowTitle,
+                        browserURL: context.browserURL
+                    ).forcePlainText
             )
             if context.snippet.isMarkdownFormatted {
                 context.trace?.endRTFCompile()
@@ -3069,7 +3109,11 @@ public final class TextInjectionPipeline {
             )
         }
         if context.snippet.isMarkdownFormatted {
-            let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+            let forcePlainText = policyStore.resolvedPolicy(
+                for: context.frontBundleID,
+                windowTitle: context.windowTitle,
+                browserURL: context.browserURL
+            ).forcePlainText
             context.trace?.beginRTFCompile()
             if forcePlainText {
                 let compiled = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(
@@ -3150,7 +3194,11 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        let resolvedPolicy = policyStore.resolvedPolicy(for: context.frontBundleID)
+        let resolvedPolicy = policyStore.resolvedPolicy(
+            for: context.frontBundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL
+        )
         let resolvedBackend = resolvedPolicy.backend
         let frontBundle = context.frontBundleID ?? ""
         let isAXOpaqueHost = context.focusedElement == nil
@@ -3356,6 +3404,8 @@ public final class TextInjectionPipeline {
                             baseline: baseline,
                             focus: liveFocus,
                             bundleID: context.frontBundleID,
+                            windowTitle: context.windowTitle,
+                            browserURL: context.browserURL,
                             focusedRole: liveRole,
                             publicationGate: .supersedesOwnPayload,
                             additionalRepresentations: segRich,
@@ -3503,7 +3553,11 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        let resolvedBackspaceDelayMs = policyStore.resolvedPolicy(for: context.frontBundleID).backspaceDelayMs
+        let resolvedBackspaceDelayMs = policyStore.resolvedPolicy(
+            for: context.frontBundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL
+        ).backspaceDelayMs
         context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,
@@ -3559,6 +3613,8 @@ public final class TextInjectionPipeline {
                     imagePath: context.snippet.imagePath,
                     imagesDirectory: context.snippet.mountOrigin?.imagesDirectory,
                     bundleID: context.frontBundleID,
+                    windowTitle: context.windowTitle,
+                    browserURL: context.browserURL,
                     focus: focus,
                     publicationGate: context.request.publicationGate,
                     trace: context.trace,

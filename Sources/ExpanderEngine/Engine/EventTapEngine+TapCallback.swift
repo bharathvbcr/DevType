@@ -746,7 +746,12 @@ extension EventTapEngine {
         let matchedAdditionalCandidates = match.additionalCandidates
         let matchedTypedTrigger = match.fieldText
         let matchedCaptures = match.captures
-        let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let needsAppRuleURLVerification = context.browserURL == nil
+            && context.hasPendingURLAppRules
+            && browserURLBridge.canResolveURL(for: context.bundleID)
+        let pendingURLContext: FrontmostContext? = (match.needsURLVerification || needsAppRuleURLVerification)
+            ? context
+            : nil
         let expansionPolicyOverride = context.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in

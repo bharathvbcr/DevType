@@ -666,6 +666,17 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "예: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "사용자 지정 구분자 문자를 하나 이상 입력하세요.";
 "prefs.general.appRules.error.existingRuleLoaded" = "%@에는 이미 규칙이 있습니다. 저장된 설정을 불러왔으니 수정한 후 다시 저장하세요.";
+"prefs.general.appRules.urlPattern" = "URL 패턴";
+"prefs.general.appRules.urlPattern.placeholder" = "예: github.com/* 또는 *.internal.example.com";
+"prefs.general.appRules.windowTitlePattern" = "창 제목";
+"prefs.general.appRules.windowTitlePattern.placeholder" = "부분 일치, *와일드카드*, 또는 regex:^Private.*";
+"prefs.general.appRules.useActiveContext" = "현재 창/사이트 사용";
+"prefs.general.appRules.moveUp" = "위로 이동";
+"prefs.general.appRules.moveDown" = "아래로 이동";
+"prefs.general.appRules.contextBadge" = "컨텍스트";
+"prefs.general.appRules.error.emptyContextRule" = "저장하기 전에 번들 ID, URL 패턴 또는 창 제목 패턴을 입력하세요.";
+"prefs.general.appRules.error.invalidRegex" = "유효하지 않은 창 제목 정규식: %@";
+"prefs.general.appRules.error.noActiveContext" = "사용할 수 있는 활성 외부 창 제목 또는 브라우저 URL이 없습니다.";
 "prefs.general.appRules.saveRule" = "규칙 저장";
 "prefs.general.appRules.announced.saved" = "%@의 규칙을 저장했습니다.";
 "prefs.general.appRules.announced.removed" = "%@의 규칙을 제거했습니다.";

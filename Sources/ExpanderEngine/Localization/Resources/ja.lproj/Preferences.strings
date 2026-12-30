@@ -666,6 +666,17 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "例: .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "カスタム区切り文字を 1 文字以上入力してください。";
 "prefs.general.appRules.error.existingRuleLoaded" = "%@ のルールはすでに存在します。保存済みの設定を表示しました。変更してもう一度保存してください。";
+"prefs.general.appRules.urlPattern" = "URL パターン";
+"prefs.general.appRules.urlPattern.placeholder" = "例: github.com/* または *.internal.example.com";
+"prefs.general.appRules.windowTitlePattern" = "ウィンドウタイトル";
+"prefs.general.appRules.windowTitlePattern.placeholder" = "部分一致、*ワイルドカード*、または regex:^Private.*";
+"prefs.general.appRules.useActiveContext" = "アクティブなウィンドウ/サイトを使用";
+"prefs.general.appRules.moveUp" = "上へ移動";
+"prefs.general.appRules.moveDown" = "下へ移動";
+"prefs.general.appRules.contextBadge" = "コンテキスト";
+"prefs.general.appRules.error.emptyContextRule" = "保存する前にバンドル ID、URL パターン、またはウィンドウタイトルパターンを入力してください。";
+"prefs.general.appRules.error.invalidRegex" = "ウィンドウタイトルの正規表現が無効です: %@";
+"prefs.general.appRules.error.noActiveContext" = "使用可能な外部ウィンドウのタイトルまたはブラウザ URL がありません。";
 "prefs.general.appRules.saveRule" = "ルールを保存";
 "prefs.general.appRules.announced.saved" = "%@ のルールを保存しました。";
 "prefs.general.appRules.announced.removed" = "%@ のルールを削除しました。";

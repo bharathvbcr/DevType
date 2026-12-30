@@ -53,17 +53,52 @@ extension EventTapEngine {
             )
             trace.endURLVerify()
             let resolvedURL = result.resolvedURL
-            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+            let pendingBundleID = pendingURLContext.bundleID
+            let pendingTitle = pendingURLContext.windowTitle
+            let resolvedMuted = pendingBundleID.map {
+                AppRuleStore.shared.isBlocked($0, windowTitle: pendingTitle, browserURL: resolvedURL)
+            } ?? false
+            let resolvedPolicyOverride = AppRuleStore.shared.expansionPolicy(
+                for: pendingBundleID,
+                windowTitle: pendingTitle,
+                browserURL: resolvedURL
+            )
+            let resolvedDelimiterSet = resolvedPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+            if let cacheKey = pendingURLContext.urlCacheKey {
+                var muteChanged = false
                 contextLock.lock()
                 if _frontmostContext.urlCacheKey == cacheKey {
-                    _frontmostContext.browserURL = resolvedURL
+                    let previousMuted = _frontmostContext.isMuted
+                    if let resolvedURL {
+                        _frontmostContext.browserURL = resolvedURL
+                    }
+                    _frontmostContext.isMuted = resolvedMuted
+                    _frontmostContext.expansionPolicyOverride = resolvedPolicyOverride
+                    _frontmostContext.compiledDelimiterSet = resolvedDelimiterSet
+                    muteChanged = resolvedMuted != previousMuted
                 }
                 contextLock.unlock()
+                if muteChanged {
+                    notifyMutedContextChanged(resolvedMuted)
+                    if resolvedMuted {
+                        clearProactiveContextBuffer(reason: .muted)
+                    }
+                }
+            }
+            if resolvedMuted {
+                refuseAfterSwallow(
+                    reason: "URL app rule muted — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed,
+                    trace: trace
+                )
+                return
             }
             survivingCandidates = survivingCandidates.filter { candidate in
                 candidate.appliesTo(
-                    bundleID: pendingURLContext.bundleID,
-                    windowTitle: pendingURLContext.windowTitle,
+                    bundleID: pendingBundleID,
+                    windowTitle: pendingTitle,
                     browserURL: resolvedURL,
                     allowPendingURL: false
                 )
@@ -971,6 +1006,7 @@ extension EventTapEngine {
                     triggerKeyword: "",
                     replacementText: text
                 )
+                let currentContext = self.frontmostContext
                 let suspension = EventTapEngine.shared.suspendMatching(reason: "aiTransformInject")
                 self.pipeline.inject(
                     snippet: carrier,
@@ -980,6 +1016,8 @@ extension EventTapEngine {
                     erasePlan: .empty,
                     preResolvedText: text,
                     secureClipboardPaste: true,
+                    windowTitle: currentContext.windowTitle,
+                    browserURL: currentContext.browserURL,
                     completion: { _ in
                         suspension.release()
                         completion?()
@@ -1167,6 +1205,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1189,7 +1228,9 @@ extension EventTapEngine {
             captures: captures,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
-            trace: trace
+            trace: trace,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL
         ) { [weak self] outcome in
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
             self?.endExpansion()
@@ -1380,6 +1421,7 @@ extension EventTapEngine {
             )
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1394,7 +1436,9 @@ extension EventTapEngine {
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             trace: trace,
             deferredMacroRender: deferredRender,
-            deferredClipboardReader: env.clipboardString
+            deferredClipboardReader: env.clipboardString,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL
         ) { [weak self] outcome in
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
             self?.endExpansion()
@@ -1937,6 +1981,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         let suspension = suspendMatching(reason: "scriptMacroInject")
         pipeline.inject(
             snippet: snippet,
@@ -1956,7 +2001,9 @@ extension EventTapEngine {
             snippetLookup: lookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
-            trace: trace
+            trace: trace,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL
         ) { [weak self] outcome in
             suspension.release()
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)

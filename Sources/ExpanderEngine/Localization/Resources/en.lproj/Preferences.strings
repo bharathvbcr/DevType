@@ -671,6 +671,17 @@
 "prefs.general.appRules.customDelimiters.placeholder" = "e.g. .,:;";
 "prefs.general.appRules.error.emptyCustomDelimiters" = "Enter at least one custom delimiter character.";
 "prefs.general.appRules.error.existingRuleLoaded" = "%@ already has a rule. Its settings are now shown; change them and save again.";
+"prefs.general.appRules.urlPattern" = "URL Pattern";
+"prefs.general.appRules.urlPattern.placeholder" = "e.g. github.com/* or *.internal.example.com";
+"prefs.general.appRules.windowTitlePattern" = "Window Title";
+"prefs.general.appRules.windowTitlePattern.placeholder" = "Substring, *glob*, or regex:^Private.*";
+"prefs.general.appRules.useActiveContext" = "Use Active Window/Site";
+"prefs.general.appRules.moveUp" = "Move Up";
+"prefs.general.appRules.moveDown" = "Move Down";
+"prefs.general.appRules.contextBadge" = "Context";
+"prefs.general.appRules.error.emptyContextRule" = "Enter a bundle ID, URL pattern, or window title pattern before saving.";
+"prefs.general.appRules.error.invalidRegex" = "Invalid window title regex: %@";
+"prefs.general.appRules.error.noActiveContext" = "No active external window title or browser URL is available.";
 "prefs.general.appRules.saveRule" = "Save Rule";
 "prefs.general.appRules.announced.saved" = "Saved rule for %@.";
 "prefs.general.appRules.announced.removed" = "Removed rule for %@.";

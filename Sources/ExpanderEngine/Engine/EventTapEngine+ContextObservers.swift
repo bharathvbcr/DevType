@@ -16,24 +16,29 @@ public struct BrowserURLResolutionPolicy: Equatable, Sendable {
 
     /// Resolves whether the active browser tab URL should be refreshed for `bundleID`.
     ///
-    /// - Returns `.skip` when the app is muted, Secure Event Input is active, or `bundleID` is
-    ///   not a supported browser / installed web app.
-    /// - Returns `.resolve(.snippetScoped)` when `snapshot.requiresBrowserURLResolution(for:)` is true.
-    /// - Returns `.resolve(.nonPromptingAI)` when AI is enabled with zero URL-scoped snippets, so
-    ///   web apps (Gmail, Slack Web, ChatGPT, Claude.ai, etc.) populate `FrontmostContext.browserURL`
-    ///   without triggering an unsolicited macOS Automation prompt.
+    /// - Returns `.skip` when Secure Event Input is active, or `bundleID` is not a supported
+    ///   browser / installed web app, or the app is muted without any URL app rule requiring check.
+    /// - Returns `.resolve(.snippetScoped)` when `hasURLAppRules` is true or
+    ///   `snapshot.requiresBrowserURLResolution(for:)` is true.
+    /// - Returns `.resolve(.nonPromptingAI)` when AI is enabled with zero URL-scoped snippets and
+    ///   no URL app rules, so web apps populate `FrontmostContext.browserURL` without prompting.
     public func decision(
         bundleID: String?,
         snapshot: SnippetMatchSnapshot,
         isAIEnabled: Bool,
         isMuted: Bool = false,
-        isSecureInputActive: Bool = false
+        isSecureInputActive: Bool = false,
+        hasURLAppRules: Bool = false
     ) -> Decision {
-        guard !isMuted, !isSecureInputActive else { return .skip }
+        guard !isSecureInputActive else { return .skip }
         guard let bundleID,
               BrowserURLBridge.resolutionStrategy(for: bundleID) != .unsupported else {
             return .skip
         }
+        if hasURLAppRules {
+            return .resolve(.snippetScoped)
+        }
+        guard !isMuted else { return .skip }
         if snapshot.requiresBrowserURLResolution(for: bundleID) {
             return .resolve(.snippetScoped)
         }
@@ -81,9 +86,6 @@ extension EventTapEngine {
         executablePath: String? = nil,
         appName: String? = nil
     ) {
-        // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
-        let muted = bundleID.map { AppRuleStore.shared.isBlocked($0) } ?? false
-        let expansionPolicyOverride = AppRuleStore.shared.expansionPolicy(for: bundleID)
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
@@ -94,6 +96,20 @@ extension EventTapEngine {
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
         let resolvedExecutablePath = executablePath ?? (sameApp ? _frontmostContext.executablePath : nil)
         let resolvedAppName = appName ?? (sameApp ? _frontmostContext.appName : nil)
+        contextLock.unlock()
+
+        // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
+        let muted = bundleID.map {
+            AppRuleStore.shared.isBlocked($0, windowTitle: retainedTitle, browserURL: retainedURL)
+        } ?? false
+        let expansionPolicyOverride = AppRuleStore.shared.expansionPolicy(
+            for: bundleID,
+            windowTitle: retainedTitle,
+            browserURL: retainedURL
+        )
+        let hasPendingURLAppRules = AppRuleStore.shared.hasURLContextRules(for: bundleID)
+
+        contextLock.lock()
         let updated = FrontmostContext(
             bundleID: bundleID,
             appName: resolvedAppName,
@@ -104,7 +120,8 @@ extension EventTapEngine {
             browserURL: retainedURL,
             isMuted: muted,
             isTerminal: terminal,
-            expansionPolicyOverride: expansionPolicyOverride
+            expansionPolicyOverride: expansionPolicyOverride,
+            hasPendingURLAppRules: hasPendingURLAppRules
         )
         _frontmostContext = updated
         contextLock.unlock()
@@ -178,13 +195,51 @@ extension EventTapEngine {
             contextLock.unlock()
             return
         }
+        let bundleID = _frontmostContext.bundleID
+        let effectiveURL: String?
         if let cachedURL {
             _frontmostContext.browserURL = cachedURL
+            effectiveURL = cachedURL
         } else if titleChanged {
             _frontmostContext.browserURL = nil
+            effectiveURL = nil
+        } else {
+            effectiveURL = _frontmostContext.browserURL
         }
+        contextLock.unlock()
+
+        let muted = bundleID.map {
+            AppRuleStore.shared.isBlocked($0, windowTitle: normalizedTitle, browserURL: effectiveURL)
+        } ?? false
+        let policyOverride = AppRuleStore.shared.expansionPolicy(
+            for: bundleID,
+            windowTitle: normalizedTitle,
+            browserURL: effectiveURL
+        )
+        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        let hasPendingURLAppRules = AppRuleStore.shared.hasURLContextRules(for: bundleID)
+
+        var muteChanged = false
+        contextLock.lock()
+        guard _frontmostContext.processID == pid, _frontmostContext.windowTitle == normalizedTitle else {
+            contextLock.unlock()
+            return
+        }
+        let previousMuted = _frontmostContext.isMuted
+        _frontmostContext.isMuted = muted
+        _frontmostContext.expansionPolicyOverride = policyOverride
+        _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
+        _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
+        muteChanged = muted != previousMuted
         let updated = _frontmostContext
         contextLock.unlock()
+
+        if muteChanged {
+            notifyMutedContextChanged(muted)
+            if muted {
+                clearProactiveContextBuffer(reason: .muted)
+            }
+        }
 
         if updated.browserURL == nil {
             scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot)
@@ -192,12 +247,14 @@ extension EventTapEngine {
     }
 
     /// Refreshes the active browser tab URL asynchronously on `BrowserURLBridge`'s background queue
-    /// according to `browserURLResolutionPolicy`: either when `snapshot` has an enabled URL-scoped
-    /// snippet for `context.bundleID` (`.snippetScoped`) or when AI is enabled and requires web-app
-    /// context (`.nonPromptingAI`, which never triggers an unsolicited Automation prompt).
+    /// according to `browserURLResolutionPolicy`: either when `AppRuleStore` has an active URL
+    /// context rule or `snapshot` has an enabled URL-scoped snippet for `context.bundleID`
+    /// (`.snippetScoped`), or when AI is enabled and requires web-app context (`.nonPromptingAI`,
+    /// which never triggers an unsolicited Automation prompt).
     func scheduleBrowserURLRefreshIfNeeded(
         for context: FrontmostContext,
-        snapshot: SnippetMatchSnapshot
+        snapshot: SnippetMatchSnapshot,
+        ruleStore: AppRuleStore = .shared
     ) {
         guard let key = context.urlCacheKey,
               let bundleID = context.bundleID
@@ -205,12 +262,17 @@ extension EventTapEngine {
             return
         }
 
+        let hasURLAppRules = ruleStore.requiresBrowserURLResolution(
+            for: bundleID,
+            currentlyMuted: context.isMuted
+        )
         let decision = browserURLResolutionPolicy.decision(
             bundleID: bundleID,
             snapshot: snapshot,
             isAIEnabled: isAIContextEnabledProvider(),
             isMuted: context.isMuted,
-            isSecureInputActive: isSecureInputActiveProvider()
+            isSecureInputActive: isSecureInputActiveProvider(),
+            hasURLAppRules: hasURLAppRules
         )
         guard case .resolve(let mode) = decision,
               browserURLBridge.canResolveURL(for: bundleID, mode: mode)
@@ -219,22 +281,62 @@ extension EventTapEngine {
         }
 
         if let cached = browserURLBridge.cachedURL(for: key) {
-            contextLock.lock()
-            if _frontmostContext.urlCacheKey == key {
-                _frontmostContext.browserURL = cached
-            }
-            contextLock.unlock()
+            applyResolvedBrowserURL(cached, forKey: key, bundleID: bundleID, ruleStore: ruleStore)
             return
         }
 
         browserURLBridge.refreshAsync(key: key, bundleID: bundleID, mode: mode) { [weak self] result in
             guard let self else { return }
-            let resolvedURL = result.resolvedURL
-            self.contextLock.lock()
-            if self._frontmostContext.urlCacheKey == key {
-                self._frontmostContext.browserURL = resolvedURL
+            self.applyResolvedBrowserURL(
+                result.resolvedURL,
+                forKey: key,
+                bundleID: bundleID,
+                ruleStore: ruleStore
+            )
+        }
+    }
+
+    private func applyResolvedBrowserURL(
+        _ resolvedURL: String?,
+        forKey key: FrontmostContext.URLCacheKey,
+        bundleID: String,
+        ruleStore: AppRuleStore
+    ) {
+        contextLock.lock()
+        guard _frontmostContext.urlCacheKey == key else {
+            contextLock.unlock()
+            return
+        }
+        let windowTitle = _frontmostContext.windowTitle
+        contextLock.unlock()
+
+        let muted = ruleStore.isBlocked(bundleID, windowTitle: windowTitle, browserURL: resolvedURL)
+        let policyOverride = ruleStore.expansionPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: resolvedURL
+        )
+        let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        let hasPendingURLAppRules = ruleStore.hasURLContextRules(for: bundleID)
+
+        var muteChanged = false
+        contextLock.lock()
+        if _frontmostContext.urlCacheKey == key {
+            let previousMuted = _frontmostContext.isMuted
+            _frontmostContext.browserURL = resolvedURL
+            _frontmostContext.isMuted = muted
+            _frontmostContext.expansionPolicyOverride = policyOverride
+            _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
+            _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
+            muteChanged = muted != previousMuted
+        }
+        contextLock.unlock()
+
+        if muteChanged {
+            notifyMutedContextChanged(muted)
+            if muted {
+                clearProactiveContextBuffer(reason: .muted)
             }
-            self.contextLock.unlock()
         }
     }
 
@@ -449,28 +551,48 @@ extension EventTapEngine {
         refreshAppRuleContext()
     }
 
-    /// Re-evaluates cached `isMuted` and `expansionPolicyOverride` from `AppRuleStore`
-    /// for the current frontmost bundle ID without touching AppKit.
+    /// Re-evaluates cached `isMuted`, `expansionPolicyOverride`, and URL rule presence from
+    /// `AppRuleStore` for the current frontmost context without touching AppKit.
     public func refreshAppRuleContext(from ruleStore: AppRuleStore = .shared) {
         contextLock.lock()
         let bundleID = _frontmostContext.bundleID
+        let windowTitle = _frontmostContext.windowTitle
+        let browserURL = _frontmostContext.browserURL
         contextLock.unlock()
-        let muted = bundleID.map { ruleStore.isBlocked($0) } ?? false
-        let policyOverride = ruleStore.expansionPolicy(for: bundleID)
+        let muted = bundleID.map {
+            ruleStore.isBlocked($0, windowTitle: windowTitle, browserURL: browserURL)
+        } ?? false
+        let policyOverride = ruleStore.expansionPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        )
         let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+        let hasPendingURLAppRules = ruleStore.hasURLContextRules(for: bundleID)
         var changed = false
+        var updatedContext: FrontmostContext?
         contextLock.lock()
-        // An app switch may have landed between the two sections — only apply if still current.
-        if _frontmostContext.bundleID == bundleID {
+        // An app or window switch may have landed between the two sections — only apply if still current.
+        if _frontmostContext.bundleID == bundleID,
+           _frontmostContext.windowTitle == windowTitle,
+           _frontmostContext.browserURL == browserURL {
             let previousMuted = _frontmostContext.isMuted
             _frontmostContext.isMuted = muted
             _frontmostContext.expansionPolicyOverride = policyOverride
             _frontmostContext.compiledDelimiterSet = compiledDelimiterSet
+            _frontmostContext.hasPendingURLAppRules = hasPendingURLAppRules
             changed = muted != previousMuted
+            updatedContext = _frontmostContext
         }
         contextLock.unlock()
         if changed {
             notifyMutedContextChanged(muted)
+            if muted {
+                clearProactiveContextBuffer(reason: .muted)
+            }
+        }
+        if let updatedContext, updatedContext.browserURL == nil, hasPendingURLAppRules {
+            scheduleBrowserURLRefreshIfNeeded(for: updatedContext, snapshot: matchSnapshot, ruleStore: ruleStore)
         }
     }
 

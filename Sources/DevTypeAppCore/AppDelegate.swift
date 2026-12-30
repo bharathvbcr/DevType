@@ -81,6 +81,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
     var muteFrontmostMenuItem: NSMenuItem?
+    var muteContextMenuItem: NSMenuItem?
     var checkForUpdatesMenuItem: NSMenuItem?
     var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]
     var renderedMenuOperationIDs: [UUID] = []
@@ -213,11 +214,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetEditPresenter: ((SnippetModel) -> Void)?
     /// Per-app mute store used by menu bar and global mute toggle actions (injectable for tests).
     var appMuteStore: AppMuteStore = .shared
+    /// Unified app & context rule store used by contextual quick-mute actions (injectable for tests).
+    var appRuleStore: AppRuleStore = .shared
     /// Last external app tracker consulted when DevType itself is frontmost (injectable for tests).
     var lastExternalAppTracker: LastExternalAppTracker = .shared
     /// Frontmost bundle ID provider used by mute target resolution (injectable for tests).
     var frontmostAppBundleIDProvider: () -> String? = {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
+    }
+    /// Cached frontmost context provider used by contextual quick-mute menu items (injectable for tests).
+    var frontmostContextProvider: () -> EventTapEngine.FrontmostContext = {
+        EventTapEngine.shared.frontmostContext
     }
 
     /// Own bundle ID provider used to prevent self-muting (injectable for tests).

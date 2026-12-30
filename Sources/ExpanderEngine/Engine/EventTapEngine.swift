@@ -289,6 +289,9 @@ public final class EventTapEngine {
         public var isTerminal: Bool
         /// Precompiled delimiter set matching `expansionPolicyOverride`, cached off the tap thread.
         public var compiledDelimiterSet: CompiledDelimiterSet?
+        /// True when `AppRuleStore` contains an active URL context rule matching `bundleID` (or all
+        /// browsers), cached off the tap thread so cold-miss verification never acquires store locks.
+        public var hasPendingURLAppRules: Bool
 
         /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
         public var urlCacheKey: URLCacheKey? {
@@ -307,7 +310,8 @@ public final class EventTapEngine {
             isMuted: Bool = false,
             isTerminal: Bool = false,
             expansionPolicyOverride: ExpansionPolicy? = nil,
-            compiledDelimiterSet: CompiledDelimiterSet? = nil
+            compiledDelimiterSet: CompiledDelimiterSet? = nil,
+            hasPendingURLAppRules: Bool = false
         ) {
             self.bundleID = bundleID
             self.appName = appName
@@ -322,6 +326,7 @@ public final class EventTapEngine {
             self.expansionPolicyOverride = expansionPolicyOverride
             self.compiledDelimiterSet = compiledDelimiterSet
                 ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+            self.hasPendingURLAppRules = hasPendingURLAppRules
         }
     }
 
