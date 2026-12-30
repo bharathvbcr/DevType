@@ -129,10 +129,10 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
             isModalOverlayActive: { false },
             acceptKeyProvider: { currentAcceptKey },
             numberShortcutsEnabledProvider: { numberShortcutsEnabled },
-            anchorResolver: { _, completion in completion(.unavailable) },
+            anchorResolver: { _, completion in completion(.unavailable(.noFocusedElement)) },
             screensProvider: { [] },
             presentPanel: { _ in },
-            expandCandidate: { candidate, prefix, _ in
+            expandCandidate: { candidate, prefix, _, _ in
                 lock.withLock { accepted.append((candidate.snippetID, prefix)) }
             },
             onBecameActive: {},
@@ -229,6 +229,62 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(coordinator.lastDismissReason, .mouseDown)
+    }
+
+    /// Typing outruns drawing. Until the panel shows the current list, every key belongs to the app:
+    /// Return still sends the message and Tab still completes the path.
+    @MainActor
+    func testKeysPassThroughUntilThePanelShowsTheCurrentCandidates() {
+        var accepted = 0
+        var pendingAnchor: ((CaretAnchorResolver.Outcome) -> Void)?
+        let coordinator = TriggerAutocompleteCoordinator(
+            isSecureInputActive: { false },
+            isFrontmostAppMuted: { false },
+            isModalOverlayActive: { false },
+            acceptKeyProvider: { .tabOrReturn },
+            numberShortcutsEnabledProvider: { true },
+            anchorResolver: { _, completion in pendingAnchor = completion },
+            screensProvider: { [] },
+            presentPanel: { _ in },
+            expandCandidate: { _, _, _, _ in accepted += 1 },
+            onBecameActive: {},
+            installAppSwitchObserver: false
+        )
+        let candidates = [makeCandidate(trigger: "brb"), makeCandidate(trigger: "bridge")]
+        let context = EventTapEngine.FrontmostContext(bundleID: "com.apple.Notes", processID: 123)
+        func assertKeysPassThrough(_ message: String) {
+            for keyCode in [kVK_Return, kVK_Tab, kVK_Escape, kVK_DownArrow] {
+                XCTAssertEqual(
+                    coordinator.handleTapKeyDown(keyCode: Int64(keyCode), flags: [], isAutorepeat: false),
+                    .ignore, message
+                )
+            }
+            XCTAssertEqual(
+                coordinator.handleTapKeyDown(
+                    keyCode: Int64(kVK_ANSI_1), flags: [.maskCommand], isAutorepeat: false
+                ),
+                .ignore, message
+            )
+        }
+
+        coordinator.handleBufferEvent(.updated(prefix: "br", candidates: candidates, context: context))
+        assertKeysPassThrough("nothing is drawn yet")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        assertKeysPassThrough("the caret position is still being resolved")
+
+        pendingAnchor?(.unavailable(.noFocusedElement))
+        coordinator.handleBufferEvent(
+            .updated(prefix: "bri", candidates: [candidates[1]], context: context)
+        )
+        assertKeysPassThrough("the panel still shows the list for the shorter prefix")
+
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        XCTAssertEqual(
+            coordinator.handleTapKeyDown(keyCode: Int64(kVK_Return), flags: [], isAutorepeat: false),
+            .consumeResetBuffer
+        )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        XCTAssertEqual(accepted, 1)
     }
 
     func testProactiveCompletionCoordinatorIsSuppressedWhileTriggerAutocompleteIsActive() {

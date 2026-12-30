@@ -206,6 +206,11 @@ final class TriggerPrefixAutocompleteTests: XCTestCase {
             replacementText: "  Hello\n   world\t!  "
         )
         XCTAssertEqual(TriggerPrefixCandidate.sanitizedPreview(for: multiLine), "Hello world !")
+
+        let long = SnippetModel(title: "Long", triggerKeyword: ";lo", replacementText: "ab cd ef")
+        XCTAssertEqual(TriggerPrefixCandidate.sanitizedPreview(for: long, limit: 5), "ab cd…")
+        XCTAssertEqual(TriggerPrefixCandidate.sanitizedPreview(for: long, limit: 6), "ab cd…")
+        XCTAssertEqual(TriggerPrefixCandidate.sanitizedPreview(for: long, limit: 8), "ab cd ef")
     }
 
     // MARK: - TriggerAutocompletePreferences
@@ -220,12 +225,15 @@ final class TriggerPrefixAutocompleteTests: XCTestCase {
 
         XCTAssertEqual(TriggerAutocompletePreferences.storedEnabled(defaults: defaults), true)
         XCTAssertEqual(TriggerAutocompletePreferences.storedMinPrefixLength(defaults: defaults), 2)
-        XCTAssertEqual(TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults), .tabOrReturn)
+        XCTAssertEqual(
+            TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults), .tab,
+            "Return keeps its normal job unless the user chooses it as an accept key"
+        )
         XCTAssertEqual(TriggerAutocompletePreferences.storedNumberShortcutsEnabled(defaults: defaults), true)
 
         TriggerAutocompletePreferences.setEnabled(false, defaults: defaults)
         TriggerAutocompletePreferences.setMinPrefixLength(99, defaults: defaults)
-        TriggerAutocompletePreferences.setAcceptKey(.tab, defaults: defaults)
+        TriggerAutocompletePreferences.setAcceptKey(.returnKey, defaults: defaults)
         TriggerAutocompletePreferences.setNumberShortcutsEnabled(false, defaults: defaults)
 
         XCTAssertFalse(TriggerAutocompletePreferences.storedEnabled(defaults: defaults))
@@ -233,7 +241,7 @@ final class TriggerPrefixAutocompleteTests: XCTestCase {
             TriggerAutocompletePreferences.storedMinPrefixLength(defaults: defaults),
             TriggerAutocompletePreferences.minPrefixLengthCeiling
         )
-        XCTAssertEqual(TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults), .tab)
+        XCTAssertEqual(TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults), .returnKey)
         XCTAssertFalse(TriggerAutocompletePreferences.storedNumberShortcutsEnabled(defaults: defaults))
         XCTAssertTrue(TriggerAutocompleteAcceptKey.tab.acceptsTab)
         XCTAssertFalse(TriggerAutocompleteAcceptKey.tab.acceptsReturn)
@@ -331,6 +339,72 @@ final class TriggerPrefixAutocompleteTests: XCTestCase {
         wait(for: [expanded], timeout: 5)
         XCTAssertEqual(harness.page.values[harness.page.key(harness.field)], "Hello Best regards, DevType")
     }
+
+    // MARK: - Site scope and late input
+
+    /// A browser tab whose address is not cached yet and turns out to be off the snippet's site.
+    private func makeColdBrowserEngine(snippets: [SnippetModel]) -> EventTapEngine {
+        let engine = EventTapEngine()
+        engine.browserURLBridge = BrowserURLBridge(
+            queryExecutor: { _ in .url("https://news.ycombinator.com") },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in .url("https://news.ycombinator.com") }
+        )
+        engine.typeAheadReplayPoster = { _ in }
+        engine.swallowedKeyPoster = { _ in }
+        engine.liveSecureInputProbe = { false }
+        var env = EventTapEngine.ExpansionEnvironment()
+        env.permissionSnapshot = {
+            PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        }
+        env.recordInjectOutcome = { _, _, _ in }
+        engine.expansionEnvironment = env
+        // Snippets first: assigning them while the browser is frontmost would warm the cache.
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.apple.Notes", processID: 1)
+        )
+        engine.snippets = snippets
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(
+                bundleID: "com.apple.Safari", processID: 700, windowTitle: "Hacker News"
+            )
+        )
+        return engine
+    }
+
+    func testAcceptingASiteScopedSnippetChecksAnUnknownAddressBeforeErasing() {
+        let snippet = SnippetModel(
+            title: "GH", triggerKeyword: ";github", replacementText: "GitHub", includeURLs: ["github.com"]
+        )
+        let engine = makeColdBrowserEngine(snippets: [snippet])
+
+        XCTAssertTrue(engine.expandFromTriggerAutocomplete(snippetID: snippet.id, typedPrefix: ";gi"))
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while engine.isExpanding, Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertFalse(engine.isExpanding)
+        XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
+
+        // The check cached the address, so a second attempt is refused outright.
+        XCTAssertFalse(engine.expandFromTriggerAutocomplete(snippetID: snippet.id, typedPrefix: ";gi"))
+    }
+
+    func testInputAfterTheAcceptKeyAbortsBeforeErasing() {
+        let snippet = SnippetModel(title: "Sig", triggerKeyword: ";signature", replacementText: "Regards")
+        let engine = makeColdBrowserEngine(snippets: [snippet])
+
+        let accepted = engine.inputClock.arm()
+        engine.inputClock.mark(at: accepted.armedAt + 0.001)
+        XCTAssertFalse(
+            engine.expandFromTriggerAutocomplete(
+                snippetID: snippet.id, typedPrefix: ";sig", acceptedInput: accepted
+            ),
+            "the late key sits between the prefix and the caret, so a blind erase would hit it"
+        )
+        XCTAssertFalse(engine.isExpanding)
+    }
 }
 
 // MARK: - EventTapEngine Tap-Thread Interception Tests
@@ -370,8 +444,6 @@ final class TapTriggerAutocompleteInterceptionTests: TapEventTestCase {
         engine.onTriggerAutocompleteMouseDown = nil
         engine.onTriggerAutocompleteBufferChanged = nil
         engine.isTriggerAutocompleteVisibleProvider = nil
-        engine.triggerAutocompleteEnabledProvider = nil
-        engine.triggerAutocompleteMinPrefixLengthProvider = nil
         super.tearDown()
     }
 
@@ -402,6 +474,14 @@ final class TapTriggerAutocompleteInterceptionTests: TapEventTestCase {
     }
 
     func testTypingPrefixEmitsCandidatesAndMutedAppDismisses() {
+        engine.browserURLBridge = BrowserURLBridge(
+            queryExecutor: { _ in .failed("offline") },
+            permissionProbe: { _ in .authorized },
+            axURLResolver: { _, _ in .failed("offline") }
+        )
+        engine.snippets += [
+            SnippetModel(title: "Site", triggerKeyword: "`site", replacementText: "x", includeURLs: ["github.com"])
+        ]
         let probe = AutocompleteTapProbe()
         engine.triggerAutocompleteEnabledProvider = { true }
         engine.triggerAutocompleteMinPrefixLengthProvider = { 2 }
@@ -418,6 +498,7 @@ final class TapTriggerAutocompleteInterceptionTests: TapEventTestCase {
         }
         if case .updated(let prefix, let candidates, _) = last {
             XCTAssertEqual(prefix, "`s")
+            // `site is limited to a site, and this page's address is not known yet.
             XCTAssertEqual(Set(candidates.map(\.trigger)), ["`slm", "`slmabout"])
         } else {
             XCTFail("Expected .updated event, got \(last)")

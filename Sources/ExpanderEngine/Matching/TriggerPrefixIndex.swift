@@ -32,7 +32,8 @@ public struct TriggerPrefixCandidate: Equatable, Sendable {
         self.isCaseSensitive = isCaseSensitive
     }
 
-    /// Produces a single-line, length-bounded preview string for `snippet`.
+    /// Produces a single-line, length-bounded preview string for `snippet`, with every run of
+    /// whitespace and newlines shown as one space.
     /// Always returns an empty string for secret snippets so secret bodies can never appear
     /// in candidate lists, tooltips, or accessibility labels.
     public static func sanitizedPreview(for snippet: SnippetModel, limit: Int = 80) -> String {
@@ -40,19 +41,25 @@ public struct TriggerPrefixCandidate: Equatable, Sendable {
         let body = snippet.replacementText
         guard !body.isEmpty else {
             if snippet.isImageSnippet { return "[Image]" }
-            if snippet.isRTFDSnippet { return "[Rich Text]" }
+            if snippet.isRTFDFormatted { return "[Rich Text]" }
             return ""
         }
         var out = ""
         out.reserveCapacity(min(limit + 2, 82))
         var seen = 0
+        var pendingSpace = false
         for character in body {
-            if character == "\n" || character == "\r" {
-                if !out.isEmpty { out += " ↵" }
-                return out
+            if character.isWhitespace {
+                pendingSpace = !out.isEmpty
+                continue
             }
-            if seen >= limit {
+            if seen + (pendingSpace ? 1 : 0) >= limit {
                 return out + "…"
+            }
+            if pendingSpace {
+                out.append(" ")
+                seen += 1
+                pendingSpace = false
             }
             out.append(character)
             seen += 1

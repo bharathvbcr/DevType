@@ -11,6 +11,8 @@ import ExpanderEngine
 /// - All `TapRunLoopThread` hooks (`handleTapKeyDown`, `handleTapMouseDown`, `handleBufferEvent`)
 ///   execute strictly under `UnfairLock` with zero AppKit calls, zero AX IPC, and zero synchronous
 ///   main-thread waits.
+/// - No key is taken until the panel shows the current candidates (`TapState.isOnScreen`). A key
+///   pressed before that reaches the app untouched.
 /// - While visible:
 ///   - `Up` / `Down` move selection and return `.consumeKeepBuffer` (caret stays put in host app).
 ///   - `Tab` / `Return` (per `TriggerAutocompletePreferences.acceptKey`) and optional `⌘1`–`⌘9`
@@ -51,8 +53,13 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         var selectedIndex: Int = 0
         var context: EventTapEngine.FrontmostContext?
         var generation: UInt64 = 0
+        /// The generation the panel last drew. Typing bumps `generation` on the tap thread, and the
+        /// main thread catches up here once the matching list is on screen.
+        var presentedGeneration: UInt64?
 
         var isActive: Bool { !candidates.isEmpty }
+        /// True only while the user can see exactly these candidates.
+        var isOnScreen: Bool { isActive && presentedGeneration == generation }
     }
 
     private let stateLock = UnfairLock()
@@ -70,8 +77,10 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
     private let expandCandidateHandler: (
         TriggerPrefixCandidate,
         String,
-        EventTapEngine.FrontmostContext?
+        EventTapEngine.FrontmostContext?,
+        InputQuiescenceGuard
     ) -> Void
+    private let armInputGuard: @Sendable () -> InputQuiescenceGuard
     private let onBecameActive: () -> Void
     private let notificationCenter: NotificationCenter
 
@@ -112,14 +121,19 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         expandCandidate: @escaping (
             TriggerPrefixCandidate,
             String,
-            EventTapEngine.FrontmostContext?
-        ) -> Void = { candidate, typedPrefix, context in
+            EventTapEngine.FrontmostContext?,
+            InputQuiescenceGuard
+        ) -> Void = { candidate, typedPrefix, context, acceptedInput in
             EventTapEngine.shared.expandFromTriggerAutocomplete(
                 snippetID: candidate.snippetID,
                 typedPrefix: typedPrefix,
                 focusPID: context?.processID,
-                context: context
+                context: context,
+                acceptedInput: acceptedInput
             )
+        },
+        armInputGuard: @escaping @Sendable () -> InputQuiescenceGuard = {
+            EventTapEngine.shared.inputClock.arm()
         },
         onBecameActive: @escaping () -> Void = {
             PassiveCaretOverlayCoordinator.shared.dismiss(reason: .explicit)
@@ -137,6 +151,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         self.screensProvider = screensProvider
         self.presentPanelHandler = presentPanel
         self.expandCandidateHandler = expandCandidate
+        self.armInputGuard = armInputGuard
         self.onBecameActive = onBecameActive
         self.notificationCenter = notificationCenter
 
@@ -322,7 +337,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         if hasNoModifiers && (keyCode == Self.downArrowKeyCode || keyCode == Self.upArrowKeyCode) {
             let delta = keyCode == Self.downArrowKeyCode ? 1 : -1
             let update: (UInt64, [TriggerPrefixCandidate], Int)? = stateLock.withLock {
-                guard !tapState.candidates.isEmpty else { return nil }
+                guard tapState.isOnScreen else { return nil }
                 let count = tapState.candidates.count
                 tapState.selectedIndex = (tapState.selectedIndex + delta + count) % count
                 return (tapState.generation, tapState.candidates, tapState.selectedIndex)
@@ -343,7 +358,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         // Bare Escape dismisses without leaking Escape to the host application.
         if !isAutorepeat && hasNoModifiers && keyCode == Self.escapeKeyCode {
             let dismissed: Bool = stateLock.withLock {
-                guard tapState.isActive else { return false }
+                guard tapState.isOnScreen else { return false }
                 tapState.generation &+= 1
                 tapState.typedPrefix = ""
                 tapState.candidates = []
@@ -418,7 +433,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
         }
 
         let payload: (TriggerPrefixCandidate, String, EventTapEngine.FrontmostContext?)? = stateLock.withLock {
-            guard !tapState.candidates.isEmpty else { return nil }
+            guard tapState.isOnScreen else { return nil }
             let targetIndex = explicitIndex ?? tapState.selectedIndex
             guard tapState.candidates.indices.contains(targetIndex) else { return nil }
             let chosen = tapState.candidates[targetIndex]
@@ -435,12 +450,17 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
             return .ignore
         }
 
+        let acceptedInput = armInputGuard()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dismiss(reason: .accepted)
-            self.expandCandidateHandler(candidate, prefix, context)
+            self.expandCandidateHandler(candidate, prefix, context, acceptedInput)
         }
         return .consumeResetBuffer
+    }
+
+    private func markPresented(generation: UInt64) {
+        stateLock.withLock { tapState.presentedGeneration = generation }
     }
 
     private func applyHighlightOnMain(
@@ -491,6 +511,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
             )
             existingPanel.position(anchorRect: cachedAnchorRect, screens: screensProvider())
             presentPanelHandler(existingPanel)
+            markPresented(generation: generation)
             return
         }
 
@@ -526,6 +547,7 @@ final class TriggerAutocompleteCoordinator: @unchecked Sendable {
                 )
                 popup.position(anchorRect: self.cachedAnchorRect, screens: self.screensProvider())
                 self.presentPanelHandler(popup)
+                self.markPresented(generation: generation)
             }
             if Thread.isMainThread {
                 apply()

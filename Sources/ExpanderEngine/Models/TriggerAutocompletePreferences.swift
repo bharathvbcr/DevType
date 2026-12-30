@@ -30,7 +30,9 @@ public enum TriggerAutocompletePreferences {
     public static let defaultMinPrefixLength = 2
     public static let minPrefixLengthFloor = 1
     public static let minPrefixLengthCeiling = 12
-    public static let defaultAcceptKey: TriggerAutocompleteAcceptKey = .tabOrReturn
+    /// Tab only: Return sends a chat message or runs a shell command, and a word that happens to
+    /// start a trigger must not turn that into an insertion unless the user asks for it.
+    public static let defaultAcceptKey: TriggerAutocompleteAcceptKey = .tab
     public static let defaultNumberShortcutsEnabled = true
 
     private struct Snapshot: Equatable, Sendable {

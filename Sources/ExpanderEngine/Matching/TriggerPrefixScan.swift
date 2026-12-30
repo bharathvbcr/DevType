@@ -162,10 +162,8 @@ public struct TriggerPrefixScan: Equatable, Sendable {
         while cursor < sortedKeys.count {
             let candidate = sortedKeys[cursor]
             if candidate.hasPrefix(prefix) {
-                if includeExact || candidate.count > prefix.count {
-                    if !visit(callerIndex[cursor]) {
-                        return
-                    }
+                if includeExact || candidate.count > prefix.count, !visit(callerIndex[cursor]) {
+                    return
                 }
                 cursor += 1
                 continue

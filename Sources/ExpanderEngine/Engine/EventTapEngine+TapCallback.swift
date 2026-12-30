@@ -574,18 +574,7 @@ extension EventTapEngine {
 
         // §2.1: cached matcher — one reference copy, no rebuild.
         let snapshotState = matchSnapshot
-        let canVerifyPendingURL = context.browserURL == nil
-            && snapshotState.requiresBrowserURLResolution(for: context.bundleID)
-            && browserURLBridge.canResolveURL(for: context.bundleID)
-        let scopeContext = ScopeMatchContext(
-            bundleID: context.bundleID,
-            windowTitle: context.windowTitle,
-            browserURL: context.browserURL,
-            executablePath: context.executablePath,
-            allowPendingURLVerification: canVerifyPendingURL,
-            expansionPolicyOverride: context.expansionPolicyOverride,
-            compiledDelimiterSetOverride: context.compiledDelimiterSet
-        )
+        let scopeContext = scopeMatchContext(for: context, snapshot: snapshotState)
         let matchResult = findMatch(
             characters: bufferCharacters,
             layout: layoutSnapshot,
@@ -827,6 +816,26 @@ extension EventTapEngine {
         return nil // Swallow only after sync-safe planner allow
     }
 
+    /// The scope a trigger is judged against in `context`. Shared by typed matching and by a
+    /// snippet chosen from the autocomplete popup, so both obey the same site and app rules.
+    func scopeMatchContext(
+        for context: FrontmostContext,
+        snapshot: SnippetMatchSnapshot
+    ) -> ScopeMatchContext {
+        let canVerifyPendingURL = context.browserURL == nil
+            && snapshot.requiresBrowserURLResolution(for: context.bundleID)
+            && browserURLBridge.canResolveURL(for: context.bundleID)
+        return ScopeMatchContext(
+            bundleID: context.bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL,
+            executablePath: context.executablePath,
+            allowPendingURLVerification: canVerifyPendingURL,
+            expansionPolicyOverride: context.expansionPolicyOverride,
+            compiledDelimiterSetOverride: context.compiledDelimiterSet
+        )
+    }
+
     // MARK: - Proactive completion tap helpers
 
     /// Pure classification of non-activating proactive completion chip control keys:
@@ -971,10 +980,14 @@ extension EventTapEngine {
             )
         }
 
+        // Until the page address is known, leave site-limited snippets out: offering one that the
+        // site then refuses would swallow the accept key for nothing.
+        var listingContext = scopeContext
+        listingContext.allowPendingURLVerification = false
         for prefix in candidatePrefixes {
             let matches = snapshot.prefixIndex.prefixCandidates(
                 for: prefix,
-                context: scopeContext,
+                context: listingContext,
                 limit: 7,
                 includeExact: includeExact
             )

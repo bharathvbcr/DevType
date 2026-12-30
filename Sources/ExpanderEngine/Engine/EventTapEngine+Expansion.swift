@@ -920,12 +920,16 @@ extension EventTapEngine {
     /// Erases only `typedPrefix` (the partial prefix sitting left of the caret) and routes through
     /// `performDeferredExpand` + `TextInjectionPipeline` so macros, fill-ins, and undo-expansion
     /// behave identically to normal typed trigger expansion.
+    ///
+    /// `acceptedInput` is armed when the accept key is swallowed. Input that reached the field after
+    /// it, before this claims the pipeline, sits between the prefix and the caret, so it aborts.
     @discardableResult
     public func expandFromTriggerAutocomplete(
         snippetID: UUID,
         typedPrefix: String,
         focusPID: pid_t? = nil,
-        context: FrontmostContext? = nil
+        context: FrontmostContext? = nil,
+        acceptedInput: InputQuiescenceGuard? = nil
     ) -> Bool {
         guard let snippet = matchSnapshot.snippets.first(where: { $0.id == snippetID }) else {
             return false
@@ -934,7 +938,8 @@ extension EventTapEngine {
             snippet: snippet,
             typedPrefix: typedPrefix,
             focusPID: focusPID,
-            context: context
+            context: context,
+            acceptedInput: acceptedInput
         )
     }
 
@@ -946,7 +951,8 @@ extension EventTapEngine {
         snippet: SnippetModel,
         typedPrefix: String,
         focusPID: pid_t? = nil,
-        context: FrontmostContext? = nil
+        context: FrontmostContext? = nil,
+        acceptedInput: InputQuiescenceGuard? = nil
     ) -> Bool {
         guard snippet.enabled, snippet.isTypedTriggerExpandable, !snippet.isSecret else {
             return false
@@ -959,10 +965,29 @@ extension EventTapEngine {
             return false
         }
 
-        let effectiveContext = context ?? frontmostContext
+        // `context` is the app the list was built for. The rules are judged against the live one:
+        // its window title or address may have changed while the popup was open.
+        let effectiveContext = frontmostContext
+        if let context, context.processID != effectiveContext.processID {
+            return false
+        }
         guard !effectiveContext.isMuted else {
             return false
         }
+
+        // The same site and scope rules as a typed trigger, including the check of an address that
+        // is not cached yet, which `performDeferredExpand` makes before it erases anything.
+        let matchState = matchSnapshot
+        let scopeContext = scopeMatchContext(for: effectiveContext, snapshot: matchState)
+        guard snippet.appliesTo(
+            context: scopeContext,
+            compiledScope: matchState.compiledScopeRules[snippet.id]
+        ) else {
+            return false
+        }
+        let pendingURLContext = snippet.requiresDeferredURLVerification(for: scopeContext)
+            ? effectiveContext
+            : nil
 
         let snapshot = expansionEnvironment.permissionSnapshot()
         let plan = InjectionPlanner().plan(
@@ -978,6 +1003,13 @@ extension EventTapEngine {
         _ = heldCoordinator.cancelAll(reason: .longerTriggerWon)
 
         guard tryBeginExpansion() else {
+            return false
+        }
+
+        // Checked after the claim: from here on, new keys are held as type-ahead instead of
+        // reaching the field.
+        if let acceptedInput, case .abort = inputClock.decide(acceptedInput) {
+            endExpansion()
             return false
         }
 
@@ -1008,7 +1040,7 @@ extension EventTapEngine {
                 textSuffix: "",
                 caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: typedPrefix),
                 captures: [:],
-                pendingURLContext: nil,
+                pendingURLContext: pendingURLContext,
                 expansionPolicyOverride: expansionPolicyOverride,
                 tapMatchedAt: tapMatchedAt
             )
