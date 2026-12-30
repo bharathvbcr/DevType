@@ -300,6 +300,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var preflightTerminalForTesting: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     private var aiTransformRouterForTesting: AITransformRouter?
     private var sourceBundleIDOverrideForTesting: String?
+    private var insertionServiceForTesting: VoiceInsertionService?
     private var updateVoiceAIHUDForTesting: (@Sendable (VoiceHUDState) -> Void)?
     private var deliverAITextGateForTesting: ((
         @escaping (SelectionReader.SourceUnavailability) -> Void,
@@ -377,6 +378,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil,
         aiTransformRouter: AITransformRouter? = nil,
         sourceBundleIDOverride: String? = nil,
+        insertionService: VoiceInsertionService? = nil,
         onUpdateVoiceAIHUD: (@Sendable (VoiceHUDState) -> Void)? = nil,
         onDeliverAITextGate: ((
             @escaping (SelectionReader.SourceUnavailability) -> Void,
@@ -396,6 +398,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         controller.preflightTerminalForTesting = onPreflightTerminal
         controller.aiTransformRouterForTesting = aiTransformRouter
         controller.sourceBundleIDOverrideForTesting = sourceBundleIDOverride
+        controller.insertionServiceForTesting = insertionService
         controller.updateVoiceAIHUDForTesting = onUpdateVoiceAIHUD
         controller.deliverAITextGateForTesting = onDeliverAITextGate
         controller.injectAITextForTesting = onInjectAIText
@@ -485,6 +488,10 @@ public final class VoiceDictationController: @unchecked Sendable {
             replacing: replacing,
             restoringOnFailure: fallback
         )
+    }
+
+    func interceptVoiceCommandForTesting(_ transcript: String) async -> Bool {
+        await interceptVoiceCommand(transcript)
     }
 
     @MainActor
@@ -1687,6 +1694,15 @@ public final class VoiceDictationController: @unchecked Sendable {
         }
 
         let rolledBack: (spokenText: String, erasedFromDocument: String)? = await MainActor.run {
+            // Checked before the rollback: a command that cannot run must leave everything
+            // already typed where it is.
+            guard AIPreferences.isEnabled else {
+                self.updateVoiceAIHUD(
+                    .error(message: LocalizationManager.shared.s("ai.alert.disabled.message"))
+                )
+                return nil
+            }
+
             // Whatever progressive typing put on screen was the spoken command, not content
             // the user wants kept — except when the command acts on it, which is captured
             // before the rollback.
@@ -1696,17 +1712,13 @@ public final class VoiceDictationController: @unchecked Sendable {
             // must put back is only what rollback actually *removed from the document*. In
             // the modes that do not type while speaking the second is empty, and restoring
             // the first would insert text the user never had on screen.
-            let spokenText = VoiceInsertionService.shared.recognizedText
-            let erasedFromDocument = VoiceInsertionService.shared.ownedText
-            VoiceInsertionService.shared.rollback()
-
-            guard AIPreferences.isEnabled else {
-                self.updateVoiceAIHUD(
-                    .error(message: LocalizationManager.shared.s("ai.alert.disabled.message"))
-                )
-                return nil
-            }
-            return (spokenText, erasedFromDocument)
+            let insertion = self.insertionServiceForTesting ?? VoiceInsertionService.shared
+            let spokenText = insertion.recognizedText
+            let ownedText = insertion.ownedText
+            // Rollback can decline to erase (the app changed, or a write is still pending).
+            // Nothing left the document then, so there is nothing to put back.
+            let didErase = insertion.rollback() > 0
+            return (spokenText, didErase ? ownedText : "")
         }
         guard let rolledBack else { return true }
         let erasedFromDocument = rolledBack.erasedFromDocument
@@ -1750,14 +1762,15 @@ public final class VoiceDictationController: @unchecked Sendable {
                 return true
             }
 
-            // For `.lastInsertion` the user's dictated text has already been rolled back
-            // off screen, so a failed transform would destroy it. Hand it over as the thing
-            // to put back — an AI that declines must cost the user nothing.
+            // The user's dictated text has already been rolled back off screen, so a failed
+            // transform would destroy it. Hand it over as the thing to put back — an AI that
+            // declines must cost the user nothing. A `.selection` command is only the command
+            // phrase; the text it works on is still selected in the document.
             self.runAITransform(
                 command,
                 input: input,
                 replacing: replacing,
-                restoringOnFailure: command.target == .lastInsertion && !erasedFromDocument.isEmpty
+                restoringOnFailure: command.target != .selection && !erasedFromDocument.isEmpty
                     ? erasedFromDocument
                     : nil
             )

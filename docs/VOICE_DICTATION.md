@@ -95,7 +95,7 @@ A session that detects silence automatically terminates after 2.5 s for wired mi
 
 The correction pipeline supports filler cleanup, self-correction handling, custom vocabulary, and Natural, Email, Chat, Code, or Verbatim styling. Use vocabulary entries for names or identifiers that recognition repeatedly misses. Model output can still change meaning; review dictated text, especially names, numbers, and code.
 
-Local AI captures the correction provider plan at session start. Apple Foundation Models can fall back through the configured local correction routes; deterministic cleanup remains a bounded fallback. Optional **proofread before insert** uses the on-device proofreading path on supported macOS versions. Verbatim mode bypasses model cleanup.
+Local AI captures the correction provider plan at session start. Apple Foundation Models can fall back through the configured local correction routes; deterministic cleanup remains a bounded fallback. Optional **proofread before insert** runs on an on-device AI provider that is ready (Apple Intelligence, the embedded model, or a local server); it never uses a cloud provider, and falls back to the engine's usual correction when none is ready. Verbatim mode bypasses model cleanup.
 
 ## Recordings and recovery
 

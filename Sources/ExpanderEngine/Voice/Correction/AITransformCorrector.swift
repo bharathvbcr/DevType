@@ -53,7 +53,7 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
             return .requiresConfiguration(.disabledInSettings)
         }
 
-        switch await router.availability() {
+        switch await router.onDeviceAvailability() {
         case .available:
             return .ready(ProviderEvidence(
                 providerID: descriptor.id,
@@ -118,7 +118,11 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                 kind: kind,
                 input: chunk,
                 customInstructions: instructions,
-                bundleID: request.targetBundleID
+                bundleID: request.targetBundleID,
+                // The descriptor promises `.onDeviceOnly`, and that is what lets this corrector
+                // into a session. The router enforces it at dispatch, so changing the provider
+                // to a cloud one mid-dictation cannot send the transcript there.
+                requiresOnDevice: true
             )
             switch result {
             case .success(let output):

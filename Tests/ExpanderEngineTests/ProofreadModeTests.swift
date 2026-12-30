@@ -57,6 +57,54 @@ final class ProofreadModeTests: XCTestCase {
         }
     }
 
+    /// Without a ready on-device model (the usual case on macOS 14 and 15) the mode must not
+    /// take the engine's own correctors away.
+    func testProofreadModeKeepsTheEngineCorrectorsAsFallbacks() async {
+        func snapshot(_ engine: TranscriptionEngine) -> VoiceSessionSnapshot {
+            VoiceSessionSnapshotFactory.make(
+                bundleIdentifier: "com.test",
+                processIdentifier: 1,
+                generation: SessionGeneration(rawValue: 1),
+                engine: engine
+            )
+        }
+
+        VoicePreferences.isProofreadBeforeInsertEnabled = false
+        let ordinary = snapshot(.localLLM)
+        VoicePreferences.isProofreadBeforeInsertEnabled = true
+        let proofread = snapshot(.localLLM)
+
+        XCTAssertEqual(
+            proofread.correctionFallbackProviderIDs,
+            [ordinary.correctionProvider.id] + ordinary.correctionFallbackProviderIDs
+        )
+        XCTAssertEqual(
+            snapshot(.appleSpeech).correctionFallbackProviderIDs, [],
+            "The deterministic corrector is the registry's floor and is not listed"
+        )
+
+        AIPreferences.isEnabled = true
+        let offlineRouter = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: ProofreadMockBackend(isAvailable: false),
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true }
+        )
+        let engineCorrector = ReadyStubCorrector(id: ordinary.correctionProvider.id)
+        let registry = CorrectionProviderRegistry(providers: [
+            AITransformCorrector(kind: .proofread, router: offlineRouter),
+            engineCorrector,
+            DeterministicCorrector()
+        ])
+        let resolved = await registry.resolveActiveCorrector(
+            preferredID: proofread.correctionProvider.id,
+            fallbackIDs: proofread.correctionFallbackProviderIDs,
+            privacyRoute: proofread.privacyRoute
+        )
+        XCTAssertEqual(resolved?.descriptor.id, ordinary.correctionProvider.id)
+    }
+
     func testDisablingTheModeRestoresTheOrdinaryCorrector() {
         VoicePreferences.isProofreadBeforeInsertEnabled = false
         let snapshot = VoiceSessionSnapshotFactory.make(
@@ -182,7 +230,7 @@ final class ProofreadModeTests: XCTestCase {
     // MARK: - Router integration & privacy enforcement
 
     /// `probe()` delegates to `AITransformRouter.availability()` rather than gating on macOS 26,
-    /// so configured local or cloud backends work on macOS 14 and 15.
+    /// so configured on-device backends work on macOS 14 and 15.
     func testProbeUsesRouterAvailabilityWithoutMacOS26Gate() async {
         AIPreferences.isEnabled = true
         VoicePreferences.isProofreadBeforeInsertEnabled = true
@@ -211,6 +259,57 @@ final class ProofreadModeTests: XCTestCase {
             offlineStatus,
             .temporarilyUnavailable(retryAfterSeconds: nil, reason: .modelNotFound)
         )
+    }
+
+    /// The corrector is labelled on-device only, so a cloud provider mode must neither make it
+    /// ready nor receive the transcript, even in an app whose rule allows cloud AI.
+    func testCorrectorNeverSendsTranscriptToCloudProvider() async throws {
+        AIPreferences.isEnabled = true
+        VoicePreferences.isProofreadBeforeInsertEnabled = true
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ProofreadCloudTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        ruleStore.setRule(AppRule(aiEgressPolicy: .allowCloud), for: "com.example.cloudok")
+
+        let request = CorrectionRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            rawTranscript: "deploy the service now",
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            targetBundleID: "com.example.cloudok"
+        )
+
+        for localIsReady in [false, true] {
+            let cloudBackend = ProofreadMockBackend(backendID: "mock.cloud", dataLocality: .cloud) { "Cloud: \($0)" }
+            let localBackend = ProofreadMockBackend(isAvailable: localIsReady) { "Local: \($0)" }
+            let router = AITransformRouter(
+                appleBackend: nil,
+                embeddedBackend: nil,
+                localBackend: localBackend,
+                cloudBackend: cloudBackend,
+                cloudAvailabilityProvider: { .available },
+                providerModeProvider: { .cloudProvider },
+                isEnabledProvider: { true },
+                secretLedger: RecentSecretFingerprintLedger(),
+                appRuleStore: ruleStore
+            )
+            let corrector = AITransformCorrector(kind: .proofread, router: router)
+
+            let readiness = await corrector.probe()
+            XCTAssertEqual(readiness.isReady, localIsReady)
+
+            let candidate = try await corrector.correct(request)
+            XCTAssertTrue(cloudBackend.recordedInputs().isEmpty, "The transcript reached a cloud provider")
+            if localIsReady {
+                XCTAssertEqual(candidate.text, "Local: deploy the service now")
+            } else {
+                XCTAssertEqual(candidate.providerID, DeterministicCorrector.providerID)
+            }
+        }
     }
 
     /// `AITransformCorrector` routes through `AITransformRouter` with `targetBundleID`, enforces
@@ -314,6 +413,40 @@ final class ProofreadModeTests: XCTestCase {
         XCTAssertEqual(final.correctionCandidate?.providerID, DeterministicCorrector.providerID)
         XCTAssertTrue(localBackend.recordedInputs().isEmpty)
     }
+}
+
+private struct ReadyStubCorrector: TranscriptCorrector {
+    let descriptor: CorrectionProviderDescriptor
+
+    init(id: String) {
+        descriptor = CorrectionProviderDescriptor(
+            id: id,
+            displayName: "stub",
+            modelVersion: "1",
+            privacyRoute: .onDeviceOnly,
+            supportsStructuredOutput: false
+        )
+    }
+
+    func probe() async -> ProviderReadiness {
+        .ready(ProviderEvidence(
+            providerID: descriptor.id,
+            modelVersion: "1",
+            probeTimestamp: Date(),
+            capabilities: []
+        ))
+    }
+
+    func correct(_ request: CorrectionRequest) async throws -> CorrectionCandidate {
+        CorrectionCandidate(
+            text: request.rawTranscript,
+            providerID: descriptor.id,
+            modelVersion: "1",
+            promptVersion: "stub"
+        )
+    }
+
+    func cancel(sessionID _: VoiceSessionID) async {}
 }
 
 private final class ProofreadMockBackend: AITransformBackend, @unchecked Sendable {
