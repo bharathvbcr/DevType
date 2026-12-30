@@ -662,5 +662,18 @@ final class LibraryExporterArchiveTests: XCTestCase {
             XCTAssertTrue(notice?.contains("{{calc}}") == true)
             XCTAssertTrue(notice?.contains("%counter") == true)
         }
+
+        // No target gets a runnable script, so the notice has to name it.
+        let scriptGroups = [
+            SnippetGroup(name: "Scripts", snippets: [
+                SnippetModel(title: "Host", triggerKeyword: ";host", replacementText: "{{shell:hostname}}")
+            ])
+        ]
+        for choice in [
+            LibraryExporter.Choice.espansoYAML, .espansoDirectory, .textExpander, .raycastJSON, .alfred, .csv, .tsv
+        ] {
+            let notice = LibraryExporter.lossyFormatNotice(for: choice, groups: scriptGroups, loc: loc)
+            XCTAssertTrue(notice?.contains("{{shell}}") == true, "\(choice)")
+        }
     }
 }

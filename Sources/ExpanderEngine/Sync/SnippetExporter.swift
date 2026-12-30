@@ -986,17 +986,6 @@ public enum SnippetExporter {
         case .match(let trigger):
             pairs.append((Node("type"), Node("match")))
             pairs.append((Node("params"), Node([(Node("trigger"), Node(trigger))], Tag(.map))))
-
-        case .shell(let cmd):
-            pairs.append((Node("type"), Node("shell")))
-            pairs.append((Node("params"), Node([(Node("cmd"), Node(cmd))], Tag(.map))))
-
-        case .script(let args):
-            pairs.append((Node("type"), Node("script")))
-            let params: [(Node, Node)] = [
-                (Node("args"), Node(args.map { Node($0) }, Tag(.seq)))
-            ]
-            pairs.append((Node("params"), Node(params, Tag(.map))))
         }
 
         return Node(pairs, Tag(.map))

@@ -22,7 +22,7 @@ final class CompetitorExporterRoundTripTests: XCTestCase {
                 SnippetModel(
                     title: "Daily Note",
                     triggerKeyword: ";daily",
-                    replacementText: "Date: {{date:yyyy-MM-dd|+1d}} Clip: {{clipboard}} Pick: {{random:a|b}} {{cursor}}"
+                    replacementText: "Date: {{date:yyyy-MM-dd:+1d}} Clip: {{clipboard}} Pick: {{random:a|b}} {{cursor}}"
                 ),
                 SnippetModel(
                     title: "Shell Template",
@@ -39,7 +39,7 @@ final class CompetitorExporterRoundTripTests: XCTestCase {
         ]
 
         let payload = try SnippetExporter.export(from: groups, format: .espansoYAML)
-        XCTAssertFalse(payload.diagnostics.hasMacroLosses)
+        XCTAssertEqual(payload.diagnostics.uniqueUntranslatableMacros, ["{{shell}}"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: sentinelURL.path))
 
         let yamlText = try XCTUnwrap(String(data: payload.data, encoding: .utf8))
@@ -47,7 +47,8 @@ final class CompetitorExporterRoundTripTests: XCTestCase {
         XCTAssertTrue(yamlText.contains("type: date"))
         XCTAssertTrue(yamlText.contains("type: clipboard"))
         XCTAssertTrue(yamlText.contains("type: random"))
-        XCTAssertTrue(yamlText.contains("type: shell"))
+        XCTAssertFalse(yamlText.contains("type: shell"))
+        XCTAssertTrue(yamlText.contains("{{shell:touch"))
         XCTAssertFalse(yamlText.contains("super-secret-value"))
 
         let fileURL = root.appendingPathComponent("devtype-espanso.yml")

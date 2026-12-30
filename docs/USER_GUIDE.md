@@ -315,6 +315,8 @@ Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Comm
 - **macOS Text Replacements** (`.plist`): A Text Replacements property list (`Text Substitutions.plist`). It omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.
 <!-- CAPABILITIES:END:user-guide-exporters -->
 
+Exports to other apps never contain live commands: `{{shell:…}}` and `{{script:…}}` macros are written as plain text, and the save panel lists them with the other macros that could not be translated.
+
 Snippet exports exclude secret records and values. When opt-in passphrase-encrypted `secrets.syncvault` sync is active inside a `.devtype` package, **Move Library…** and package layout conversions preserve `secrets.syncvault`, and full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
 Preferences → Snippets also shows the active library location. **Move Library…** copies the

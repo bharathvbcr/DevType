@@ -322,6 +322,9 @@ enum StrftimeDateFormatConverter {
         (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z")
     }
 
+    /// Espanso formats with chrono, where `%e`, `%k` and `%l` pad with a space; the `%-` forms do
+    /// not pad, like UTS #35 `d`, `H` and `h`. TextExpander's `%1d` is also a URL escape, so its
+    /// other unpadded day, `%e`, is used.
     private static func mapUTS35Run(_ run: String, dialect: ExportDialect) -> String? {
         switch run {
         case "yyyy", "YYYY": return "%Y"
@@ -333,15 +336,15 @@ enum StrftimeDateFormatConverter {
             return dialect == .textExpander ? "%1m" : "%-m"
         case "dd": return "%d"
         case "d":
-            return dialect == .textExpander ? "%1d" : "%e"
+            return dialect == .textExpander ? "%e" : "%-d"
         case "EEEE", "cccc": return "%A"
         case "EEE", "EE", "E", "ccc": return "%a"
         case "HH": return "%H"
         case "H":
-            return dialect == .textExpander ? "%1H" : "%k"
+            return dialect == .textExpander ? "%1H" : "%-H"
         case "hh": return "%I"
         case "h":
-            return dialect == .textExpander ? "%1I" : "%l"
+            return dialect == .textExpander ? "%1I" : "%-I"
         case "mm": return "%M"
         case "ss": return "%S"
         case "a": return "%p"

@@ -78,8 +78,6 @@ public struct EspansoExportVar: Equatable, Sendable {
         case choice(values: [String])
         case form(layout: String, fields: [FormField])
         case match(trigger: String)
-        case shell(cmd: String)
-        case script(args: [String])
     }
 
     public let name: String
@@ -115,7 +113,8 @@ public struct MacroTranslationResult: Equatable, Sendable {
 /// Parses both `%...%` tokens (`MacroParser.parse`) and `{{...}}` Mustache tags
 /// (`MustacheTagParser.parse`), translates supported macros into native target syntax,
 /// preserves untranslatable macros verbatim, and records structured `ExportMacroLoss`
-/// diagnostics. Never executes shell/script macros or mutates counters.
+/// diagnostics. Never executes shell/script macros or mutates counters, and never emits them
+/// in a form the target app would run.
 public enum MacroExportTranslator {
 
     /// Unified intermediate segment representing either literal text, a `%...%` `MacroToken`,
@@ -321,11 +320,26 @@ public enum MacroExportTranslator {
             if let offset = parsed.offset, !offset.isZero {
                 let convertedOffset = StrftimeDateFormatConverter.offsetSeconds(from: offset)
                 offsetSec = convertedOffset.seconds
+                if !convertedOffset.isExact {
+                    // Espanso offsets are seconds, so a month or a year is only an average length.
+                    losses.append(ExportMacroLoss(
+                        kind: .dateModifier,
+                        macroName: "{{date:\(StrftimeDateFormatConverter.formatDateOffset(offset))}}",
+                        snippetTrigger: snippetTrigger
+                    ))
+                }
+            }
+            if !converted.isExact {
+                losses.append(ExportMacroLoss(
+                    kind: .dateModifier,
+                    macroName: "{{date:\(parsed.format)}}",
+                    snippetTrigger: snippetTrigger
+                ))
             }
             if parsed.timeZoneIdentifier != nil {
                 losses.append(ExportMacroLoss(
                     kind: .dateModifier,
-                    macroName: "date timezone",
+                    macroName: "{{date:tz=…}}",
                     snippetTrigger: snippetTrigger
                 ))
             }
@@ -378,36 +392,16 @@ public enum MacroExportTranslator {
             output += "{{\(varName)}}"
         }
 
-        func appendEspansoShell(command: String, rawLiteral: String) {
-            let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                output += rawLiteral
-                losses.append(ExportMacroLoss(
-                    kind: .shellScript,
-                    macroName: "%shell",
-                    snippetTrigger: snippetTrigger
-                ))
-                return
-            }
-            let varName = nextVarName(base: "shell")
-            vars.append(EspansoExportVar(name: varName, kind: .shell(cmd: trimmed)))
-            output += "{{\(varName)}}"
-        }
-
-        func appendEspansoScript(command: String, rawLiteral: String) {
-            let args = splitPosixCommandArgs(command)
-            guard !args.isEmpty else {
-                output += rawLiteral
-                losses.append(ExportMacroLoss(
-                    kind: .shellScript,
-                    macroName: "%script",
-                    snippetTrigger: snippetTrigger
-                ))
-                return
-            }
-            let varName = nextVarName(base: "script")
-            vars.append(EspansoExportVar(name: varName, kind: .script(args: args)))
-            output += "{{\(varName)}}"
+        // Espanso runs `shell` and `script` variables the moment the trigger is typed, with no
+        // approval step. DevType holds scripts until the person approves them, so an export keeps
+        // the macro as text and lists it as a loss instead of writing a live command.
+        func appendEspansoScriptAsText(macroName: String, rawLiteral: String) {
+            output += rawLiteral
+            losses.append(ExportMacroLoss(
+                kind: .shellScript,
+                macroName: macroName,
+                snippetTrigger: snippetTrigger
+            ))
         }
 
         var activeTEDateOffset: DateOffset?
@@ -440,10 +434,10 @@ public enum MacroExportTranslator {
                     appendEspansoRandom(spec: spec, rawLiteral: reconstructPercentToken(token))
                 case .snippet(let abbreviation):
                     appendEspansoMatch(trigger: abbreviation, rawLiteral: reconstructPercentToken(token))
-                case .shell(let command):
-                    appendEspansoShell(command: command, rawLiteral: reconstructPercentToken(token))
-                case .script(let command):
-                    appendEspansoScript(command: command, rawLiteral: reconstructPercentToken(token))
+                case .shell:
+                    appendEspansoScriptAsText(macroName: "%shell", rawLiteral: reconstructPercentToken(token))
+                case .script:
+                    appendEspansoScriptAsText(macroName: "%script", rawLiteral: reconstructPercentToken(token))
                 case .fillText(let name, let defaultValue, _):
                     let rootName = formVarName ?? {
                         let n = nextVarName(base: "form")
@@ -582,10 +576,10 @@ public enum MacroExportTranslator {
                     appendEspansoRandom(spec: spec ?? "", rawLiteral: raw)
                 case .snippet(let abbreviation):
                     appendEspansoMatch(trigger: abbreviation, rawLiteral: raw)
-                case .shell(let command):
-                    appendEspansoShell(command: command ?? "", rawLiteral: raw)
-                case .script(let command):
-                    appendEspansoScript(command: command ?? "", rawLiteral: raw)
+                case .shell:
+                    appendEspansoScriptAsText(macroName: "{{shell}}", rawLiteral: raw)
+                case .script:
+                    appendEspansoScriptAsText(macroName: "{{script}}", rawLiteral: raw)
                 case .selection:
                     output += raw
                     losses.append(ExportMacroLoss(
@@ -669,10 +663,17 @@ public enum MacroExportTranslator {
                 resolved.pattern,
                 dialect: .textExpander
             )
+            if !converted.isExact {
+                losses.append(ExportMacroLoss(
+                    kind: .dateModifier,
+                    macroName: "{{date:\(parsed.format)}}",
+                    snippetTrigger: snippetTrigger
+                ))
+            }
             if parsed.timeZoneIdentifier != nil || parsed.localeIdentifier != nil {
                 losses.append(ExportMacroLoss(
                     kind: .dateModifier,
-                    macroName: "date modifier",
+                    macroName: parsed.timeZoneIdentifier != nil ? "{{date:tz=…}}" : "{{date:locale=…}}",
                     snippetTrigger: snippetTrigger
                 ))
             }
@@ -897,7 +898,7 @@ public enum MacroExportTranslator {
             if parsed.localeIdentifier != nil {
                 losses.append(ExportMacroLoss(
                     kind: .dateModifier,
-                    macroName: "date locale",
+                    macroName: "{{date:locale=…}}",
                     snippetTrigger: snippetTrigger
                 ))
             }
@@ -1176,7 +1177,7 @@ public enum MacroExportTranslator {
             if parsed.timeZoneIdentifier != nil || parsed.localeIdentifier != nil {
                 losses.append(ExportMacroLoss(
                     kind: .dateModifier,
-                    macroName: "date modifier",
+                    macroName: parsed.timeZoneIdentifier != nil ? "{{date:tz=…}}" : "{{date:locale=…}}",
                     snippetTrigger: snippetTrigger
                 ))
             }
@@ -1207,7 +1208,7 @@ public enum MacroExportTranslator {
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty }
                 if !choices.isEmpty {
-                    let joined = choices.map { $0.replacingOccurrences(of: ",", with: " ") }.joined(separator: ", ")
+                    let joined = choices.map { $0.replacingOccurrences(of: ",", with: " ") }.joined(separator: ",")
                     output += "{random:\(joined)}"
                     return
                 }
@@ -1244,7 +1245,7 @@ public enum MacroExportTranslator {
                     }
                     appendAlfredDate(spec: effectiveSpec)
                 case .uuid:
-                    output += "{random:uuid}"
+                    output += "{random:UUID}"
                 case .random(let spec):
                     appendAlfredRandom(spec: spec, rawLiteral: reconstructPercentToken(token))
                 case .snippet(let abbreviation):
@@ -1337,7 +1338,7 @@ public enum MacroExportTranslator {
                 case .time:
                     appendAlfredDate(spec: nil, isTimeOnly: true)
                 case .uuid:
-                    output += "{random:uuid}"
+                    output += "{random:UUID}"
                 case .random(let spec):
                     appendAlfredRandom(spec: spec ?? "", rawLiteral: raw)
                 case .snippet(let abbreviation):
@@ -1565,7 +1566,7 @@ public enum MacroExportTranslator {
         case .random(let spec):
             return "%random:\(escapePercent(spec))%"
         case .counter(let name, let step):
-            return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step)%"
+            return step == 1 ? "%counter:\(name)%" : "%counter:\(name):\(step > 0 ? "+" : "")\(step)%"
         case .caseStart(let transform):
             return "%case:\(transform.rawValue)%"
         case .caseChainStart(let transforms):
@@ -1649,84 +1650,5 @@ public enum MacroExportTranslator {
         case .username: return "{{username}}"
         default: return "{{context}}"
         }
-    }
-
-    /// Deterministically splits a POSIX-style script command line into an argv array without
-    /// invoking any shell. Supports single quotes, double quotes, and backslash escapes.
-    static func splitPosixCommandArgs(_ command: String) -> [String] {
-        var args: [String] = []
-        var current = ""
-        var hasToken = false
-        var inSingleQuote = false
-        var inDoubleQuote = false
-        var index = command.startIndex
-
-        while index < command.endIndex {
-            let ch = command[index]
-            if inSingleQuote {
-                if ch == "'" {
-                    inSingleQuote = false
-                } else {
-                    current.append(ch)
-                }
-                index = command.index(after: index)
-                continue
-            }
-            if inDoubleQuote {
-                if ch == "\\" {
-                    let next = command.index(after: index)
-                    if next < command.endIndex {
-                        current.append(command[next])
-                        index = command.index(after: next)
-                        continue
-                    }
-                } else if ch == "\"" {
-                    inDoubleQuote = false
-                    index = command.index(after: index)
-                    continue
-                }
-                current.append(ch)
-                index = command.index(after: index)
-                continue
-            }
-            if ch == "\\" {
-                let next = command.index(after: index)
-                if next < command.endIndex {
-                    current.append(command[next])
-                    hasToken = true
-                    index = command.index(after: next)
-                    continue
-                }
-            }
-            if ch == "'" {
-                inSingleQuote = true
-                hasToken = true
-                index = command.index(after: index)
-                continue
-            }
-            if ch == "\"" {
-                inDoubleQuote = true
-                hasToken = true
-                index = command.index(after: index)
-                continue
-            }
-            if ch.isWhitespace {
-                if hasToken {
-                    args.append(current)
-                    current = ""
-                    hasToken = false
-                }
-                index = command.index(after: index)
-                continue
-            }
-            current.append(ch)
-            hasToken = true
-            index = command.index(after: index)
-        }
-
-        if hasToken {
-            args.append(current)
-        }
-        return args
     }
 }
