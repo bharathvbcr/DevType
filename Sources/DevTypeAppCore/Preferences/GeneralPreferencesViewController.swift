@@ -25,7 +25,10 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
+    private let expansionSoundPopup = DevTypeTheme.makePopUpButton()
+    private let expansionToastSwitch = NSSwitch()
     private let voiceOverFeedbackPopup = DevTypeTheme.makePopUpButton()
+    private let feedbackCoordinator: ExpansionFeedbackCoordinator
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -61,11 +64,13 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         policyStore: AppInjectionPolicyStore? = nil,
         timingStore: InjectTimingStore = .shared,
         loginItem: LoginItemControlling = LoginItemController.shared,
-        canRegisterLoginItem: Bool = ProcessIdentity.shared.isInstalledAtPreferredPath
+        canRegisterLoginItem: Bool = ProcessIdentity.shared.isInstalledAtPreferredPath,
+        feedbackCoordinator: ExpansionFeedbackCoordinator = .shared
     ) {
         self.loginItem = loginItem
         self.canRegisterLoginItem = canRegisterLoginItem
         self.operationCenter = operationCenter
+        self.feedbackCoordinator = feedbackCoordinator
         appRulesEditor = AppRulesEditorView(
             ruleStore: ruleStore,
             legacyPolicyStore: policyStore,
@@ -141,6 +146,38 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             action: #selector(expansionUndoChanged)
         )
         undoHint.translatesAutoresizingMaskIntoConstraints = false
+        expansionSoundPopup.translatesAutoresizingMaskIntoConstraints = false
+        expansionSoundPopup.removeAllItems()
+        for cue in ExpansionSoundCue.allCases {
+            expansionSoundPopup.addItem(withTitle: loc.s(cue.localizationKey))
+            expansionSoundPopup.lastItem?.representedObject = cue.rawValue
+        }
+        expansionSoundPopup.target = self
+        expansionSoundPopup.action = #selector(expansionSoundChanged)
+        expansionSoundPopup.setAccessibilityLabel(loc.s("prefs.general.expansionSound"))
+        let expansionSoundRow = makeLabeledControlRow(
+            title: loc.s("prefs.general.expansionSound"),
+            control: expansionSoundPopup
+        )
+        let expansionSoundHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.expansionSound.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        expansionSoundHint.translatesAutoresizingMaskIntoConstraints = false
+        let expansionToastRow = makeToggleRow(
+            title: loc.s("prefs.general.expansionToast"),
+            toggle: expansionToastSwitch,
+            action: #selector(expansionToastChanged)
+        )
+        let expansionToastHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.expansionToast.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        expansionToastHint.translatesAutoresizingMaskIntoConstraints = false
         voiceOverFeedbackPopup.translatesAutoresizingMaskIntoConstraints = false
         voiceOverFeedbackPopup.removeAllItems()
         for mode in VoiceOverFeedbackVerbosity.allCases {
@@ -161,7 +198,19 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             wrapping: true
         )
         voiceOverHint.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(undoCard, views: [undoRow, undoHint, voiceOverRow, voiceOverHint])
+        stackInCard(
+            undoCard,
+            views: [
+                undoRow,
+                undoHint,
+                expansionSoundRow,
+                expansionSoundHint,
+                expansionToastRow,
+                expansionToastHint,
+                voiceOverRow,
+                voiceOverHint
+            ]
+        )
 
         // Language (§4.1: was a menu submenu)
         let languageCard = makeCard(title: loc.s("prefs.general.language"), symbol: "globe")
@@ -287,6 +336,19 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         TextInjectionPipeline.shared.expansionUndoEnabled = expansionUndoSwitch.state == .on
     }
 
+    @objc private func expansionSoundChanged() {
+        guard let raw = expansionSoundPopup.selectedItem?.representedObject as? String,
+              let selected = ExpansionSoundCue(rawValue: raw) else { return }
+        ExpansionFeedbackPreferences.soundCue = selected
+        feedbackCoordinator.playSoundCue(selected)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func expansionToastChanged() {
+        ExpansionFeedbackPreferences.confirmationToastEnabled = expansionToastSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     @objc private func voiceOverFeedbackChanged() {
         guard let raw = voiceOverFeedbackPopup.selectedItem?.representedObject as? String,
               let selected = VoiceOverFeedbackVerbosity(rawValue: raw) else { return }
@@ -303,6 +365,12 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         automaticUpdateSwitch.state = UpdatePreferences.automaticCheckEnabled ? .on : .off
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
         undoHint.stringValue = loc.s("prefs.general.undo.hint", InjectTiming.effectiveUndoWindow)
+        let currentSoundCue = ExpansionFeedbackPreferences.soundCue.rawValue
+        for (index, cue) in ExpansionSoundCue.allCases.enumerated()
+            where cue.rawValue == currentSoundCue {
+            expansionSoundPopup.selectItem(at: index)
+        }
+        expansionToastSwitch.state = ExpansionFeedbackPreferences.confirmationToastEnabled ? .on : .off
         let currentVerbosity = VoiceOverFeedbackPreferences.verbosity.rawValue
         for (index, mode) in VoiceOverFeedbackVerbosity.allCases.enumerated()
             where mode.rawValue == currentVerbosity {
@@ -344,6 +412,8 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     var openAtLoginSwitchForTesting: NSSwitch { openAtLoginSwitch }
     var loginItemNoteForTesting: NSTextField { loginItemNote }
     var loginItemButtonsForTesting: AdaptiveButtonBar? { loginItemButtons }
+    var expansionSoundPopupForTesting: NSPopUpButton { expansionSoundPopup }
+    var expansionToastSwitchForTesting: NSSwitch { expansionToastSwitch }
 
     @objc private func automaticUpdateCheckChanged() {
         UpdatePreferences.automaticCheckEnabled = automaticUpdateSwitch.state == .on

@@ -452,4 +452,18 @@ final class AppStringKeyCoverageTests: XCTestCase {
             }
         }
     }
+
+    func testExpansionFeedbackPreferenceKeysResolve() {
+        for cue in ExpansionSoundCue.allCases {
+            assertResolves(cue.localizationKey, origin: "ExpansionSoundCue.\(cue.rawValue)")
+        }
+        for key in [
+            "prefs.general.expansionSound",
+            "prefs.general.expansionSound.hint",
+            "prefs.general.expansionToast",
+            "prefs.general.expansionToast.hint"
+        ] {
+            assertResolves(key, origin: "GeneralPreferencesViewController")
+        }
+    }
 }

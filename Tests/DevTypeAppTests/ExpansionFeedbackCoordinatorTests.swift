@@ -10,6 +10,8 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
     private var savedCancelShortcut: Any?
     private var savedFocusHUDShortcut: Any?
     private var savedShortcutsDisabled: Any?
+    private var savedExpansionSoundCue: Any?
+    private var savedExpansionConfirmationToast: Any?
     private var savedLanguage: AppLanguage?
     private var previousAnnouncementObserver: ((String, NSAccessibilityPriorityLevel) -> Void)?
 
@@ -20,9 +22,15 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         savedCancelShortcut = defaults.object(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
         savedFocusHUDShortcut = defaults.object(forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
         savedShortcutsDisabled = defaults.object(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        savedExpansionSoundCue = defaults.object(forKey: ExpansionFeedbackPreferences.soundCueDefaultsKey)
+        savedExpansionConfirmationToast = defaults.object(
+            forKey: ExpansionFeedbackPreferences.confirmationToastDefaultsKey
+        )
         defaults.removeObject(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
         defaults.removeObject(forKey: BuiltInHotkey.focusActivityHUD.defaultsKey)
         defaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        defaults.removeObject(forKey: ExpansionFeedbackPreferences.soundCueDefaultsKey)
+        defaults.removeObject(forKey: ExpansionFeedbackPreferences.confirmationToastDefaultsKey)
         savedLanguage = LocalizationManager.shared.language
         LocalizationManager.shared.language = .en
         previousAnnouncementObserver = DevTypeAccessibility.announcementObserverForTesting
@@ -49,6 +57,19 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
             defaults.set(savedShortcutsDisabled, forKey: HotkeyPreferences.shortcutsDisabledKey)
         } else {
             defaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        }
+        if let savedExpansionSoundCue {
+            defaults.set(savedExpansionSoundCue, forKey: ExpansionFeedbackPreferences.soundCueDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: ExpansionFeedbackPreferences.soundCueDefaultsKey)
+        }
+        if let savedExpansionConfirmationToast {
+            defaults.set(
+                savedExpansionConfirmationToast,
+                forKey: ExpansionFeedbackPreferences.confirmationToastDefaultsKey
+            )
+        } else {
+            defaults.removeObject(forKey: ExpansionFeedbackPreferences.confirmationToastDefaultsKey)
         }
         if let savedLanguage {
             LocalizationManager.shared.language = savedLanguage
@@ -849,6 +870,246 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         XCTAssertTrue(spoken[0].message.contains(DevTypeShortcut.cancelActiveTaskDefault.displayString))
     }
 
+    // MARK: - Opt-In Expansion Sound & Confirmation Toast
+
+    func testExpansionFeedbackPreferencesDefaultOffAndPersist() throws {
+        let suiteName = "devtype.tests.expansionFeedback.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(ExpansionFeedbackPreferences.soundCue(defaults: defaults), .off)
+        XCTAssertFalse(ExpansionFeedbackPreferences.confirmationToastEnabled(defaults: defaults))
+
+        // Invalid persisted value falls back safely to .off.
+        defaults.set("nonexistent-sound", forKey: ExpansionFeedbackPreferences.soundCueDefaultsKey)
+        XCTAssertEqual(ExpansionFeedbackPreferences.soundCue(defaults: defaults), .off)
+
+        ExpansionFeedbackPreferences.setSoundCue(.glass, defaults: defaults)
+        ExpansionFeedbackPreferences.setConfirmationToastEnabled(true, defaults: defaults)
+        XCTAssertEqual(ExpansionFeedbackPreferences.soundCue(defaults: defaults), .glass)
+        XCTAssertTrue(ExpansionFeedbackPreferences.confirmationToastEnabled(defaults: defaults))
+
+        ExpansionFeedbackPreferences.setSoundCue(.off, defaults: defaults)
+        ExpansionFeedbackPreferences.setConfirmationToastEnabled(false, defaults: defaults)
+        XCTAssertEqual(ExpansionFeedbackPreferences.soundCue(defaults: defaults), .off)
+        XCTAssertFalse(ExpansionFeedbackPreferences.confirmationToastEnabled(defaults: defaults))
+    }
+
+    func testNotifyExpansionSucceededDispatchesSoundAndToastWhenEnabled() throws {
+        struct CapturedToast {
+            let message: String
+            let detail: String?
+            let symbol: String
+            let tone: ToastPanel.Tone
+            let duration: TimeInterval?
+            let preempt: Bool
+            let announce: Bool
+        }
+
+        var selectedCue: ExpansionSoundCue = .off
+        var toastEnabled = false
+        var playedCues: [ExpansionSoundCue] = []
+        var presentedToasts: [CapturedToast] = []
+
+        let coordinator = ExpansionFeedbackCoordinator(
+            toastPresenter: { message, detail, symbol, tone, duration, preempt, announce in
+                presentedToasts.append(
+                    CapturedToast(
+                        message: message,
+                        detail: detail,
+                        symbol: symbol,
+                        tone: tone,
+                        duration: duration,
+                        preempt: preempt,
+                        announce: announce
+                    )
+                )
+            },
+            soundPlayer: { cue in
+                playedCues.append(cue)
+            },
+            soundCueProvider: { selectedCue },
+            confirmationToastEnabledProvider: { toastEnabled }
+        )
+
+        let snippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello world"
+        )
+
+        // Default off: neither sound nor toast fires.
+        coordinator.notifyExpansionSucceeded(snippet)
+        XCTAssertTrue(playedCues.isEmpty)
+        XCTAssertTrue(presentedToasts.isEmpty)
+
+        // Sound only.
+        selectedCue = .tink
+        coordinator.notifyExpansionSucceeded(snippet)
+        XCTAssertEqual(playedCues, [.tink])
+        XCTAssertTrue(presentedToasts.isEmpty)
+
+        // Sound and confirmation toast.
+        selectedCue = .pop
+        toastEnabled = true
+        coordinator.notifyExpansionSucceeded(snippet)
+        XCTAssertEqual(playedCues, [.tink, .pop])
+        XCTAssertEqual(presentedToasts.count, 1)
+        let toast = try XCTUnwrap(presentedToasts.first)
+        XCTAssertEqual(
+            toast.message,
+            ExpansionAccessibilityAnnouncer.expansionSucceededMessage(for: snippet)
+        )
+        XCTAssertNil(toast.detail)
+        XCTAssertEqual(toast.symbol, "checkmark.circle.fill")
+        XCTAssertEqual(toast.tone, .success)
+        XCTAssertEqual(toast.duration, ExpansionFeedbackCoordinator.expansionConfirmationToastDuration)
+        XCTAssertFalse(toast.preempt)
+        XCTAssertFalse(toast.announce)
+
+        // playSoundCue ignores .off and dispatches active cues.
+        coordinator.playSoundCue(.off)
+        coordinator.playSoundCue(.systemBeep)
+        XCTAssertEqual(playedCues, [.tink, .pop, .systemBeep])
+
+        // Live event-tap path in AppDelegate+Hotkeys wires notifyExpansionSucceeded.
+        let hotkeysSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Hotkeys.swift")
+        let succeededArm = try XCTUnwrap(
+            hotkeysSource.components(separatedBy: "onExpansionSucceeded = {").dropFirst().first
+        )
+        let succeededBody = succeededArm.components(separatedBy: "onExpansionRefused = {").first ?? ""
+        XCTAssertTrue(succeededBody.contains("feedbackCoordinator.notifyExpansionSucceeded(snippet)"))
+    }
+
+    func testNotifyExpansionSucceededRedactsSecretSnippetAndAvoidsVoiceOverDoubleSpeech() throws {
+        var presentedMessages: [(message: String, tone: ToastPanel.Tone, preempt: Bool, announce: Bool)] = []
+        let coordinator = ExpansionFeedbackCoordinator(
+            toastPresenter: { message, _, _, tone, _, preempt, announce in
+                presentedMessages.append((message, tone, preempt, announce))
+            },
+            soundPlayer: { _ in },
+            soundCueProvider: { .off },
+            confirmationToastEnabledProvider: { true }
+        )
+
+        let secretSnippet = SnippetModel(
+            title: "Prod Stripe Key",
+            triggerKeyword: ";stripe",
+            replacementText: "sk_live_SUPER_SECRET_VALUE",
+            isSecret: true
+        )
+
+        coordinator.notifyExpansionSucceeded(secretSnippet)
+        XCTAssertEqual(presentedMessages.count, 1)
+        let captured = try XCTUnwrap(presentedMessages.first)
+        XCTAssertEqual(
+            captured.message,
+            ExpansionAccessibilityAnnouncer.expansionSucceededMessage(for: secretSnippet)
+        )
+        XCTAssertEqual(captured.message, LocalizationManager.shared.s("ax.announce.expansion.secretSucceeded"))
+        XCTAssertFalse(captured.message.contains("Prod Stripe Key"))
+        XCTAssertFalse(captured.message.contains(";stripe"))
+        XCTAssertFalse(captured.message.contains("sk_live_SUPER_SECRET_VALUE"))
+        XCTAssertEqual(captured.tone, .success)
+        XCTAssertFalse(captured.preempt, "Confirmation toasts must not preempt higher-priority error alerts")
+        XCTAssertFalse(captured.announce, "Confirmation toasts must not double-speak in VoiceOver")
+
+        // End-to-end through ToastPanel: announce: false emits no duplicate DevTypeAccessibility speech.
+        var observedSpeech: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            observedSpeech.append((message, priority))
+        }
+        let realToastCoordinator = ExpansionFeedbackCoordinator(
+            soundPlayer: { _ in },
+            soundCueProvider: { .off },
+            confirmationToastEnabledProvider: { true }
+        )
+        realToastCoordinator.notifyExpansionSucceeded(secretSnippet)
+        XCTAssertTrue(observedSpeech.isEmpty)
+    }
+
+    func testHandleDeliveryOutcomeTriggersSuccessCuesOnlyOnConfirmedSuccess() {
+        var playedCues: [ExpansionSoundCue] = []
+        var toastMessages: [String] = []
+        let coordinator = ExpansionFeedbackCoordinator(
+            announcer: ExpansionAccessibilityAnnouncer(
+                coordinator: VoiceOverAnnouncementCoordinator(
+                    coalesceInterval: 0,
+                    post: { _, _, _ in },
+                    schedule: { _, block in
+                        block()
+                        return {}
+                    }
+                ),
+                verbosityProvider: { .off }
+            ),
+            toastPresenter: { message, _, _, _, _, _, _ in
+                toastMessages.append(message)
+            },
+            soundPlayer: { cue in
+                playedCues.append(cue)
+            },
+            soundCueProvider: { .purr },
+            confirmationToastEnabledProvider: { true }
+        )
+
+        let snippet = SnippetModel(
+            title: "Signature",
+            triggerKeyword: ";sig",
+            replacementText: "Best regards"
+        )
+
+        coordinator.handleDeliveryOutcome(.postedUnverified, snippet: snippet)
+        coordinator.handleDeliveryOutcome(.refused("focus moved"), snippet: snippet)
+        coordinator.handleDeliveryOutcome(.failedSilent, snippet: snippet)
+        XCTAssertTrue(playedCues.isEmpty)
+        XCTAssertTrue(toastMessages.isEmpty)
+
+        coordinator.handleDeliveryOutcome(.succeeded, snippet: snippet)
+        coordinator.handleDeliveryOutcome(.degradedAXOnly, snippet: snippet)
+        XCTAssertEqual(playedCues, [.purr, .purr])
+        XCTAssertEqual(toastMessages.count, 2)
+    }
+
+    func testGeneralPreferencesViewControllerExposesExpansionCueControlsAndSyncsReload() throws {
+        var previewedCues: [ExpansionSoundCue] = []
+        let spyCoordinator = ExpansionFeedbackCoordinator(
+            soundPlayer: { cue in
+                previewedCues.append(cue)
+            }
+        )
+        let controller = GeneralPreferencesViewController(feedbackCoordinator: spyCoordinator)
+        _ = controller.view
+
+        let soundPopup = controller.expansionSoundPopupForTesting
+        let toastSwitch = controller.expansionToastSwitchForTesting
+
+        XCTAssertEqual(soundPopup.numberOfItems, ExpansionSoundCue.allCases.count)
+        XCTAssertEqual(soundPopup.selectedItem?.representedObject as? String, ExpansionSoundCue.off.rawValue)
+        XCTAssertEqual(toastSwitch.state, .off)
+
+        // Selecting a cue updates preferences and plays a live preview through the coordinator.
+        let glassIndex = try XCTUnwrap(ExpansionSoundCue.allCases.firstIndex(of: .glass))
+        soundPopup.selectItem(at: glassIndex)
+        let soundAction = try XCTUnwrap(soundPopup.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(soundAction, to: soundPopup.target, from: soundPopup))
+        XCTAssertEqual(ExpansionFeedbackPreferences.soundCue, .glass)
+        XCTAssertEqual(previewedCues, [.glass])
+
+        // Toggling the confirmation toast switch persists the preference.
+        toastSwitch.state = .on
+        let toastAction = try XCTUnwrap(toastSwitch.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(toastAction, to: toastSwitch.target, from: toastSwitch))
+        XCTAssertTrue(ExpansionFeedbackPreferences.confirmationToastEnabled)
+
+        // reload() reflects external preference changes.
+        ExpansionFeedbackPreferences.soundCue = .tink
+        ExpansionFeedbackPreferences.confirmationToastEnabled = false
+        controller.reload()
+        XCTAssertEqual(soundPopup.selectedItem?.representedObject as? String, ExpansionSoundCue.tink.rawValue)
+        XCTAssertEqual(toastSwitch.state, .off)
+    }
+
     // MARK: - Preferences UI & Localization Parity
 
     func testHotkeysPreferencesViewControllerExposesCancelActiveTaskControl() {
@@ -879,6 +1140,16 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
             "ax.announce.expansion.postedUnverified",
             "ax.announce.expansion.postedUnverifiedWithTitle",
             "ax.announce.expansion.secretPostedUnverified",
+            "prefs.general.expansionSound",
+            "prefs.general.expansionSound.hint",
+            "prefs.general.expansionSound.off",
+            "prefs.general.expansionSound.tink",
+            "prefs.general.expansionSound.pop",
+            "prefs.general.expansionSound.purr",
+            "prefs.general.expansionSound.glass",
+            "prefs.general.expansionSound.systemBeep",
+            "prefs.general.expansionToast",
+            "prefs.general.expansionToast.hint",
             "prefs.hotkeys.cancelActiveTask",
             "prefs.hotkeys.cancelActiveTask.hint",
             "prefs.hotkeys.focusActivityHUD",
