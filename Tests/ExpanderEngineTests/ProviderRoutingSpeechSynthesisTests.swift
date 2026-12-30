@@ -526,6 +526,285 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         await fulfillment(of: [continuedEmitted, finished], timeout: 10)
         XCTAssertEqual(player.enqueuedChunkCount, 3)
     }
+
+    func testPauseDuringInFlightSynthesisDefersPlaybackUntilResume() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+
+        let synthesisStarted = expectation(description: "In-flight synthesis started")
+        let playStarted = expectation(description: "Playback started after resume")
+        let pausedExpectation = expectation(description: "Coordinator transitioned to paused")
+        let resumedExpectation = expectation(description: "Coordinator transitioned to speaking on resume")
+        let finishedExpectation = expectation(description: "Utterance finished after resume")
+
+        let synthesizer = ControllableSpeechSynthesizer(onStart: {
+            synthesisStarted.fulfill()
+        })
+        let localPlayer = RecordingSynthesisPlayer(
+            autoComplete: true,
+            onPlay: { playStarted.fulfill() }
+        )
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [synthesizer]),
+            player: localPlayer,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: FakeSpeechSynthesizerBackend(),
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
+        )
+
+        let hasPaused = RoutingLockedFlag()
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if case .paused = state {
+                hasPaused.set(true)
+                pausedExpectation.fulfill()
+            } else if case .speaking = state, hasPaused.value {
+                // Later progress updates publish `.speaking` again; only the first one is the resume.
+                hasPaused.set(false)
+                resumedExpectation.fulfill()
+            }
+        }
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            if state == .finished {
+                finishedExpectation.fulfill()
+            }
+        }
+
+        _ = try await coordinator.speak(
+            "Pause while synthesis is running",
+            privacyRoute: .localNetworkOnly,
+            utteranceID: utteranceID
+        )
+        await fulfillment(of: [synthesisStarted], timeout: 10)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await fulfillment(of: [pausedExpectation], timeout: 10)
+        XCTAssertEqual(localPlayer.pauseCount, 0)
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+
+        // Complete synthesis while paused; playback must remain deferred.
+        synthesizer.finish(with: makeTestSynthesizedAudio())
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+        let stateWhilePaused = await coordinator.currentState
+        if case .paused = stateWhilePaused {
+            // Expected paused state while awaiting resume.
+        } else {
+            XCTFail("Expected coordinator to stay .paused, got \(stateWhilePaused)")
+        }
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        await fulfillment(of: [resumedExpectation, playStarted, finishedExpectation], timeout: 10)
+
+        XCTAssertEqual(localPlayer.playedVolumes.count, 1)
+        XCTAssertEqual(localPlayer.pauseCount, 0)
+        XCTAssertEqual(localPlayer.resumeCount, 0)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+    }
+
+    func testPauseAndResumeBeforeSynthesisFinishesStartsPlaybackAutomatically() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+
+        let synthesisStarted = expectation(description: "In-flight synthesis started")
+        let pausedExpectation = expectation(description: "Coordinator transitioned to paused")
+        let resumedExpectation = expectation(description: "Coordinator transitioned back to speaking")
+        let finishedExpectation = expectation(description: "Utterance finished once synthesis completed")
+
+        let synthesizer = ControllableSpeechSynthesizer(onStart: {
+            synthesisStarted.fulfill()
+        })
+        let localPlayer = RecordingSynthesisPlayer(autoComplete: true)
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [synthesizer]),
+            player: localPlayer,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: FakeSpeechSynthesizerBackend(),
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
+        )
+
+        let hasPaused = RoutingLockedFlag()
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if case .paused = state {
+                hasPaused.set(true)
+                pausedExpectation.fulfill()
+            } else if case .speaking = state, hasPaused.value {
+                // Later progress updates publish `.speaking` again; only the first one is the resume.
+                hasPaused.set(false)
+                resumedExpectation.fulfill()
+            }
+        }
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            if state == .finished {
+                finishedExpectation.fulfill()
+            }
+        }
+
+        _ = try await coordinator.speak(
+            "Pause and resume before synthesis completes",
+            privacyRoute: .localNetworkOnly,
+            utteranceID: utteranceID
+        )
+        await fulfillment(of: [synthesisStarted], timeout: 10)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await fulfillment(of: [pausedExpectation], timeout: 10)
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        await fulfillment(of: [resumedExpectation], timeout: 10)
+
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+        XCTAssertEqual(localPlayer.pauseCount, 0)
+        XCTAssertEqual(localPlayer.resumeCount, 0)
+
+        synthesizer.finish(with: makeTestSynthesizedAudio())
+        await fulfillment(of: [finishedExpectation], timeout: 10)
+
+        XCTAssertEqual(localPlayer.playedVolumes.count, 1)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+    }
+
+    func testStopWhilePausedDuringSynthesisPreventsPlaybackAndReturnsToIdle() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+
+        let synthesisStarted = expectation(description: "In-flight synthesis started")
+        let pausedExpectation = expectation(description: "Coordinator transitioned to paused")
+
+        let synthesizer = ControllableSpeechSynthesizer(onStart: {
+            synthesisStarted.fulfill()
+        })
+        let localPlayer = RecordingSynthesisPlayer(autoComplete: false)
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [synthesizer]),
+            player: localPlayer,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: FakeSpeechSynthesizerBackend(),
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
+        )
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if case .paused = state {
+                pausedExpectation.fulfill()
+            }
+        }
+
+        _ = try await coordinator.speak(
+            "Stop while paused waiting for resume",
+            privacyRoute: .localNetworkOnly
+        )
+        await fulfillment(of: [synthesisStarted], timeout: 10)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await fulfillment(of: [pausedExpectation], timeout: 10)
+
+        // Let synthesis complete so runSynthesis parks on the resume continuation.
+        synthesizer.finish(with: makeTestSynthesizedAudio())
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+
+        await coordinator.stop()
+
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+        XCTAssertGreaterThanOrEqual(localPlayer.stopCount, 1)
+    }
+
+    func testSynthesisFailureWhilePausedReturnsCoordinatorToIdle() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+
+        let synthesisStarted = expectation(description: "In-flight synthesis started")
+        let pausedExpectation = expectation(description: "Coordinator transitioned to paused")
+        let failureExpectation = expectation(description: "Playback failure reported")
+
+        let synthesizer = ControllableSpeechSynthesizer(onStart: {
+            synthesisStarted.fulfill()
+        })
+        let localPlayer = RecordingSynthesisPlayer(autoComplete: false)
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [synthesizer]),
+            player: localPlayer,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: FakeSpeechSynthesizerBackend(),
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            isEnabledProvider: { true }
+        )
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if case .paused = state {
+                pausedExpectation.fulfill()
+            }
+        }
+        let receivedFailure = RoutingLockedBox<SpeechSynthesisFailure>()
+        await coordinator.setOnPlaybackFailure { failure in
+            receivedFailure.set(failure)
+            failureExpectation.fulfill()
+        }
+
+        _ = try await coordinator.speak(
+            "Failure while paused",
+            privacyRoute: .localNetworkOnly
+        )
+        await fulfillment(of: [synthesisStarted], timeout: 10)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await fulfillment(of: [pausedExpectation], timeout: 10)
+
+        synthesizer.fail(
+            with: VoiceFailure(
+                stage: .synthesis,
+                code: .endpointUnreachable,
+                providerID: SynthesisProviderRegistry.ProviderID.localNeuralTTS
+            )
+        )
+        await fulfillment(of: [failureExpectation], timeout: 10)
+
+        XCTAssertEqual(receivedFailure.value, .localTTSUnavailable)
+        XCTAssertTrue(localPlayer.playedVolumes.isEmpty)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+    }
 }
 
 private actor AsyncTestGate {
@@ -898,6 +1177,90 @@ private final class HangingTestSpeechSynthesizer: SpeechSynthesizer, @unchecked 
 
     func cancel(sessionID: VoiceSessionID) async {
         _ = sessionID
+    }
+}
+
+private final class ControllableSpeechSynthesizer: SpeechSynthesizer, @unchecked Sendable {
+    let descriptor = SynthesisProviderDescriptor(
+        id: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+        displayName: "Local Neural TTS",
+        modelVersion: "kokoro",
+        privacyRoute: .localNetworkOnly
+    )
+    private let lock = UnfairLock()
+    private let onStart: (@Sendable () -> Void)?
+    private var continuation: CheckedContinuation<SynthesizedAudio, Error>?
+    private var pendingResult: Result<SynthesizedAudio, Error>?
+
+    init(onStart: (@Sendable () -> Void)? = nil) {
+        self.onStart = onStart
+    }
+
+    deinit {
+        let active: CheckedContinuation<SynthesizedAudio, Error>? = lock.withLock {
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        active?.resume(throwing: CancellationError())
+    }
+
+    func probe() async -> ProviderReadiness {
+        .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: descriptor.modelVersion))
+    }
+
+    func availableVoices() async -> [SynthesisVoiceDescriptor] { [] }
+
+    func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
+        _ = request
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<SynthesizedAudio, Error>) in
+                let immediateResult: Result<SynthesizedAudio, Error>? = lock.withLock {
+                    if let result = pendingResult {
+                        pendingResult = nil
+                        return result
+                    }
+                    if Task.isCancelled {
+                        return .failure(CancellationError())
+                    }
+                    continuation = cont
+                    return nil
+                }
+                onStart?()
+                if let immediateResult {
+                    cont.resume(with: immediateResult)
+                }
+            }
+        } onCancel: {
+            self.fail(with: CancellationError())
+        }
+    }
+
+    func finish(with audio: SynthesizedAudio) {
+        resolve(with: .success(audio))
+    }
+
+    func fail(with error: Error) {
+        resolve(with: .failure(error))
+    }
+
+    func cancel(sessionID: VoiceSessionID) async {
+        _ = sessionID
+        fail(with: CancellationError())
+    }
+
+    private func resolve(with result: Result<SynthesizedAudio, Error>) {
+        let active: CheckedContinuation<SynthesizedAudio, Error>? = lock.withLock {
+            if let current = continuation {
+                continuation = nil
+                return current
+            }
+            if pendingResult == nil {
+                pendingResult = result
+            }
+            return nil
+        }
+        active?.resume(with: result)
     }
 }
 
