@@ -133,6 +133,23 @@ public struct LatencyBenchmarkBaseline: Codable, Equatable, Sendable {
     }
 }
 
+/// Quality threshold for `[[DT_*]]` PII placeholder preservation on cloud providers.
+public struct PlaceholderIntegrityBaseline: Codable, Equatable, Sendable {
+    public let minPassRate: Double
+    public let baselinePassRate: Double
+    public let maxRegression: Double?
+
+    public init(
+        minPassRate: Double = 1.0,
+        baselinePassRate: Double = 1.0,
+        maxRegression: Double? = 0.0
+    ) {
+        self.minPassRate = minPassRate
+        self.baselinePassRate = baselinePassRate
+        self.maxRegression = maxRegression
+    }
+}
+
 /// Committed baseline file (`Eval/baseline.json`) used to enforce regression gates across
 /// all 23 transforms, 3 non-transform pipelines, and streaming latency benchmarks.
 public struct EvalBaseline: Codable, Equatable, Sendable {
@@ -146,6 +163,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
     public let kinds: [String: KindBaseline]
     public let pipelines: [String: PipelineBaseline]?
     public let latencyBenchmarks: [String: LatencyBenchmarkBaseline]?
+    public let placeholderIntegrity: PlaceholderIntegrityBaseline?
 
     public init(
         schemaVersion: Int = 2,
@@ -157,7 +175,8 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         provenance: BaselineProvenance? = nil,
         kinds: [String: KindBaseline],
         pipelines: [String: PipelineBaseline]? = nil,
-        latencyBenchmarks: [String: LatencyBenchmarkBaseline]? = nil
+        latencyBenchmarks: [String: LatencyBenchmarkBaseline]? = nil,
+        placeholderIntegrity: PlaceholderIntegrityBaseline? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.corpusVersion = corpusVersion
@@ -169,6 +188,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         self.kinds = kinds
         self.pipelines = pipelines
         self.latencyBenchmarks = latencyBenchmarks
+        self.placeholderIntegrity = placeholderIntegrity
     }
 
     public static func load(from url: URL) throws -> EvalBaseline {
@@ -327,6 +347,14 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
             minPassRate: fallbackMinPassRate,
             baselinePassRate: fallbackMinPassRate,
             maxRegression: defaultMaxRegression
+        )
+    }
+
+    public var placeholderIntegrityThreshold: PlaceholderIntegrityBaseline {
+        placeholderIntegrity ?? PlaceholderIntegrityBaseline(
+            minPassRate: 1.0,
+            baselinePassRate: 1.0,
+            maxRegression: 0.0
         )
     }
 
@@ -494,6 +522,7 @@ public enum EvalGateEvaluator {
         summaries: [KindScoreSummary],
         pipelineSummaries: [PipelineScoreSummary] = [],
         latencyBenchmarks: [StreamingLatencyMetricResult] = [],
+        placeholderIntegrity: PlaceholderIntegritySummary? = nil,
         baseline: EvalBaseline,
         judgeEnabled: Bool
     ) -> GateVerdict {
@@ -661,6 +690,39 @@ public enum EvalGateEvaluator {
                 kind: metric.id,
                 reason: metric.failureReason ?? "Latency benchmark failed baseline gate"
             ))
+        }
+
+        if let pii = placeholderIntegrity, pii.totalTrials > 0 {
+            let rule = baseline.placeholderIntegrityThreshold
+            if pii.warningCount > 0 {
+                failures.append(GateFailure(
+                    kind: "pii_placeholder_integrity",
+                    reason: "Detected \(pii.warningCount) placeholderIntegrityWarning occurrence(s) across \(pii.totalTrials) trial(s)"
+                ))
+            }
+            if pii.passRate + epsilon < rule.minPassRate {
+                failures.append(GateFailure(
+                    kind: "pii_placeholder_integrity",
+                    reason: String(
+                        format: "Placeholder preservation rate %.1f%% dropped below minimum threshold %.1f%%",
+                        pii.passRate * 100.0,
+                        rule.minPassRate * 100.0
+                    )
+                ))
+            }
+            let allowedDrop = rule.maxRegression ?? baseline.defaultMaxRegression
+            let regressionFloor = max(0.0, rule.baselinePassRate - allowedDrop)
+            if pii.passRate + epsilon < regressionFloor {
+                failures.append(GateFailure(
+                    kind: "pii_placeholder_integrity",
+                    reason: String(
+                        format: "Placeholder preservation rate %.1f%% regressed beyond baseline %.1f%% (floor %.1f%%)",
+                        pii.passRate * 100.0,
+                        rule.baselinePassRate * 100.0,
+                        regressionFloor * 100.0
+                    )
+                ))
+            }
         }
 
         return GateVerdict(failures: failures, advisories: advisories)

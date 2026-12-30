@@ -246,6 +246,18 @@ public enum CloudEndpointSecurity {
         return LocalEndpointTransport(session: owned, delegate: delegate, ownsSession: true)
     }
 
+    /// Creates an ephemeral `URLSession` with redirect refusal and custom `URLProtocol` classes
+    /// for deterministic offline SSE cassette replay and unit/benchmark tests.
+    public static func makeSession(protocolClasses: [AnyClass]) -> URLSession {
+        let configuration = makeSessionConfiguration()
+        configuration.protocolClasses = protocolClasses
+        return URLSession(
+            configuration: configuration,
+            delegate: LocalEndpointURLSessionDelegate.shared,
+            delegateQueue: nil
+        )
+    }
+
     static func makeSessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.waitsForConnectivity = false

@@ -428,6 +428,7 @@ class DocClaimsTests(unittest.TestCase):
                 "AppRulePacingBenchmarkTests",
                 "AuditBenchmarkTests",
                 "BrowserAXURLBenchmarkTests",
+                "CloudAITransformBenchmarkTests",
                 "DeadKeyTapBenchmarkTests",
                 "ExpansionHotPathBenchmarkTests",
                 "FillInMacroBenchmarkTests",

@@ -120,6 +120,34 @@
         "units": "s"
       }
     },
+    "ResourceMetricBenchmarks/testCloudSSEReplayAndPrivacyGuardResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 20000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 260000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.5,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testRecentSecretFingerprintLedgerResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 16000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical_peak": {
+        "maxAverage": 260000,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.0,
+        "units": "s"
+      }
+    },
     "VoiceStreamingResourceMetricBenchmarks/testVoiceStreamingResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
         "maxAverage": 18000,

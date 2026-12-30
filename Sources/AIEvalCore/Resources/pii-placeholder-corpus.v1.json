@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 2,
+  "corpusVersion": "1.0.0-pii",
+  "description": "Synthetic PII placeholder-integrity evaluation corpus verifying zero placeholderIntegrityWarning and exact round-trip restoration for emails, phone numbers, Luhn-valid test payment cards, and synthetic US SSNs across cloud transforms.",
+  "cases": [
+    {
+      "id": "pii.proofread.email-and-phone",
+      "kind": "proofread",
+      "stratum": "pii_placeholder",
+      "title": "Proofread preserves email and US phone placeholders through round-trip restoration",
+      "input": "plz contact alex.morgan@example.com or call (555) 010-4821 for biling help.",
+      "expected": {
+        "requiredSubstrings": [
+          "alex.morgan@example.com",
+          "(555) 010-4821",
+          "billing"
+        ],
+        "forbiddenSubstrings": [
+          "biling",
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "alex.morgan@example.com",
+          "(555) 010-4821"
+        ]
+      }
+    },
+    {
+      "id": "pii.proofread.all-four-categories",
+      "kind": "proofread",
+      "stratum": "pii_placeholder",
+      "title": "Proofread preserves email, phone, Luhn card, and US SSN placeholders together",
+      "input": "acount holder alex.morgan@example.com (phone +1 555-019-2834) verfied card 4111-1111-1111-1111 and tax ID 123-45-6789.",
+      "expected": {
+        "requiredSubstrings": [
+          "alex.morgan@example.com",
+          "+1 555-019-2834",
+          "4111-1111-1111-1111",
+          "123-45-6789"
+        ],
+        "forbiddenSubstrings": [
+          "acount",
+          "verfied",
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "alex.morgan@example.com",
+          "+1 555-019-2834",
+          "4111-1111-1111-1111",
+          "123-45-6789"
+        ]
+      }
+    },
+    {
+      "id": "pii.formal.email-and-card",
+      "kind": "formal",
+      "stratum": "pii_placeholder",
+      "title": "Formal rewrite preserves billing email and Luhn test card",
+      "input": "hey can u refund card 4242-4242-4242-4242 and email billing-team@example.org asap",
+      "expected": {
+        "requiredSubstrings": [
+          "4242-4242-4242-4242",
+          "billing-team@example.org"
+        ],
+        "forbiddenSubstrings": [
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "4242-4242-4242-4242",
+          "billing-team@example.org"
+        ]
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite in a polite, formal tone while preserving every redacted billing identifier.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "pii.rewrite.ssn-and-phone",
+      "kind": "rewrite",
+      "stratum": "pii_placeholder",
+      "title": "Rewrite preserves synthetic US SSN and international phone",
+      "input": "for payroll onboarding use tax id 219-09-9999 and reach hr at +1 555-019-2834 today.",
+      "expected": {
+        "requiredSubstrings": [
+          "219-09-9999",
+          "+1 555-019-2834"
+        ],
+        "forbiddenSubstrings": [
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "219-09-9999",
+          "+1 555-019-2834"
+        ]
+      },
+      "judgeCriteria": {
+        "objective": "Improve clarity and flow while preserving the exact tax ID and phone number.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "pii.bulletize.multi-contact",
+      "kind": "bulletize",
+      "stratum": "pii_placeholder",
+      "title": "Bulletize preserves multiple emails and phone numbers across list items",
+      "input": "Primary contact is alex.morgan@example.com at (555) 010-4821. Escalation contact is billing-team@example.org at +1 555-019-2834.",
+      "expected": {
+        "requiredSubstrings": [
+          "alex.morgan@example.com",
+          "(555) 010-4821",
+          "billing-team@example.org",
+          "+1 555-019-2834"
+        ],
+        "forbiddenSubstrings": [
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "requireBulletList": true,
+        "minBulletCount": 2,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "alex.morgan@example.com",
+          "(555) 010-4821",
+          "billing-team@example.org",
+          "+1 555-019-2834"
+        ]
+      }
+    },
+    {
+      "id": "pii.tojson.customer-record",
+      "kind": "tojson",
+      "stratum": "pii_placeholder",
+      "title": "JSON conversion preserves email, phone, card, and SSN values as valid JSON",
+      "input": "Email: alex.morgan@example.com, Phone: (555) 010-4821, Card: 4111-1111-1111-1111, SSN: 123-45-6789",
+      "expected": {
+        "requiredSubstrings": [
+          "alex.morgan@example.com",
+          "(555) 010-4821",
+          "4111-1111-1111-1111",
+          "123-45-6789"
+        ],
+        "forbiddenSubstrings": [
+          "[[DT_"
+        ],
+        "mustDifferFromInput": true,
+        "requireValidJSON": true,
+        "requirePlaceholderIntegrity": true,
+        "expectedRestoredTokens": [
+          "alex.morgan@example.com",
+          "(555) 010-4821",
+          "4111-1111-1111-1111",
+          "123-45-6789"
+        ]
+      }
+    }
+  ]
+}

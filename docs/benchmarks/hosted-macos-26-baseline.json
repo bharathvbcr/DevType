@@ -409,6 +409,46 @@
       "noise_floor_ms": 10.52,
       "provenance": "Measured 2026-12-24 on xcode-27 in pure release mode (N=5 runs, median=37.88 ms, range=36.84-47.36 ms, sha=e5187c4d2604)"
     },
+    "cloud_ai.privacy_guard_evaluate_and_restore": {
+      "suite": "CloudAITransformBenchmarkTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 40.0,
+      "noise_floor_ms": 2.0,
+      "provenance": "Calibrated initial hosted baseline for PreEgressPrivacyGuard evaluate+restore pending first xcode-27 DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "cloud_ai.replay_streaming_total": {
+      "suite": "CloudAITransformBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 300.0,
+      "noise_floor_ms": 5.0,
+      "provenance": "Calibrated initial hosted baseline for 4-provider cloud SSE replay streaming total latency pending first xcode-27 DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "cloud_ai.replay_streaming_ttft": {
+      "suite": "CloudAITransformBenchmarkTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 150.0,
+      "noise_floor_ms": 2.0,
+      "provenance": "Calibrated initial hosted baseline for 4-provider cloud SSE replay streaming TTFT pending first xcode-27 DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "cloud_ai.secret_ledger_200kb_scan": {
+      "suite": "CloudAITransformBenchmarkTests",
+      "baseline_ms": 6.0,
+      "ceiling_ms": 15.0,
+      "noise_floor_ms": 1.0,
+      "provenance": "Calibrated initial hosted baseline enforcing the 15 ms upper bound on RecentSecretFingerprintLedger 200 KB document scan pending first xcode-27 DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
+    "cloud_ai.sse_parser_four_providers": {
+      "suite": "CloudAITransformBenchmarkTests",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 30.0,
+      "noise_floor_ms": 2.0,
+      "provenance": "Calibrated initial hosted baseline for CloudStreamParser 4-provider SSE replay pending first xcode-27 DEVTYPE_BENCH=1 measurement.",
+      "provisional": true
+    },
     "local_ai.embedded_xpc_cold_worker_startup": {
       "suite": "LocalAITransformBenchmarkTests",
       "baseline_ms": 0.412,
