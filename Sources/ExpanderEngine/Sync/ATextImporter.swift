@@ -1071,10 +1071,12 @@ public enum ATextImporter {
         )
         accumulator.snippetCount += 1
 
+        var recordedExecutableApproval = false
         switch itemKind {
         case .plainText:
             break
         case .script, .appleScript:
+            recordedExecutableApproval = true
             accumulator.scriptCount += 1
             accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: effectiveTrigger,
@@ -1100,6 +1102,20 @@ public enum ATextImporter {
             if !imagePath.isEmpty {
                 accumulator.imageCount += 1
             }
+        }
+
+        if !recordedExecutableApproval,
+           adaptedResult?.hasExecutableScript == true
+           || !ScriptMacroExtractor.extract(from: replacementText).isEmpty {
+            accumulator.scriptCount += 1
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: effectiveTrigger,
+                title: title,
+                groupName: groupName,
+                severity: .needsReview,
+                reason: .executableRequiresApproval,
+                snippetID: snippet.id
+            ))
         }
 
         if snippet.propagateCase {
