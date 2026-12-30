@@ -12,7 +12,7 @@
 // engine behaviour changes, the palette's examples change with it.
 //
 // Every token below was verified against source, not guessed:
-//   • `MacroParser.delimitedKeywords`  — filltext, fillarea, fillpopup, fillpart,
+//   • `MacroParser.delimitedKeywords`  — filltext, fillarea, fillpopup, filldate, fillpart,
 //     snippet, key, date, random, counter, case, uuid   (`%keyword:body%`)
 //   • `MacroParser.bareKeywords`       — `%fillpartend%`, `%caseend%`, `%uuid%`
 //   • `MacroParser.parseDelimitedMacro` — `%@<offset>%` TextExpander date math

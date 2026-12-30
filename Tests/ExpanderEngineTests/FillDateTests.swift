@@ -22,16 +22,16 @@ final class FillDateTests: XCTestCase {
     // MARK: - Parsing & Literal Round-Trip
 
     func testParseFillDateWithPresetOffsetAndRemember() {
-        let raw = "%filldate:name=Due:format=iso:default=+7d:remember=yes%"
+        let raw = "%filldate:name=Due:format=iso:remember=yes:default=+7d%"
         let tokens = MacroParser.parse(raw)
         XCTAssertEqual(
             tokens,
             [.fillDate(name: "Due", format: "iso", defaultValue: "+7d", rememberLastValue: true)]
         )
         XCTAssertEqual(MacroParser.literal(of: tokens[0]), raw)
-        XCTAssertTrue(MacroParser.hasFillIns(raw))
+        XCTAssertTrue(MacroParser.hasFillIns(tokens))
 
-        let fields = MacroParser.fillFields(in: raw)
+        let fields = MacroParser.fillFields(in: tokens)
         XCTAssertEqual(fields.count, 1)
         XCTAssertEqual(fields[0].name, "Due")
         XCTAssertEqual(fields[0].kind, .date(format: "iso"))
@@ -88,7 +88,7 @@ final class FillDateTests: XCTestCase {
         )
 
         let minus1Month = DateFormatLibrary.resolveFillDate(
-            defaultSpec: "-1mo",
+            defaultSpec: "-1M",
             format: "iso",
             now: Self.fixedNow,
             locale: Self.posixLocale,
@@ -126,6 +126,51 @@ final class FillDateTests: XCTestCase {
         }
     }
 
+    func testPickerDateKeepsTheResolvedDefaultWhenTheFormatHasNoYear() {
+        // 2026-03-15 is a Sunday.
+        func pickerDate(_ value: String, _ format: String, _ defaultSpec: String) -> String {
+            let date = DateFormatLibrary.fillDatePickerDate(
+                for: value,
+                format: format,
+                defaultSpec: defaultSpec,
+                now: Self.fixedNow,
+                locale: Self.posixLocale,
+                timeZone: Self.utcTimeZone
+            )
+            return DateFormatLibrary.formatFillDate(
+                date, format: "yyyy-MM-dd HH:mm", locale: Self.posixLocale, timeZone: Self.utcTimeZone
+            )
+        }
+
+        // Still the default: the date behind the text, not the first date the text could mean.
+        XCTAssertEqual(pickerDate("Sunday", "weekday", "+7d"), "2026-03-22 09:30")
+        XCTAssertEqual(pickerDate("April 15", "MMMM d", "+1M"), "2026-04-15 09:30")
+
+        // A remembered choice: the next matching day from now, never the year 2000.
+        XCTAssertEqual(pickerDate("Tuesday", "weekday", "+7d"), "2026-03-17 09:30")
+        XCTAssertEqual(pickerDate("March 1", "MMMM d", ""), "2027-03-01 09:30")
+        XCTAssertEqual(pickerDate("February 29", "MMMM d", ""), "2028-02-29 09:30")
+        XCTAssertEqual(pickerDate("18:45", "HH:mm", ""), "2026-03-15 18:45")
+
+        // A format with a year parses back exactly.
+        XCTAssertEqual(pickerDate("2024/12/31", "yyyy/MM/dd", "+7d"), "2024-12-31 00:00")
+    }
+
+    func testUnreadableFillDateDefaultIsReportedAndFallsBackToNow() {
+        XCTAssertNil(DateFormatLibrary.parseFillDateDefault("-1mo", format: "iso", now: Self.fixedNow))
+        XCTAssertNil(DateFormatLibrary.parseFillDateDefault("  ", format: "iso", now: Self.fixedNow))
+        XCTAssertNotNil(DateFormatLibrary.parseFillDateDefault("-1M", format: "iso", now: Self.fixedNow))
+        XCTAssertEqual(
+            DateFormatLibrary.resolveFillDate(defaultSpec: "-1mo", format: "iso", now: Self.fixedNow),
+            Self.fixedNow
+        )
+    }
+
+    func testTextExpanderDateTranslationLeavesFillDatePatternsAlone() {
+        let macro = "%filldate:name=Due:format=yyyy-MM-dd%"
+        XCTAssertEqual(TextExpanderDateTokenTranslator.translate("\(macro) %Y").text.prefix(macro.count), macro[...])
+    }
+
     // MARK: - Rendering, Preview & Speech
 
     func testRendererExpandsAndPreviewsFillDateWithDefaultsAndOverrides() {
@@ -145,7 +190,7 @@ final class FillDateTests: XCTestCase {
 
         let overridden = MacroRenderer.expand(content: template, fillValues: [0: "2026-04-01"], context: context)
         XCTAssertEqual(overridden.text, "Invoice due on 2026-04-01.")
-        XCTAssertFalse(overridden.needsFillIn)
+        XCTAssertTrue(overridden.needsFillIn, "The flag says the template has fill-ins, answered or not")
 
         let previewSummary = MacroPreview.render(
             template,
@@ -184,7 +229,7 @@ final class FillDateTests: XCTestCase {
             defaultValue: "+7d",
             rememberLastValue: true
         )
-        XCTAssertEqual(built, "%filldate:name=Deadline:format=yyyy-MM-dd HH:mm:default=+7d:remember=yes%")
+        XCTAssertEqual(built, "%filldate:name=Deadline:format=yyyy-MM-dd HH:mm:remember=yes:default=+7d%")
 
         let located = try XCTUnwrap(FillInBuilder.locateToken(in: built, caretUTF16: 6))
         XCTAssertEqual(located.spec.kind, .date)
@@ -195,10 +240,10 @@ final class FillDateTests: XCTestCase {
         XCTAssertEqual(try located.spec.buildToken(), built)
     }
 
-    // MARK: - PaletteMacros Catalog
+    // MARK: - Macro Catalog
 
-    func testPaletteMacrosExposesFillDateDescriptor() {
-        let descriptors = PaletteMacros.fillIns()
+    func testMacroCatalogExposesFillDateDescriptor() {
+        let descriptors = CommandPaletteCatalog.macros(in: .fillIns)
         let dateDescriptor = descriptors.first { $0.id == "fill.date" }
         XCTAssertNotNil(dateDescriptor)
         XCTAssertEqual(dateDescriptor?.token, "%filldate:name=Date:format=iso%")
@@ -246,7 +291,7 @@ final class FillDateTests: XCTestCase {
 
     func testExistingFillInMacrosRemainUnchanged() {
         let template = "%filltext:name=A:default=x% %fillarea:name=B% %fillpopup:name=C:One:Two:default=One% %fillpart:name=D:default=yes%body%fillpartend%"
-        let fields = MacroParser.fillFields(in: template)
+        let fields = MacroParser.fillFields(in: MacroParser.parse(template))
         XCTAssertEqual(fields.count, 4)
         XCTAssertEqual(fields[0].kind, .text)
         XCTAssertEqual(fields[1].kind, .area)

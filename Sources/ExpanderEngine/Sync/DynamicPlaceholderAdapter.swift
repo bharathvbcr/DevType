@@ -872,7 +872,7 @@ public enum DynamicPlaceholderAdapter {
         }
 
         // Interactive date fill-in syntax: `{?date}`, `{?date:iso}`, `{?Due:date:us=+7d}`,
-        // `{{?Due<date:+7d>}}`, `{?Due={shortdate}}`, `{?Due={ddate+7d}}`.
+        // `{?Due<date:+7d>}`, `{{?Due<date:+7d>}}`.
         if let dateNode = parseTypinatorDateFillIn(body: body, rawToken: rawToken, span: span) {
             return dateNode
         }
@@ -930,6 +930,22 @@ public enum DynamicPlaceholderAdapter {
             )
         }
 
+        // Single-brace `{?Name<date:FORMAT:+7d>}`; the double-brace form reaches Form 3 instead.
+        if trimmed.hasSuffix(">"), let open = trimmed.firstIndex(of: "<"), open != trimmed.startIndex {
+            let rawName = String(trimmed[..<open]).trimmingCharacters(in: .whitespaces)
+            let inner = String(trimmed[trimmed.index(after: open)...].dropLast()).trimmingCharacters(in: .whitespaces)
+            if !rawName.isEmpty, let spec = stripTypinatorDateKeyword(from: inner) {
+                let (format, defaultValue) = parseTypinatorDateFillSpec(spec)
+                return makeDateArgumentNode(
+                    name: rawName,
+                    format: format,
+                    defaultValue: defaultValue,
+                    rawToken: rawToken,
+                    span: span
+                )
+            }
+        }
+
         // Form 2: `{?Name:date}`, `{?Name:date:FORMAT}`, `{?Name:date=+7d}`, `{?Name:date:FORMAT=+7d}`
         if let colonIndex = trimmed.firstIndex(of: ":") {
             let rawName = String(trimmed[..<colonIndex]).trimmingCharacters(in: .whitespaces)
@@ -947,7 +963,8 @@ public enum DynamicPlaceholderAdapter {
             }
         }
 
-        // Form 3: `{?Name=date...}` (including `{{?Name<date:...>}}`) or `{?Name={shortdate...}}`
+        // Form 3: `{?Name=date...}` (including `{{?Name<date:...>}}`). `{?Name={shortdate}}` stays a
+        // text field whose default is a date, so the person can still type anything into it.
         if let eqIndex = trimmed.firstIndex(of: "=") {
             let rawName = String(trimmed[..<eqIndex]).trimmingCharacters(in: .whitespaces)
             let rawDefault = String(trimmed[trimmed.index(after: eqIndex)...]).trimmingCharacters(in: .whitespaces)
@@ -962,19 +979,6 @@ public enum DynamicPlaceholderAdapter {
                     rawToken: rawToken,
                     span: span
                 )
-            }
-
-            if rawDefault.hasPrefix("{"), rawDefault.hasSuffix("}"), rawDefault.count >= 3 {
-                let inner = String(rawDefault.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-                if let (format, defaultValue) = parseTypinatorEmbeddedDateDefault(inner) {
-                    return makeDateArgumentNode(
-                        name: resolvedName,
-                        format: format,
-                        defaultValue: defaultValue,
-                        rawToken: rawToken,
-                        span: span
-                    )
-                }
             }
         }
 
@@ -1032,30 +1036,6 @@ public enum DynamicPlaceholderAdapter {
         }
 
         return (working.isEmpty ? DateFormatLibrary.defaultFillDateFormat : working, nil)
-    }
-
-    private static func parseTypinatorEmbeddedDateDefault(_ inner: String) -> (format: String, defaultValue: String?)? {
-        let presets: [(keyword: String, format: String)] = [
-            ("shortdate", "short"),
-            ("ddate", "short"),
-            ("longdate", "long"),
-            ("isodate", "iso")
-        ]
-        for entry in presets {
-            guard let remainder = stripLeadingKeyword(entry.keyword, from: inner) else { continue }
-            let trimmedRemainder = remainder.trimmingCharacters(in: .whitespaces)
-            if trimmedRemainder.isEmpty {
-                return (entry.format, nil)
-            }
-            if let offset = normalizeDateOffset(trimmedRemainder) {
-                return (entry.format, offset)
-            }
-            return nil
-        }
-        if let spec = stripTypinatorDateKeyword(from: inner) {
-            return parseTypinatorDateFillSpec(spec)
-        }
-        return nil
     }
 
     private static func makeDateArgumentNode(

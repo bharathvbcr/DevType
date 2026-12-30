@@ -101,6 +101,7 @@ Best regards,
 | `%filltext:name=X%` | Single-line fill-in field (`:default=Y` supported) |
 | `%fillarea:name=X%` | Multi-line fill-in field (`width=`/`height=` hints are tolerated and survive nesting) |
 | `%fillpopup:name=X:Option A:Option B:default=Option A%` | Drop-down popup field; every extra segment is one option |
+| `%filldate:name=X:format=iso:default=+7d%` | Date picker field; `format` is a preset or pattern, `default` is an offset (`-1M` is one month back) or an ISO date |
 | `%fillpart:name=X:default=yes% … %fillpartend%` | Optional section toggled from the fill-in sheet (`default=no` starts off). Sections nest. |
 
 ### Caret & Keystroke Control

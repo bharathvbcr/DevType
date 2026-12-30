@@ -799,8 +799,9 @@ final class FillInFormController: AccessiblePanelController,
             }
             return nil
         case .date(let format):
-            let resolvedDate = DateFormatLibrary.parseFillDateString(value, format: format)
-                ?? DateFormatLibrary.resolveFillDate(defaultSpec: field.rawDefaultValue, format: format)
+            let resolvedDate = DateFormatLibrary.fillDatePickerDate(
+                for: value, format: format, defaultSpec: field.rawDefaultValue
+            )
             datePickers[field.id]?.dateValue = resolvedDate
             calendarDatePickers[field.id]?.dateValue = resolvedDate
             return datePickers[field.id]
@@ -1466,8 +1467,9 @@ final class FillInFormController: AccessiblePanelController,
             popup.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
         case .date(let format):
             dateFormats[field.id] = format
-            let initialDate = DateFormatLibrary.parseFillDateString(initialValue, format: format)
-                ?? DateFormatLibrary.resolveFillDate(defaultSpec: field.rawDefaultValue, format: format)
+            let initialDate = DateFormatLibrary.fillDatePickerDate(
+                for: initialValue, format: format, defaultSpec: field.rawDefaultValue
+            )
             let elements: NSDatePicker.ElementFlags = DateFormatLibrary.includesTimeComponent(format: format)
                 ? [.yearMonthDay, .hourMinute]
                 : [.yearMonthDay]

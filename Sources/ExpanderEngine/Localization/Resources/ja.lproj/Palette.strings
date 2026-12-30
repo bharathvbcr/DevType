@@ -27,7 +27,8 @@
 "fillin.builder.dateFormat.custom" = "カスタム形式";
 "fillin.builder.dateFormat.placeholder" = "プリセット（例: iso, long）または形式（例: yyyy-MM-dd HH:mm）";
 "fillin.builder.dateDefault" = "デフォルトの日付またはオフセット";
-"fillin.builder.dateDefault.placeholder" = "任意（例: +7d, -1mo, 2026-06-15）";
+"fillin.builder.dateDefault.placeholder" = "任意（例: +7d, -1M, 2026-06-15）";
+"fillin.builder.dateDefault.unreadable" = "このデフォルトは日付でもオフセットでもないため、ピッカーは今日の日付で開きます。";
 "fillin.builder.name" = "フィールド名";
 "fillin.builder.name.placeholder" = "例: 宛先名";
 "fillin.builder.default" = "デフォルト値";

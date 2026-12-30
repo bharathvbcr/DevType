@@ -27,7 +27,8 @@
 "fillin.builder.dateFormat.custom" = "Custom Pattern";
 "fillin.builder.dateFormat.placeholder" = "Preset (e.g. iso, long) or pattern (e.g. yyyy-MM-dd HH:mm)";
 "fillin.builder.dateDefault" = "Default Date or Offset";
-"fillin.builder.dateDefault.placeholder" = "Optional (e.g. +7d, -1mo, 2026-06-15)";
+"fillin.builder.dateDefault.placeholder" = "Optional (e.g. +7d, -1M, 2026-06-15)";
+"fillin.builder.dateDefault.unreadable" = "This default is not a date or an offset, so the picker opens on today.";
 "fillin.builder.name" = "Field Name";
 "fillin.builder.name.placeholder" = "e.g. Recipient Name";
 "fillin.builder.default" = "Default Value";

@@ -27,7 +27,8 @@
 "fillin.builder.dateFormat.custom" = "사용자 지정 형식";
 "fillin.builder.dateFormat.placeholder" = "프리셋(예: iso, long) 또는 패턴(예: yyyy-MM-dd HH:mm)";
 "fillin.builder.dateDefault" = "기본 날짜 또는 오프셋";
-"fillin.builder.dateDefault.placeholder" = "선택 사항(예: +7d, -1mo, 2026-06-15)";
+"fillin.builder.dateDefault.placeholder" = "선택 사항(예: +7d, -1M, 2026-06-15)";
+"fillin.builder.dateDefault.unreadable" = "이 기본값은 날짜나 오프셋이 아니므로 선택기가 오늘 날짜로 열립니다.";
 "fillin.builder.name" = "필드 이름";
 "fillin.builder.name.placeholder" = "예: 수신자 이름";
 "fillin.builder.default" = "기본값";

@@ -102,7 +102,7 @@ final class FillDateUITests: XCTestCase {
     func testFillInTokenCodecAndPillInspectorRoundTripFillDate() throws {
         _ = NSApplication.shared
 
-        let raw = "%filldate:name=Deadline:format=yyyy-MM-dd HH:mm:default=+7d:remember=yes%"
+        let raw = "%filldate:name=Deadline:format=yyyy-MM-dd HH:mm:remember=yes:default=+7d%"
         let spans = FillInTokenCodec.extractTokens(from: raw)
         XCTAssertEqual(spans.count, 1)
         XCTAssertEqual(
@@ -131,9 +131,9 @@ final class FillDateUITests: XCTestCase {
         let spec = FillInSpec(
             kind: .date,
             name: "Follow-up",
-            dateFormat: "long",
             defaultValue: "+7d",
-            rememberLastValue: true
+            rememberLastValue: true,
+            dateFormat: "long"
         )
         let controller = FillInBuilderController(
             initial: spec,
@@ -143,8 +143,21 @@ final class FillDateUITests: XCTestCase {
         )
         _ = controller.view
         XCTAssertTrue(controller.keyViewLoopSections.flatMap { $0 }.contains { $0 is NSPopUpButton })
+        XCTAssertTrue(controller.dateResolvedDefaultLabel.stringValue.contains(
+            DateFormatLibrary.formatFillDate(
+                DateFormatLibrary.resolveFillDate(defaultSpec: "+7d", format: "long"), format: "long"
+            )
+        ))
+        controller.dateDefaultField.stringValue = "-1mo"
+        controller.refreshState()
+        XCTAssertEqual(
+            controller.dateResolvedDefaultLabel.stringValue,
+            LocalizationManager.shared.s("fillin.builder.dateDefault.unreadable")
+        )
+        controller.dateDefaultField.stringValue = "+7d"
+        controller.refreshState()
         controller.saveTapped()
-        XCTAssertEqual(emittedMacro, "%filldate:name=Follow-up:format=long:default=+7d:remember=yes%")
+        XCTAssertEqual(emittedMacro, "%filldate:name=Follow-up:format=long:remember=yes:default=+7d%")
     }
 
     // MARK: - Helpers

@@ -973,12 +973,14 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
 
         if selectedKind == .date {
             let format = dateFormatField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedDate = DateFormatLibrary.resolveFillDate(
-                defaultSpec: dateDefaultField.stringValue,
-                format: format
-            )
-            let formatted = DateFormatLibrary.formatFillDate(resolvedDate, format: format)
-            dateResolvedDefaultLabel.stringValue = loc.s("fillin.builder.resolvedPreview", formatted)
+            let defaultSpec = dateDefaultField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedDefault = DateFormatLibrary.parseFillDateDefault(defaultSpec, format: format)
+            if parsedDefault == nil, !defaultSpec.isEmpty {
+                dateResolvedDefaultLabel.stringValue = loc.s("fillin.builder.dateDefault.unreadable")
+            } else {
+                let formatted = DateFormatLibrary.formatFillDate(parsedDefault ?? Date(), format: format)
+                dateResolvedDefaultLabel.stringValue = loc.s("fillin.builder.resolvedPreview", formatted)
+            }
             dateResolvedDefaultLabel.isHidden = false
         } else {
             dateResolvedDefaultLabel.stringValue = ""
