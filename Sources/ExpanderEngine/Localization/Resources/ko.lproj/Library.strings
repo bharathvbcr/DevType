@@ -1052,6 +1052,15 @@
 "groupeditor.parent" = "상위 그룹";
 "ax.groupeditor.parent" = "상위 그룹";
 "groupeditor.error.invalidParent" = "이 그룹은 선택한 상위 그룹 아래에 배치할 수 없습니다.";
+"groupeditor.scopeInheritance" = "상위 그룹 범위 상속";
+"groupeditor.scopeInheritance.inherit" = "상속 및 제한";
+"groupeditor.scopeInheritance.override" = "상위 범위 재정의";
+"ax.groupeditor.scopeInheritance" = "상위 그룹 범위 상속 모드";
+"groupeditor.scopeInheritance.preview.inherit" = "적용 범위 (상속): %@";
+"groupeditor.scopeInheritance.preview.override" = "적용 범위 (상위 재정의): %@";
+"groupeditor.scopeInheritance.preview.conflict" = "일치하는 앱 없음 (상위 및 하위 그룹 규칙 충돌)";
+"groupeditor.scopeInheritance.preview.ancestorDisabled" = "%@ — 상위 그룹에 의해 비활성화됨";
+"manager.group.overrideScope.tooltip" = "상위 그룹 범위 규칙을 재정의합니다";
 "ax.action.moveUp" = "위로 이동";
 "ax.action.moveDown" = "아래로 이동";
 "ax.action.promoteToTopLevel" = "최상위로 올리기";

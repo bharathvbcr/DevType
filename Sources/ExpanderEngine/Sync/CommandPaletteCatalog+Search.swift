@@ -464,9 +464,10 @@ extension CommandPaletteCatalog {
             let groupTree = SnippetGroupTree(groups: groups)
             let rankedEmptyHits = groups
                 .filter { group in
-                    guard group.enabled && group.includeInQuickSearch else { return false }
+                    guard let rules = groupTree.resolvedRules(for: group.id) else { return false }
+                    guard rules.effectiveEnabled && rules.effectiveIncludeInQuickSearch else { return false }
                     if let scopeContext {
-                        return group.appliesTo(context: scopeContext)
+                        return rules.appliesTo(context: scopeContext)
                     }
                     return true
                 }
@@ -516,9 +517,16 @@ extension CommandPaletteCatalog {
             outOfScopeSnippetHits = []
         } else {
             pinnedSnippetHits = []
-            let hasQuickSearchExclusion = groups.contains { $0.enabled && !$0.includeInQuickSearch }
+            let groupTree = SnippetGroupTree(groups: groups)
+            let hasQuickSearchExclusion = groups.contains { group in
+                guard let rules = groupTree.resolvedRules(for: group.id) else { return false }
+                return rules.effectiveEnabled && !rules.effectiveIncludeInQuickSearch
+            }
             let searchableGroups = hasQuickSearchExclusion
-                ? groups.filter { $0.enabled && $0.includeInQuickSearch }
+                ? groups.filter { group in
+                    guard let rules = groupTree.resolvedRules(for: group.id) else { return false }
+                    return rules.effectiveEnabled && rules.effectiveIncludeInQuickSearch
+                }
                 : groups
             let searchRevision = hasQuickSearchExclusion ? nil : libraryRevision
             let searchLibraryID = hasQuickSearchExclusion ? nil : libraryID
@@ -537,14 +545,10 @@ extension CommandPaletteCatalog {
                     revision: searchRevision,
                     libraryID: searchLibraryID
                 )
-                let groupsByID = Dictionary(
-                    searchableGroups.map { ($0.id, $0) },
-                    uniquingKeysWith: { first, _ in first }
-                )
                 var inScope: [SearchHit] = []
                 var outOfScope: [SearchHit] = []
                 for hit in allHits {
-                    let groupApplies = groupsByID[hit.groupID]?.appliesTo(context: scopeContext) ?? true
+                    let groupApplies = groupTree.resolvedRules(for: hit.groupID)?.appliesTo(context: scopeContext) ?? true
                     if groupApplies && hit.snippet.appliesTo(context: scopeContext) {
                         if inScope.count < snippetLimit {
                             inScope.append(hit)

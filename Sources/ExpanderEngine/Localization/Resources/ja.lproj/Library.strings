@@ -1052,6 +1052,15 @@
 "groupeditor.parent" = "親グループ";
 "ax.groupeditor.parent" = "親グループ";
 "groupeditor.error.invalidParent" = "このグループは選択した親グループの下に配置できません。";
+"groupeditor.scopeInheritance" = "親グループの適用範囲の継承";
+"groupeditor.scopeInheritance.inherit" = "継承して制限";
+"groupeditor.scopeInheritance.override" = "親の適用範囲を上書き";
+"ax.groupeditor.scopeInheritance" = "親グループの適用範囲の継承モード";
+"groupeditor.scopeInheritance.preview.inherit" = "有効な適用範囲（継承）: %@";
+"groupeditor.scopeInheritance.preview.override" = "有効な適用範囲（親を上書き）: %@";
+"groupeditor.scopeInheritance.preview.conflict" = "一致するアプリなし（親とサブグループのルールが競合）";
+"groupeditor.scopeInheritance.preview.ancestorDisabled" = "%@ — 親グループによって無効化されています";
+"manager.group.overrideScope.tooltip" = "親グループの適用範囲ルールを上書きします";
 "ax.action.moveUp" = "上に移動";
 "ax.action.moveDown" = "下に移動";
 "ax.action.promoteToTopLevel" = "トップレベルへ昇格";

@@ -308,6 +308,11 @@ extension SnippetStore {
         appendCaseInsensitive(incoming.excludeURLs, to: &target.excludeURLs)
         appendExact(incoming.includeExecPatterns, to: &target.includeExecPatterns)
         appendExact(incoming.excludeExecPatterns, to: &target.excludeExecPatterns)
+        if incoming.scopeInheritanceMode == .overrideParentScope,
+           target.scopeInheritanceMode != .overrideParentScope {
+            target.scopeInheritanceMode = .overrideParentScope
+            changed = true
+        }
         return changed
     }
 

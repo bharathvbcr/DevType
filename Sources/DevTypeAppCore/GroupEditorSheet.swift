@@ -16,6 +16,8 @@ struct GroupDraft: Equatable {
     /// §4.4 at group level. Applies to every snippet in the group, composed with each
     /// snippet's own scope — see `SnippetStore.expandableSnippets`.
     var scope: SnippetAppScope = .unscoped
+    /// Whether this subgroup inherits parent scope rules or evaluates its own scope independently.
+    var scopeInheritanceMode: GroupScopeInheritanceMode = .inheritAndRestrict
     /// Group-level default expansion policy inherited by snippets without an explicit override.
     var expansionPolicy: ExpansionPolicy?
     /// Group-level default case-matching mode inherited by snippets without an explicit override.
@@ -33,12 +35,30 @@ struct GroupParentOption: Equatable {
     let id: UUID?
     let title: String
     let inheritedAffixes: (prefix: String, suffix: String)
+    let inheritedScopeGroups: [SnippetGroup]
+    let ancestorChainDisabled: Bool
+
+    init(
+        id: UUID?,
+        title: String,
+        inheritedAffixes: (prefix: String, suffix: String),
+        inheritedScopeGroups: [SnippetGroup] = [],
+        ancestorChainDisabled: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.inheritedAffixes = inheritedAffixes
+        self.inheritedScopeGroups = inheritedScopeGroups
+        self.ancestorChainDisabled = ancestorChainDisabled
+    }
 
     static func == (lhs: GroupParentOption, rhs: GroupParentOption) -> Bool {
         lhs.id == rhs.id
             && lhs.title == rhs.title
             && lhs.inheritedAffixes.prefix == rhs.inheritedAffixes.prefix
             && lhs.inheritedAffixes.suffix == rhs.inheritedAffixes.suffix
+            && lhs.inheritedScopeGroups == rhs.inheritedScopeGroups
+            && lhs.ancestorChainDisabled == rhs.ancestorChainDisabled
     }
 }
 
@@ -487,7 +507,16 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
     let symbolField = ThemedTextField(style: .caption2, minimumHeight: 20)
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
+    private var selectedScopeInheritanceMode: GroupScopeInheritanceMode
     private weak var scopeButton: NSButton?
+    private let scopeInheritanceControl = DevTypeTheme.makeSegmentedControl()
+    private let effectiveScopePreviewLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro, weight: .medium,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private var scopeInheritanceStack: NSStackView?
     private let expansionModeControl = DevTypeTheme.makeSegmentedControl()
     private let delimiterSetControl = DevTypeTheme.makeSegmentedControl()
     private let customDelimitersField = GlassTextField()
@@ -534,6 +563,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         let trimmedSymbol = existing?.symbol.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.selectedSymbol = trimmedSymbol.isEmpty ? Self.iconChoices[0] : trimmedSymbol
         self.selectedColorHex = existing?.colorHex ?? ""
+        self.selectedScopeInheritanceMode = existing?.scopeInheritanceMode ?? .inheritAndRestrict
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -726,6 +756,40 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
         body.addSubview(toggleRow)
 
+        // Scope inheritance mode & live effective-scope preview (subgroups only)
+        let scopeInheritanceCaption = caption(loc.s("groupeditor.scopeInheritance"))
+        scopeInheritanceControl.segmentCount = 2
+        scopeInheritanceControl.trackingMode = .selectOne
+        scopeInheritanceControl.segmentDistribution = .fillEqually
+        scopeInheritanceControl.controlSize = .small
+        scopeInheritanceControl.setLabel(loc.s("groupeditor.scopeInheritance.inherit"), forSegment: 0)
+        scopeInheritanceControl.setLabel(loc.s("groupeditor.scopeInheritance.override"), forSegment: 1)
+        scopeInheritanceControl.selectedSegment = selectedScopeInheritanceMode == .overrideParentScope ? 1 : 0
+        scopeInheritanceControl.target = self
+        scopeInheritanceControl.action = #selector(scopeInheritanceModeChanged)
+        scopeInheritanceControl.translatesAutoresizingMaskIntoConstraints = false
+        scopeInheritanceControl.identifier = NSUserInterfaceItemIdentifier("groupeditor.scopeInheritanceControl")
+        scopeInheritanceControl.setAccessibilityLabel(loc.s("ax.groupeditor.scopeInheritance"))
+
+        effectiveScopePreviewLabel.translatesAutoresizingMaskIntoConstraints = false
+        effectiveScopePreviewLabel.maximumNumberOfLines = 3
+        effectiveScopePreviewLabel.lineBreakMode = .byWordWrapping
+        effectiveScopePreviewLabel.preferredMaxLayoutWidth = GroupEditorSheet.panelSize.width - 40
+        effectiveScopePreviewLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        effectiveScopePreviewLabel.identifier = NSUserInterfaceItemIdentifier("groupeditor.effectiveScopePreviewLabel")
+
+        let scopeInheritanceStack = NSStackView(views: [
+            scopeInheritanceCaption,
+            scopeInheritanceControl,
+            effectiveScopePreviewLabel
+        ])
+        scopeInheritanceStack.orientation = .vertical
+        scopeInheritanceStack.alignment = .leading
+        scopeInheritanceStack.spacing = 5
+        scopeInheritanceStack.translatesAutoresizingMaskIntoConstraints = false
+        scopeInheritanceStack.identifier = NSUserInterfaceItemIdentifier("groupeditor.scopeInheritanceSection")
+        self.scopeInheritanceStack = scopeInheritanceStack
+
         // Include in Inline Search toggle
         quickSearchSwitch.state = (existing?.includeInQuickSearch ?? true) ? .on : .off
         quickSearchSwitch.controlSize = .small
@@ -743,7 +807,14 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         quickSearchRow.alignment = .centerY
         quickSearchRow.spacing = 7
         quickSearchRow.translatesAutoresizingMaskIntoConstraints = false
-        body.addSubview(quickSearchRow)
+
+        let scopeAndQuickSearchStack = NSStackView(views: [scopeInheritanceStack, quickSearchRow])
+        scopeAndQuickSearchStack.orientation = .vertical
+        scopeAndQuickSearchStack.alignment = .leading
+        scopeAndQuickSearchStack.spacing = 10
+        scopeAndQuickSearchStack.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(scopeAndQuickSearchStack)
+        refreshEffectiveScopePreview()
 
         // Expansion policy section
         let policyHairline = DevTypeTheme.makeHairline()
@@ -969,11 +1040,13 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             toggleRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
             toggleRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
-            quickSearchRow.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 10),
-            quickSearchRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
-            quickSearchRow.trailingAnchor.constraint(lessThanOrEqualTo: nameField.trailingAnchor),
+            scopeAndQuickSearchStack.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 10),
+            scopeAndQuickSearchStack.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            scopeAndQuickSearchStack.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+            scopeInheritanceStack.widthAnchor.constraint(equalTo: scopeAndQuickSearchStack.widthAnchor),
+            scopeInheritanceControl.widthAnchor.constraint(equalTo: scopeInheritanceStack.widthAnchor),
 
-            policyHairline.topAnchor.constraint(equalTo: quickSearchRow.bottomAnchor, constant: 12),
+            policyHairline.topAnchor.constraint(equalTo: scopeAndQuickSearchStack.bottomAnchor, constant: 12),
             policyHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             policyHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
@@ -1042,7 +1115,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         guard let cancelButton, let saveButton else { return [] }
         let iconSection: [NSView] = iconButtons + [symbolField]
         let colorSection: [NSView] = swatchButtons + [colorWell]
-        let toggleSection: [NSView] = [enabledSwitch, scopeButton, quickSearchSwitch].compactMap { $0 }
+        let toggleSection: [NSView] = [enabledSwitch, scopeButton, scopeInheritanceControl, quickSearchSwitch].compactMap { $0 }
         let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField, caseModeControl]
         let affixSection: [NSView] = [prefixField, suffixField]
         let footerSection: [NSView] = [cancelButton, saveButton]
@@ -1109,6 +1182,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             )
             self.scopeButton?.title = updatedTitle
             self.scopeButton?.setAccessibilityValue(updatedTitle)
+            self.refreshEffectiveScopePreview()
         }
     }
 
@@ -1143,6 +1217,103 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
         guard parentOptions.indices.contains(index) else { return }
         selectedParentID = parentOptions[index].id
         refreshAffixPreview()
+        refreshEffectiveScopePreview()
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func scopeInheritanceModeChanged() {
+        selectedScopeInheritanceMode = scopeInheritanceControl.selectedSegment == 1
+            ? .overrideParentScope
+            : .inheritAndRestrict
+        refreshEffectiveScopePreview()
+    }
+
+    private func refreshEffectiveScopePreview() {
+        let isSubgroup = selectedParentID != nil
+        scopeInheritanceStack?.isHidden = !isSubgroup
+        guard isSubgroup else {
+            effectiveScopePreviewLabel.stringValue = ""
+            effectiveScopePreviewLabel.setAccessibilityValue("")
+            return
+        }
+        let parentOption = parentOptions.first(where: { $0.id == selectedParentID })
+        let summary = Self.effectiveScopePreviewText(
+            mode: selectedScopeInheritanceMode,
+            ownScope: groupScope,
+            inheritedScopeGroups: parentOption?.inheritedScopeGroups ?? [],
+            ancestorChainDisabled: parentOption?.ancestorChainDisabled ?? false,
+            loc: loc
+        )
+        effectiveScopePreviewLabel.stringValue = summary
+        effectiveScopePreviewLabel.setAccessibilityValue(summary)
+    }
+
+    /// Computes the live effective-scope preview string for a subgroup given its selected
+    /// inheritance mode, its own scope, and the active scope chain of its selected parent.
+    static func effectiveScopePreviewText(
+        mode: GroupScopeInheritanceMode,
+        ownScope: SnippetAppScope,
+        inheritedScopeGroups: [SnippetGroup],
+        ancestorChainDisabled: Bool,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        let base: String
+        switch mode {
+        case .overrideParentScope:
+            let summary = SnippetAppScopeSummary.chipTitle(scope: ownScope, loc: loc)
+            base = loc.s("groupeditor.scopeInheritance.preview.override", summary)
+        case .inheritAndRestrict:
+            let probeSnippet = SnippetModel(title: "Probe", triggerKeyword: ":probe", replacementText: "")
+            let normalizedAncestors: [SnippetGroup] = inheritedScopeGroups.enumerated().map { idx, group in
+                var copy = group
+                copy.enabled = true
+                copy.snippets = []
+                copy.parentID = idx == 0 ? nil : inheritedScopeGroups[idx - 1].id
+                copy.scopeInheritanceMode = .inheritAndRestrict
+                return copy
+            }
+            let probeGroup = SnippetGroup(
+                name: "Probe",
+                enabled: true,
+                includeApps: ownScope.includeApps,
+                excludeApps: ownScope.excludeApps,
+                includeWindowTitles: ownScope.includeWindowTitles,
+                excludeWindowTitles: ownScope.excludeWindowTitles,
+                includeURLs: ownScope.includeURLs,
+                excludeURLs: ownScope.excludeURLs,
+                snippets: [probeSnippet],
+                parentID: normalizedAncestors.last?.id,
+                scopeInheritanceMode: .inheritAndRestrict
+            )
+            let folded = SnippetStore.expandableSnippets(in: normalizedAncestors + [probeGroup])
+                .first { $0.id == probeSnippet.id }
+            if let folded, !folded.enabled {
+                base = loc.s(
+                    "groupeditor.scopeInheritance.preview.inherit",
+                    loc.s("groupeditor.scopeInheritance.preview.conflict")
+                )
+            } else if let folded {
+                let effectiveScope = SnippetAppScope(
+                    includeApps: folded.includeApps,
+                    excludeApps: folded.excludeApps,
+                    includeWindowTitles: folded.includeWindowTitles
+                        + folded.foldedGroupIncludeWindowTitleLayers.flatMap(\.literals),
+                    excludeWindowTitles: folded.excludeWindowTitles,
+                    includeURLs: folded.includeURLs
+                        + folded.foldedGroupIncludeURLLayers.flatMap { $0 },
+                    excludeURLs: folded.excludeURLs
+                )
+                let summary = SnippetAppScopeSummary.chipTitle(scope: effectiveScope, loc: loc)
+                base = loc.s("groupeditor.scopeInheritance.preview.inherit", summary)
+            } else {
+                let summary = SnippetAppScopeSummary.chipTitle(scope: ownScope, loc: loc)
+                base = loc.s("groupeditor.scopeInheritance.preview.inherit", summary)
+            }
+        }
+        if ancestorChainDisabled {
+            return loc.s("groupeditor.scopeInheritance.preview.ancestorDisabled", base)
+        }
+        return base
     }
 
     private var currentInheritedAffixes: (prefix: String, suffix: String) {
@@ -1257,6 +1428,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             enabled: enabledSwitch.state == .on,
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
+            scopeInheritanceMode: selectedScopeInheritanceMode,
             expansionPolicy: policy,
             caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
@@ -1319,6 +1491,7 @@ final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalS
             enabled: enabledSwitch.state == .on,
             includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
+            scopeInheritanceMode: selectedScopeInheritanceMode,
             expansionPolicy: policy,
             caseMode: caseMode,
             triggerPrefix: prefixField.stringValue,
