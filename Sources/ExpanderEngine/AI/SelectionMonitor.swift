@@ -65,12 +65,20 @@ public final class SelectionMonitor {
     public struct CachedSelection: Equatable {
         public let text: String
         public let bundleID: String
+        public let sourcePID: pid_t?
         public let changeToken: UInt64
         public let timestamp: Date
 
-        public init(text: String, bundleID: String, changeToken: UInt64, timestamp: Date) {
+        public init(
+            text: String,
+            bundleID: String,
+            changeToken: UInt64,
+            timestamp: Date,
+            sourcePID: pid_t? = nil
+        ) {
             self.text = text
             self.bundleID = bundleID
+            self.sourcePID = sourcePID
             self.changeToken = changeToken
             self.timestamp = timestamp
         }
@@ -108,6 +116,7 @@ public final class SelectionMonitor {
     private struct RefreshContext {
         let epoch: UInt64
         let frontmostBundleID: String?
+        let frontmostPID: pid_t?
         let frontmostIsOwnProcess: Bool
     }
 
@@ -138,6 +147,11 @@ public final class SelectionMonitor {
         /// `refreshQueue`, never from the queue itself.
         var frontmostBundleID: () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        }
+        /// **Main queue only** (`NSWorkspace`): called by the AX callback before it hops to
+        /// `refreshQueue`, never from the queue itself.
+        var frontmostPID: () -> pid_t? = {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
         }
         /// The AX reads a notification triggers. They run on `refreshQueue`, never on main.
         var axReads: AXReads = .live
@@ -183,12 +197,14 @@ public final class SelectionMonitor {
             muted: Set<String> = [],
             typedPathAllowlist: Set<String> = []
         ) -> Environment {
-            Environment(
+            var environment = Environment(
                 isSecureInputActive: { secureInput },
                 isOwnProcessFrontmost: { ownProcessFrontmost },
                 isMuted: { $0.map { muted.contains($0) } ?? false },
                 isTypedPathAllowed: { typedPathAllowlist.isEmpty || typedPathAllowlist.contains($0) }
             )
+            environment.frontmostPID = { nil }
+            return environment
         }
     }
 
@@ -200,6 +216,8 @@ public final class SelectionMonitor {
         var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
+        /// The app to bind a result to, or `nil` for a helper process such as WebKit's WebContent.
+        var ownerPID: (AXUIElement) -> pid_t? = { SelectionMonitor.deliveryPID(owning: $0) }
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
@@ -434,7 +452,12 @@ public final class SelectionMonitor {
     /// calling thread — the "before" arm of `SelectionMonitorBenchmarkTests`.
     func performRefreshInlineForBenchmark(bundleID: String) {
         lock.lock()
-        let context = RefreshContext(epoch: epoch, frontmostBundleID: bundleID, frontmostIsOwnProcess: false)
+        let context = RefreshContext(
+            epoch: epoch,
+            frontmostBundleID: bundleID,
+            frontmostPID: nil,
+            frontmostIsOwnProcess: false
+        )
         lock.unlock()
         performRefresh(context)
     }
@@ -457,9 +480,15 @@ public final class SelectionMonitor {
     public func testingApplySelectionRefresh(
         text: String?,
         bundleID: String,
-        element: AXUIElement?
+        element: AXUIElement?,
+        sourcePID: pid_t? = nil
     ) {
-        applySelectionRefresh(text: text, bundleID: bundleID, element: element)
+        applySelectionRefresh(
+            text: text,
+            bundleID: bundleID,
+            sourcePID: sourcePID ?? element.flatMap(Self.deliveryPID(owning:)),
+            element: element
+        )
     }
 
     // MARK: - Main-thread lifecycle
@@ -607,7 +636,7 @@ public final class SelectionMonitor {
         axObserver = observer
         observedPID = pid
 
-        enqueueRefresh(bundleID: bundleID, frontmostIsOwnProcess: false)
+        enqueueRefresh(bundleID: bundleID, frontmostPID: pid, frontmostIsOwnProcess: false)
     }
 
     private func unregisterAXObserver() {
@@ -643,15 +672,17 @@ public final class SelectionMonitor {
         guard isFeatureEnabled else { return }
         enqueueRefresh(
             bundleID: environment.frontmostBundleID(),
+            frontmostPID: environment.frontmostPID(),
             frontmostIsOwnProcess: environment.isOwnProcessFrontmost()
         )
     }
 
-    private func enqueueRefresh(bundleID: String?, frontmostIsOwnProcess: Bool) {
+    private func enqueueRefresh(bundleID: String?, frontmostPID: pid_t?, frontmostIsOwnProcess: Bool) {
         lock.lock()
         pendingRefresh = RefreshContext(
             epoch: epoch,
             frontmostBundleID: bundleID,
+            frontmostPID: frontmostPID,
             frontmostIsOwnProcess: frontmostIsOwnProcess
         )
         let schedule = !refreshDrainScheduled
@@ -765,6 +796,11 @@ public final class SelectionMonitor {
         return pid
     }
 
+    /// `pid(owning:)`, limited to processes a result can be delivered into.
+    static func deliveryPID(owning element: AXUIElement) -> pid_t? {
+        SelectionReader.deliveryPID(elementPID: pid(owning: element))
+    }
+
     /// Bundle ID of the app that owns `element`, or `nil` when the pid is unreadable or the
     /// process has no bundle. Callers fall back to the frontmost app's ID — a guess is better
     /// than an unlabelled entry, and every consumer re-checks the label against the app it is
@@ -824,6 +860,7 @@ public final class SelectionMonitor {
         // decide the text may be used *in that app*, so a wrong one both leaks app A's selection
         // into app B and walks around a mute on A.
         let owner = environment.axReads.ownerBundleID(element) ?? bundleID
+        let ownerPID = environment.axReads.ownerPID(element) ?? context.frontmostPID
         if environment.isMuted(owner) {
             clearCache(ifEpoch: context.epoch)
             return
@@ -853,6 +890,7 @@ public final class SelectionMonitor {
         applySelectionRefresh(
             text: text,
             bundleID: owner ?? "",
+            sourcePID: ownerPID,
             element: element,
             frontmostIsOwnProcess: context.frontmostIsOwnProcess,
             epoch: context.epoch
@@ -872,6 +910,7 @@ public final class SelectionMonitor {
     private func applySelectionRefresh(
         text: String?,
         bundleID: String,
+        sourcePID: pid_t?,
         element: AXUIElement?,
         frontmostIsOwnProcess: Bool? = nil,
         epoch: UInt64? = nil
@@ -902,7 +941,7 @@ public final class SelectionMonitor {
             // Empty selection on the same element: keep last-known-good for TTL.
             return
         }
-        storeCache(text: text, bundleID: bundleID, element: element, epoch: epoch)
+        storeCache(text: text, bundleID: bundleID, sourcePID: sourcePID, element: element, epoch: epoch)
     }
 
     private func scheduleFocusPrewarmIfEligible(for element: AXUIElement, now: Date) {
@@ -926,7 +965,13 @@ public final class SelectionMonitor {
         }
     }
 
-    private func storeCache(text: String, bundleID: String, element: AXUIElement?, epoch: UInt64?) {
+    private func storeCache(
+        text: String,
+        bundleID: String,
+        sourcePID: pid_t?,
+        element: AXUIElement?,
+        epoch: UInt64?
+    ) {
         lock.lock()
         defer { lock.unlock() }
         if let epoch, epoch != self.epoch { return }
@@ -936,7 +981,8 @@ public final class SelectionMonitor {
             text: text,
             bundleID: bundleID,
             changeToken: token,
-            timestamp: Date()
+            timestamp: Date(),
+            sourcePID: sourcePID
         )
         cacheElement = element
     }

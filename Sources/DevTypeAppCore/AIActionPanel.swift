@@ -140,6 +140,7 @@ enum AIActionPanel {
     static func present(
         input: String,
         source: SelectionReader.Source,
+        sourceApp: NSRunningApplication? = nil,
         sourceAppBundleID: String? = nil,
         routeLocality: AIDataLocality? = nil,
         loc: LocalizationManager = .shared,
@@ -167,13 +168,15 @@ enum AIActionPanel {
                 modelAvailable: modelAvailable
             )
         }
+        let resolvedSourceBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         let resolvedLocality = routeLocality
             ?? (modelUnavailable != nil
                 ? .onDevice
-                : AITransformRouter.shared.resolvedDataLocality(appBundleID: sourceAppBundleID))
+                : AITransformRouter.shared.resolvedDataLocality(appBundleID: resolvedSourceBundleID))
         open(
             input: input,
             source: source,
+            sourceApp: sourceApp,
             routeLocality: resolvedLocality,
             loc: loc,
             modelUnavailable: modelUnavailable,
@@ -208,6 +211,7 @@ enum AIActionPanel {
     private static func open(
         input: String,
         source: SelectionReader.Source,
+        sourceApp: NSRunningApplication?,
         routeLocality: AIDataLocality,
         loc: LocalizationManager,
         modelUnavailable: AIModelAvailability.Reason?,
@@ -306,6 +310,7 @@ enum AIActionPanel {
             kind: .aiAction,
             panel: panel,
             aboveWindow: aboveWindow,
+            sourceApp: sourceApp,
             afterOrder: {
                 controller.focusSearch()
                 FloatingPanelChrome.animateIn(panel)

@@ -220,6 +220,9 @@ public extension SelectionReader {
         /// app: the system-wide probe can still resolve into the *previous* app mid-switch, and
         /// reading a muted app's text through that window would sidestep the mute list.
         public let bundleID: String?
+        /// Process identifier of the app that owns the element. `nil` when unreadable, or when the
+        /// owner is a helper process (`SelectionReader.deliveryPID`); the frontmost app stands in.
+        public let sourcePID: pid_t?
         /// Which AX rung answered for this element.
         public let via: ReadVia
         /// Set only when a non-blank body was over the character cap and was not retained.
@@ -236,6 +239,7 @@ public extension SelectionReader {
             text: String?,
             isOwnProcess: Bool,
             bundleID: String? = nil,
+            sourcePID: pid_t? = nil,
             via: ReadVia = .unknown,
             oversizedCharacterCount: Int? = nil,
             supportsSelectionAttributes: Bool = true,
@@ -244,6 +248,7 @@ public extension SelectionReader {
             self.text = oversizedCharacterCount == nil ? text : nil
             self.isOwnProcess = isOwnProcess
             self.bundleID = bundleID
+            self.sourcePID = sourcePID
             self.via = via
             self.oversizedCharacterCount = oversizedCharacterCount
             self.supportsSelectionAttributes = supportsSelectionAttributes
@@ -252,6 +257,7 @@ public extension SelectionReader {
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
             guard lhs.text == rhs.text, lhs.isOwnProcess == rhs.isOwnProcess, lhs.bundleID == rhs.bundleID,
+                  lhs.sourcePID == rhs.sourcePID,
                   lhs.via == rhs.via, lhs.oversizedCharacterCount == rhs.oversizedCharacterCount,
                   lhs.supportsSelectionAttributes == rhs.supportsSelectionAttributes else { return false }
             switch (lhs.element, rhs.element) {
@@ -299,6 +305,7 @@ public extension SelectionReader {
         secureInputActive: Bool,
         secureFieldFocused: Bool = false,
         frontmostBundleID: String?,
+        frontmostPID: pid_t? = nil,
         frontmostIsOwnProcess: Bool,
         focusAvailable: Bool,
         candidates: [Candidate],
@@ -339,7 +346,8 @@ public extension SelectionReader {
                         isWeakAX: bundleID.map(isWeakAX) ?? false,
                         source: .live,
                         via: usableLive.via,
-                        element: usableLive.element
+                        element: usableLive.element,
+                        sourcePID: usableLive.sourcePID ?? (frontmostIsOwnProcess ? nil : frontmostPID)
                     )
                 )
             }
@@ -363,7 +371,8 @@ public extension SelectionReader {
                     bundleID: cached.bundleID,
                     isWeakAX: isWeakAX(cached.bundleID),
                     source: .cached,
-                    via: .cache
+                    via: .cache,
+                    sourcePID: cached.sourcePID
                 )
             )
         }
@@ -382,7 +391,8 @@ public extension SelectionReader {
                         isWeakAX: false,
                         source: .live,
                         via: own.via,
-                        element: own.element
+                        element: own.element,
+                        sourcePID: own.sourcePID ?? (frontmostIsOwnProcess ? frontmostPID : nil)
                     )
                 )
             }
@@ -684,6 +694,7 @@ public extension SelectionReader {
     static func outcomeForClipboardCapture(
         text: String?,
         bundleID: String?,
+        sourcePID: pid_t? = nil,
         clipboardPrivacyMarkers: ClipboardPrivacyMarkers = [],
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome? {
@@ -701,7 +712,8 @@ public extension SelectionReader {
                 isWeakAX: bundleID.map(isWeakAX) ?? false,
                 source: .clipboard,
                 via: .clipboardCopy,
-                clipboardPrivacyMarkers: clipboardPrivacyMarkers
+                clipboardPrivacyMarkers: clipboardPrivacyMarkers,
+                sourcePID: sourcePID
             )
         )
     }
