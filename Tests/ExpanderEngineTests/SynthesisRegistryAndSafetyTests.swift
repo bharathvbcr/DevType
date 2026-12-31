@@ -60,6 +60,108 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         XCTAssertNil(permitted.failure)
     }
 
+    func testDirectExecutionResolutionSkipsProbeAndEnforcesPrivacyRouteFailClosed() async {
+        let probeCounter = SafetyLockedCounter()
+        let localLoopback = ProbeCountingSynthesizer(
+            descriptor: SynthesisProviderDescriptor(
+                id: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+                displayName: "Local Neural TTS",
+                modelVersion: "kokoro",
+                privacyRoute: .localNetworkOnly
+            ),
+            readiness: .temporarilyUnavailable(retryAfterSeconds: 5.0, reason: .endpointUnreachable),
+            probeCounter: probeCounter
+        )
+        let onDeviceFloor = ProbeCountingSynthesizer(
+            descriptor: SynthesisProviderDescriptor(
+                id: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
+                displayName: "Apple Speech Synthesis",
+                modelVersion: "system",
+                privacyRoute: .onDeviceOnly
+            ),
+            readiness: .ready(ProviderEvidence(
+                providerID: SynthesisProviderRegistry.ProviderID.appleSpeechSynthesis,
+                modelVersion: "system"
+            )),
+            probeCounter: probeCounter
+        )
+        let registry = SynthesisProviderRegistry(providers: [localLoopback, onDeviceFloor])
+
+        // 1. Direct execution resolves loopback provider without calling probe()
+        let direct = await registry.resolveSynthesizerForExecution(
+            preferredID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+            privacyRoute: .localNetworkOnly,
+            allowOnDeviceFallback: false
+        )
+        XCTAssertEqual(direct.synthesizer?.descriptor.id, SynthesisProviderRegistry.ProviderID.localNeuralTTS)
+        XCTAssertNil(direct.failure)
+        XCTAssertEqual(probeCounter.value, 0, "Hot-path execution resolution must never call probe()")
+
+        // 2. Direct execution still fails closed when caller requires .onDeviceOnly
+        let refused = await registry.resolveSynthesizerForExecution(
+            preferredID: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
+            privacyRoute: .onDeviceOnly,
+            allowOnDeviceFallback: true
+        )
+        XCTAssertNil(refused.synthesizer)
+        XCTAssertEqual(refused.failure?.code, .noReadyProvider)
+        XCTAssertEqual(refused.failure?.userAction, .retryWithOtherProvider)
+        XCTAssertEqual(probeCounter.value, 0)
+
+        // 3. Direct execution refuses unregistered providers
+        let missing = await registry.resolveSynthesizerForExecution(
+            preferredID: "missing.provider",
+            privacyRoute: .localNetworkOnly,
+            allowOnDeviceFallback: true
+        )
+        XCTAssertNil(missing.synthesizer)
+        XCTAssertEqual(missing.failure?.code, .noReadyProvider)
+        XCTAssertEqual(probeCounter.value, 0)
+    }
+
+    func testLocalNeuralBackendRefusesActiveSecureEventInputBeforeChunkingOrHTTP() async {
+        let transportCalls = SafetyLockedCounter()
+        let secureGate = SynthesisSafetyGate(isSecureEventInputEnabled: { true })
+        let loopbackProvider = LocalNeuralTTSProvider(
+            endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
+            safetyGate: secureGate,
+            transport: { _, _ in
+                transportCalls.increment()
+                throw URLError(.badServerResponse)
+            }
+        )
+        let backend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [loopbackProvider]),
+            player: StubSynthesisPlayer(),
+            safetyGate: secureGate,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+
+        let failedExpectation = expectation(description: "Secure input refusal emitted")
+        let capturedFailure = SafetyLockedBox<SpeechSynthesisFailure>()
+        backend.setEventHandler { _, _, event in
+            if case .didFail(let failure) = event {
+                capturedFailure.set(failure)
+                failedExpectation.fulfill()
+            }
+        }
+
+        let started = backend.speak(
+            text: "First sentence. Second sentence.",
+            voiceIdentifier: "",
+            rate: 0.5,
+            pitchMultiplier: 1.0,
+            volume: 1.0,
+            privacyRoute: .localNetworkOnly,
+            generation: SessionGeneration(rawValue: 1)
+        )
+        XCTAssertTrue(started)
+        await fulfillment(of: [failedExpectation], timeout: 10)
+        XCTAssertEqual(capturedFailure.value, .secureInputActive)
+        XCTAssertEqual(transportCalls.value, 0, "Secure Event Input must block before any HTTP request")
+    }
+
     func testSecretModelAndSecretSnippetAreRefusedBeforeLoopbackRequest() async {
         let transportCalls = SafetyLockedCounter()
         let loopbackProvider = LocalNeuralTTSProvider(
@@ -177,19 +279,21 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
     func testCancelActiveSynthesisAbortsInFlightHTTPRequestAndStopsPlayback() async {
         let requestStarted = expectation(description: "Synthesis HTTP request started")
         let requestCancelled = expectation(description: "Synthesis HTTP request cancelled")
+        let getRequests = SafetyLockedCounter()
 
         let loopbackProvider = LocalNeuralTTSProvider(
             endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
             safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
             transport: { request, _ in
                 if request.httpMethod == "GET" {
-                    let ok = HTTPURLResponse(
+                    getRequests.increment()
+                    let notFound = HTTPURLResponse(
                         url: request.url!,
-                        statusCode: 200,
+                        statusCode: 404,
                         httpVersion: "HTTP/1.1",
                         headerFields: nil
                     )!
-                    return (Data("{}".utf8), ok)
+                    return (Data(), notFound)
                 }
                 requestStarted.fulfill()
                 do {
@@ -207,6 +311,7 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         let backend = LocalNeuralTTSSynthesisBackend(
             registry: registry,
             player: player,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
             modelProvider: { "kokoro" },
             voiceProvider: { "af_heart" }
         )
@@ -225,7 +330,57 @@ final class SynthesisRegistryAndSafetyTests: XCTestCase {
         await fulfillment(of: [requestStarted], timeout: 10)
         await coordinator.stop()
         await fulfillment(of: [requestCancelled], timeout: 10)
+        XCTAssertEqual(getRequests.value, 0, "Hot-path synthesis must send zero GET /v1/models probes")
         XCTAssertGreaterThanOrEqual(player.stopCount, 1)
+    }
+}
+
+private final class ProbeCountingSynthesizer: SpeechSynthesizer, @unchecked Sendable {
+    let descriptor: SynthesisProviderDescriptor
+    let readiness: ProviderReadiness
+    let probeCounter: SafetyLockedCounter
+
+    init(
+        descriptor: SynthesisProviderDescriptor,
+        readiness: ProviderReadiness,
+        probeCounter: SafetyLockedCounter
+    ) {
+        self.descriptor = descriptor
+        self.readiness = readiness
+        self.probeCounter = probeCounter
+    }
+
+    func probe() async -> ProviderReadiness {
+        probeCounter.increment()
+        return readiness
+    }
+
+    func availableVoices() async -> [SynthesisVoiceDescriptor] { [] }
+
+    func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
+        _ = request
+        throw VoiceFailure(stage: .synthesis, code: .noReadyProvider, providerID: descriptor.id)
+    }
+
+    func cancel(sessionID: VoiceSessionID) async {
+        _ = sessionID
+    }
+}
+
+private final class SafetyLockedBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: T?
+
+    var value: T? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func set(_ newValue: T) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
     }
 }
 

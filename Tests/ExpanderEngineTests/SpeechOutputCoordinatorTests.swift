@@ -80,10 +80,10 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
         XCTAssertFalse(finalLeaseActive)
     }
 
-    func testPreemptingDuringReadinessProbePreventsSynthesisAndPlayback() async throws {
-        let probeStarted = expectation(description: "Readiness probe GET started")
-        let probeCancelled = expectation(description: "Readiness probe GET cancelled")
-        let synthesisPosts = UnifiedLockedCounter()
+    func testPreemptingDuringInFlightSynthesisPreventsPlayback() async throws {
+        let synthesisStarted = expectation(description: "Synthesis POST started")
+        let synthesisCancelled = expectation(description: "Synthesis POST cancelled")
+        let getRequests = UnifiedLockedCounter()
 
         let loopbackProvider = LocalNeuralTTSProvider(
             endpointURL: URL(string: "http://127.0.0.1:8880/v1/audio/speech")!,
@@ -91,22 +91,22 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
             safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
             transport: { request, _ in
                 if request.httpMethod == "GET" {
-                    probeStarted.fulfill()
-                    do {
-                        try await Task.sleep(nanoseconds: 2_000_000_000)
-                    } catch {
-                        probeCancelled.fulfill()
-                        throw CancellationError()
-                    }
-                    let ok = HTTPURLResponse(
+                    getRequests.increment()
+                    let notFound = HTTPURLResponse(
                         url: request.url!,
-                        statusCode: 200,
+                        statusCode: 404,
                         httpVersion: "HTTP/1.1",
                         headerFields: nil
                     )!
-                    return (Data("{}".utf8), ok)
+                    return (Data(), notFound)
                 }
-                synthesisPosts.increment()
+                synthesisStarted.fulfill()
+                do {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch {
+                    synthesisCancelled.fulfill()
+                    throw CancellationError()
+                }
                 throw URLError(.cancelled)
             }
         )
@@ -123,38 +123,38 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
 
         let speakTask = Task {
             try await coordinator.speak(
-                text: "Cancel during slow readiness probe",
+                text: "Cancel during in-flight synthesis",
                 privacyRoute: .localNetworkOnly,
                 preferredProviderID: loopbackProvider.descriptor.id
             )
         }
 
-        await fulfillment(of: [probeStarted], timeout: 10)
+        await fulfillment(of: [synthesisStarted], timeout: 10)
         await outputCoordinator.preemptForDictation()
-        await fulfillment(of: [probeCancelled], timeout: 10)
+        await fulfillment(of: [synthesisCancelled], timeout: 10)
 
         do {
             try await speakTask.value
-            XCTFail("Expected CancellationError when preempted during readiness probe")
+            XCTFail("Expected CancellationError when preempted during synthesis")
         } catch is CancellationError {
             // Expected.
         }
 
-        XCTAssertEqual(synthesisPosts.value, 0, "Preempted probe must never issue synthesis POST")
-        XCTAssertEqual(player.playCount, 0, "Preempted probe must never reach AVAudioSynthesisPlayer.play")
+        XCTAssertEqual(getRequests.value, 0, "Hot-path synthesis must send zero GET /v1/models probes")
+        XCTAssertEqual(player.playCount, 0, "Preempted synthesis must never reach AVAudioSynthesisPlayer.play")
         let leaseActive = await arbitrator.isOutputLeaseActive
         XCTAssertFalse(leaseActive)
     }
 
-    func testRapidConcurrentSpeakSupersedesSlowProbeAndPlaysOnlyLatest() async throws {
-        let firstProbeStarted = expectation(description: "First slow probe started")
-        let probeCalls = UnifiedLockedCounter()
+    func testRapidConcurrentSpeakSupersedesSlowSynthesisAndPlaysOnlyLatest() async throws {
+        let firstSynthStarted = expectation(description: "First slow synthesis started")
+        let synthCalls = UnifiedLockedCounter()
         let player = RecordingSynthesisPlayer()
 
-        let provider = SlowFirstProbeSynthesizer(
+        let provider = SlowFirstSynthesisSynthesizer(
             audio: Self.makeDummyAudio(),
-            probeCounter: probeCalls,
-            onFirstProbeStart: { firstProbeStarted.fulfill() }
+            synthCounter: synthCalls,
+            onFirstSynthStart: { firstSynthStarted.fulfill() }
         )
 
         let arbitrator = VoiceAudioArbitrator.makeTestingInstance()
@@ -173,7 +173,7 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
                 preferredProviderID: provider.descriptor.id
             )
         }
-        await fulfillment(of: [firstProbeStarted], timeout: 10)
+        await fulfillment(of: [firstSynthStarted], timeout: 10)
 
         try await coordinator.speak(
             text: "Second latest text",
@@ -188,7 +188,7 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
             // Expected.
         }
 
-        XCTAssertEqual(provider.synthesizedTexts, ["Second latest text"])
+        XCTAssertEqual(provider.completedTexts, ["Second latest text"])
         XCTAssertEqual(player.playCount, 1)
         let leaseActive = await arbitrator.isOutputLeaseActive
         XCTAssertFalse(leaseActive)
@@ -335,7 +335,7 @@ private final class StubUnifiedSynthesizer: SpeechSynthesizer, @unchecked Sendab
     }
 }
 
-private final class SlowFirstProbeSynthesizer: SpeechSynthesizer, @unchecked Sendable {
+private final class SlowFirstSynthesisSynthesizer: SpeechSynthesizer, @unchecked Sendable {
     let descriptor = SynthesisProviderDescriptor(
         id: SynthesisProviderRegistry.ProviderID.localNeuralTTS,
         displayName: "Local Neural TTS",
@@ -343,12 +343,12 @@ private final class SlowFirstProbeSynthesizer: SpeechSynthesizer, @unchecked Sen
         privacyRoute: .localNetworkOnly
     )
     private let audio: SynthesizedAudio
-    private let probeCounter: UnifiedLockedCounter
-    private let onFirstProbeStart: @Sendable () -> Void
+    private let synthCounter: UnifiedLockedCounter
+    private let onFirstSynthStart: @Sendable () -> Void
     private let lock = NSLock()
     private var texts: [String] = []
 
-    var synthesizedTexts: [String] {
+    var completedTexts: [String] {
         lock.lock()
         defer { lock.unlock() }
         return texts
@@ -356,30 +356,27 @@ private final class SlowFirstProbeSynthesizer: SpeechSynthesizer, @unchecked Sen
 
     init(
         audio: SynthesizedAudio,
-        probeCounter: UnifiedLockedCounter,
-        onFirstProbeStart: @escaping @Sendable () -> Void
+        synthCounter: UnifiedLockedCounter,
+        onFirstSynthStart: @escaping @Sendable () -> Void
     ) {
         self.audio = audio
-        self.probeCounter = probeCounter
-        self.onFirstProbeStart = onFirstProbeStart
+        self.synthCounter = synthCounter
+        self.onFirstSynthStart = onFirstSynthStart
     }
 
     func probe() async -> ProviderReadiness {
-        let attempt = probeCounter.incrementAndGet()
-        if attempt == 1 {
-            onFirstProbeStart()
-            do {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-            } catch {
-                return .temporarilyUnavailable(retryAfterSeconds: nil, reason: .endpointUnreachable)
-            }
-        }
-        return .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: "kokoro"))
+        .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: "kokoro"))
     }
 
     func availableVoices() async -> [SynthesisVoiceDescriptor] { [] }
 
     func synthesize(_ request: SynthesisRequest) async throws -> SynthesizedAudio {
+        let attempt = synthCounter.incrementAndGet()
+        if attempt == 1 {
+            onFirstSynthStart()
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        try Task.checkCancellation()
         lock.lock()
         texts.append(request.text)
         lock.unlock()
