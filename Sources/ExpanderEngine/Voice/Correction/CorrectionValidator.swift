@@ -70,16 +70,26 @@ public enum CorrectionValidator {
 
         // 3. Refusal / AI preamble / Markdown fence check
         let lower = candidateText.lowercased()
+        let rawLower = rawText.lowercased()
+        var cachedRawWords: [String]?
         for marker in refusalMarkers {
-            if lower.hasPrefix(marker) || (lower.contains(marker) && !rawText.lowercased().contains(marker)) {
-                return .fallbackToRaw(reason: .correctionRefusal)
+            guard containsWordBounded(marker, in: lower) else { continue }
+            if marker.hasSuffix(":") {
+                if !containsWordBounded(marker, in: rawLower) {
+                    return .fallbackToRaw(reason: .correctionRefusal)
+                }
+            } else {
+                let rawWords = cachedRawWords ?? Self.contentWords(rawText)
+                cachedRawWords = rawWords
+                if !containsContiguousSequence(Self.contentWords(marker), in: rawWords) {
+                    return .fallbackToRaw(reason: .correctionRefusal)
+                }
             }
         }
         if candidateText.contains("```") || candidateText.hasPrefix("<think>") || candidateText.contains("</think>") {
             return .fallbackToRaw(reason: .correctionRefusal)
         }
 
-        let rawLower = rawText.lowercased()
         if scaffoldingMarkers.contains(where: { lower.contains($0) && !rawLower.contains($0) }) {
             return .fallbackToRaw(reason: .correctionRefusal)
         }
@@ -212,6 +222,43 @@ public enum CorrectionValidator {
         guard !added.isEmpty, !candidate.contains("?"),
               questionWords.contains(opening) else { return false }
         return !candidateRun.contains(opening)
+    }
+
+    private static func isAlphanumeric(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
+    }
+
+    /// Returns `true` when `marker` appears in `text` without alphanumeric characters touching
+    /// any alphanumeric leading or trailing edge of `marker`.
+    private static func containsWordBounded(_ marker: String, in text: String) -> Bool {
+        guard let firstChar = marker.first, let lastChar = marker.last else { return false }
+        let checkLeading = isAlphanumeric(firstChar)
+        let checkTrailing = isAlphanumeric(lastChar)
+
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let range = text.range(of: marker, range: searchStart..<text.endIndex) {
+            let leadingOK = !checkLeading
+                || range.lowerBound == text.startIndex
+                || !isAlphanumeric(text[text.index(before: range.lowerBound)])
+            let trailingOK = !checkTrailing
+                || range.upperBound == text.endIndex
+                || !isAlphanumeric(text[range.upperBound])
+            if leadingOK && trailingOK {
+                return true
+            }
+            searchStart = text.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    private static func containsContiguousSequence(_ needle: [String], in haystack: [String]) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else { return false }
+        let lastStart = haystack.count - needle.count
+        for start in 0...lastStart where haystack[start..<(start + needle.count)].elementsEqual(needle) {
+            return true
+        }
+        return false
     }
 
     private static func contentLength(_ text: String) -> Int {
