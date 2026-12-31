@@ -628,12 +628,34 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(minimumPastePathWait, 0.10)
         XCTAssertLessThanOrEqual(minimumPastePathWait, 0.15)
 
-        // Unverified paste hold budget stays bounded below the ceiling
+        // Unverified paste hold budget stays bounded below the ceiling and fits inside the
+        // delivery-budgeted type-ahead window while preserving the 0.35 s pre-dispatch default.
         let worstCaseHoldWait = eraseSettle
             + InjectTiming.prePasteSettleDelay
             + 2 * InjectTiming.cmdVModifierGap
             + InjectTiming.pasteDeliveryHoldTimeout
         XCTAssertLessThanOrEqual(worstCaseHoldWait, 0.45)
+        XCTAssertEqual(TypeAheadBuffer.defaultDeadline, 0.35, accuracy: 0.0_001)
+        let defaultPasteBudget = TextInjectionPipeline.expectedPasteDeliveryBudget(
+            backspaceCount: triggerBackspaces
+        )
+        XCTAssertGreaterThanOrEqual(
+            defaultPasteBudget,
+            worstCaseHoldWait,
+            "default unverified paste hold (\(worstCaseHoldWait) s) must fit inside the committed delivery budget"
+        )
+        XCTAssertLessThanOrEqual(defaultPasteBudget, TypeAheadBuffer.maxExtendedHoldWindow)
+
+        let ceilingLearnedHoldBudget = TextInjectionPipeline.expectedPasteDeliveryBudget(
+            backspaceCount: triggerBackspaces,
+            holdTimeout: InjectTiming.pasteDeliveryHoldTimeoutCeiling,
+            postPasteSettleDelay: InjectTiming.PostPasteHostClass.electron.defaultSettleDelay
+        )
+        XCTAssertLessThanOrEqual(
+            ceilingLearnedHoldBudget,
+            TypeAheadBuffer.maxExtendedHoldWindow,
+            "maxExtendedHoldWindow must cover the learned hold timeout ceiling plus settle margin"
+        )
     }
 
     // MARK: - Stage latency trace reconciliation, LRU bounds, and DiagnosticReport privacy

@@ -131,42 +131,107 @@ extension EventTapEngine {
         return true
     }
 
+    /// Hard bound on replay drain passes inside `endExpansion()` so an unbounded keystream
+    /// arriving during HID replay cannot keep `_isExpanding` active indefinitely.
+    public static let maxReplayDrainPasses = 8
+
+    /// Extends the active type-ahead hold deadline to cover a committed delivery budget, clamped
+    /// to `TypeAheadBuffer.maxExtendedHoldWindow` from when the hold began.
+    ///
+    /// Acquires `lock` only (never calls into `frontmostContext` or `pipeline`), preserving the
+    /// one-directional lock ordering documented in `tryBeginExpansion()`.
+    func extendTypeAheadDeadline(forDeliveryBudget budget: TimeInterval) {
+        guard budget.isFinite, budget > 0 else { return }
+        let currentTime = now()
+        let proposed = currentTime.addingTimeInterval(budget)
+        lock.lock()
+        defer { lock.unlock() }
+        guard _isExpanding, let holdStarted = _typeAhead.holdStarted else { return }
+        let ceiling = holdStarted.addingTimeInterval(TypeAheadBuffer.maxExtendedHoldWindow)
+        _ = _typeAhead.extendDeadline(to: proposed, ceiling: ceiling, now: currentTime)
+    }
+
     func endExpansion() {
-        // Before `lock`, like `tryBeginExpansion`: the context has its own lock.
-        let currentPID = frontmostContext.processID
-        // Before `lock`, for the same reason: the physical-layout buffer is cleared here and never
-        // seeded, so on that path the ring must not claim text the layout buffer does not.
+        // Before `lock`, for the same reason as `tryBeginExpansion`: the physical-layout buffer is
+        // cleared here and never seeded, so on that path the ring must not claim text the layout
+        // buffer does not.
         contextLock.lock()
         let physicalLayoutPath = _allowPhysicalFallback
         contextLock.unlock()
+
+        var totalReplayed = ""
+        var initialHoldPID: pid_t?
+        var focusRejected = false
+
+        for _ in 0..<Self.maxReplayDrainPasses {
+            // Before `lock`, like `tryBeginExpansion`: the context has its own lock.
+            let currentPID = frontmostContext.processID
+            lock.lock()
+            if initialHoldPID == nil {
+                initialHoldPID = _typeAhead.holdPID
+            }
+            let holdPID = _typeAhead.holdPID
+            let wasHolding = _typeAhead.isHolding
+            let batch = _typeAhead.drainQueued()
+            if batch.isEmpty {
+                _isExpanding = false
+                _ = _typeAhead.endExpansion()
+                // Same nesting as `tryBeginExpansion` (engine → pipeline). A surrender recorded
+                // for this delivery must not outlive it and withhold an unrelated key replay later.
+                pipeline.endDeliveryWindow()
+                ringBuffer.removeAll()
+                layoutBuffer.clear()
+                lastEventUTF16Count = 1
+                // The replay is posted as synthetic events, which the tap ignores — so the buffer
+                // would never learn of characters that landed in the field. Two triggers typed
+                // back to back (`` `slm `` then `` `asu ``) lost the first characters of the
+                // second this way. Seeded only when the hold drained cleanly without surrendering
+                // or switching apps, so the ring matches the exact FIFO order delivered to the field.
+                let canSeed = !totalReplayed.isEmpty
+                    && !physicalLayoutPath
+                    && wasHolding
+                    && !focusRejected
+                    && TypeAheadBuffer.mayReplay(heldFor: initialHoldPID, intoFrontmost: currentPID)
+                if canSeed {
+                    ringBuffer.append(contentsOf: totalReplayed)
+                    lastEventUTF16Count = max(1, String(totalReplayed.last ?? " ").utf16.count)
+                }
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            // §8.3: outside `lock` — replaying posts HID events, and the tap callback for those
+            // events takes this same lock. `_isExpanding` stays true and `_typeAhead` stays open
+            // so any real printable keystroke arriving mid-post is queued and drained in strict
+            // FIFO order on the next pass instead of overtaking buffered characters.
+            if TypeAheadBuffer.mayReplay(heldFor: holdPID, intoFrontmost: currentPID) {
+                totalReplayed += batch
+            } else {
+                focusRejected = true
+            }
+            replayTypeAhead(batch, heldFor: holdPID, reason: "expansion complete")
+        }
+
+        // Bounded drain limit reached (e.g. an infinite keystream during replay): release
+        // `_isExpanding` and close the hold so typing cannot be swallowed indefinitely, posting
+        // any remaining buffered characters under `_replayInFlight` without claiming a ring order
+        // the field may not share.
         lock.lock()
         _isExpanding = false
         let holdPID = _typeAhead.holdPID
-        let replay = _typeAhead.endExpansion()
-        // Same nesting as `tryBeginExpansion` (engine → pipeline). A surrender recorded for this
-        // delivery must not outlive it and withhold an unrelated key replay later.
+        let remaining = _typeAhead.endExpansion()
         pipeline.endDeliveryWindow()
         ringBuffer.removeAll()
         layoutBuffer.clear()
         lastEventUTF16Count = 1
-        // The replay is posted as synthetic events, which the tap ignores — so the buffer would
-        // never learn of characters that are about to land in the field. Two triggers typed back
-        // to back (`` `slm `` then `` `asu ``) lost the first characters of the second this way.
-        // Seeded only when the replay will actually be posted, and only while the ring is the
-        // whole story: `_replayInFlight` keeps a real key that races the posts out of it (see the
-        // tap callback), so the ring is never in an order the field may not share.
-        let seeded = !replay.isEmpty && !physicalLayoutPath
-            && TypeAheadBuffer.mayReplay(heldFor: holdPID, intoFrontmost: currentPID)
-        if seeded {
-            ringBuffer.append(contentsOf: replay)
-            lastEventUTF16Count = max(1, String(replay.last ?? " ").utf16.count)
+        let hasRemaining = !remaining.isEmpty
+        if hasRemaining {
             _replayInFlight = true
         }
         lock.unlock()
-        // §8.3: outside the lock — replaying posts HID events, and the tap callback for those
-        // events takes this same lock.
-        replayTypeAhead(replay, heldFor: holdPID, reason: "expansion complete")
-        if seeded {
+        replayTypeAhead(remaining, heldFor: holdPID, reason: "expansion complete")
+        if hasRemaining {
             lock.lock()
             _replayInFlight = false
             lock.unlock()

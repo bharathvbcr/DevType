@@ -55,6 +55,11 @@ public struct TypeAheadBuffer: Equatable {
     /// real delivery takes, and comfortably past the 50 ms AX settle plus paste round trip, while
     /// staying under the point where a user would notice their typing stall.
     public static let defaultDeadline: TimeInterval = 0.35
+    /// Hard safety ceiling for delivery-budgeted deadline extensions (measured from `holdStarted`).
+    /// Covers `InjectTiming.pasteDeliveryHoldTimeoutCeiling` (1.20 s) plus erase, pre-paste,
+    /// ⌘V modifier gap, hold poll cadence, post-paste settle, and cursor arrow margins while
+    /// still guaranteeing a stalled injection releases held typing.
+    public static let maxExtendedHoldWindow: TimeInterval = 1.60
 
     /// Most characters held before giving up. A normal expansion overlaps one or two keystrokes;
     /// needing more than this means the injection is not behaving and the queue is not the place
@@ -65,6 +70,8 @@ public struct TypeAheadBuffer: Equatable {
     public static let maximumBufferedUTF16 = 4_096
 
     public private(set) var queued: String = ""
+    /// When the current hold opened. `nil` when no expansion is in flight.
+    public private(set) var holdStarted: Date?
     /// When the current hold must end regardless of what the injection is doing. `nil` when no
     /// expansion is in flight.
     public private(set) var deadline: Date?
@@ -91,8 +98,43 @@ public struct TypeAheadBuffer: Equatable {
     /// An expansion started. Opens the hold window.
     public mutating func beginExpansion(focusPID: pid_t?, now: Date = Date()) {
         queued = ""
+        holdStarted = now
         deadline = now.addingTimeInterval(holdWindow)
         holdPID = focusPID
+    }
+
+    /// Extends an active, non-expired hold's deadline up to `ceiling`.
+    ///
+    /// Never re-opens a closed or already-flushed hold, never shortens an existing deadline,
+    /// and ignores non-finite dates. Returns `true` when the deadline moved forward.
+    @discardableResult
+    public mutating func extendDeadline(
+        to proposedDeadline: Date,
+        ceiling: Date,
+        now: Date = Date()
+    ) -> Bool {
+        guard let currentDeadline = deadline,
+              proposedDeadline.timeIntervalSinceReferenceDate.isFinite,
+              ceiling.timeIntervalSinceReferenceDate.isFinite,
+              now.timeIntervalSinceReferenceDate.isFinite,
+              now < currentDeadline else {
+            return false
+        }
+        let clamped = min(proposedDeadline, ceiling)
+        guard clamped > currentDeadline else { return false }
+        deadline = clamped
+        return true
+    }
+
+    /// Returns and clears all currently queued characters while keeping the hold window open.
+    ///
+    /// Used by `EventTapEngine.endExpansion()` to post buffered keystrokes outside its lock while
+    /// continuing to admit any real keystrokes that arrive during the HID post, preventing them
+    /// from overtaking the replay.
+    public mutating func drainQueued() -> String {
+        let replay = queued
+        queued = ""
+        return replay
     }
 
     /// The expansion finished. Returns the text to replay (possibly empty) and closes the window.
@@ -102,6 +144,7 @@ public struct TypeAheadBuffer: Equatable {
     public mutating func endExpansion() -> String {
         let replay = queued
         queued = ""
+        holdStarted = nil
         deadline = nil
         holdPID = nil
         return replay
@@ -186,6 +229,7 @@ public struct TypeAheadBuffer: Equatable {
     private mutating func flush() -> String {
         let replay = queued
         queued = ""
+        holdStarted = nil
         deadline = nil
         holdPID = nil
         return replay
