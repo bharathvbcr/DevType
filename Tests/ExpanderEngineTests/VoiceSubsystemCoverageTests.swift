@@ -190,6 +190,118 @@ final class VoiceSubsystemCoverageTests: XCTestCase {
         }
     }
 
+    func testCorrectionPipelineDeterministicKeepsOrdinaryOpenings() async {
+        let cases: [(raw: String, expected: String)] = [
+            ("sorry comma I missed the call period", "Sorry, I missed the call."),
+            ("an airplane landed period", "An airplane landed.")
+        ]
+        let corrector = DeterministicCorrector()
+
+        for testCase in cases {
+            let raw = RawTranscript(
+                text: testCase.raw,
+                localeIdentifier: "en_US",
+                providerID: "p1",
+                modelVersion: "m1"
+            )
+            let finalTranscript = await CorrectionPipeline.execute(
+                rawTranscript: raw,
+                corrector: corrector,
+                policy: CorrectionPolicy(),
+                vocabulary: VocabularySnapshot(),
+                deadline: Date().addingTimeInterval(5.0),
+                privacyRoute: .onDeviceOnly,
+                sessionID: VoiceSessionID(),
+                generation: SessionGeneration(rawValue: 1)
+            )
+
+            XCTAssertEqual(finalTranscript.text, testCase.expected)
+            if case .accepted = finalTranscript.validationOutcome {
+                // Expected
+            } else {
+                XCTFail("Expected accepted for '\(testCase.raw)' but got \(finalTranscript.validationOutcome)")
+            }
+        }
+    }
+
+    // MARK: - CorrectionValidator
+
+    func testCorrectionValidatorAcceptsOrdinaryDictatedRefusalLikePhrases() {
+        let acceptedCases: [(raw: String, candidate: String)] = [
+            ("sorry I missed the call", "Sorry, I missed the call."),
+            ("an airplane landed", "An airplane landed."),
+            ("i cannot attend tomorrow", "I cannot attend tomorrow."),
+            ("here is the report", "Here is the report."),
+            ("i'm sorry i'll be late", "I'm sorry, I'll be late."),
+            ("unable to connect", "Unable to connect."),
+            ("sure sounds good", "Sure! Sounds good."),
+            ("walk down a aisle", "Walk down an aisle."),
+            ("transcription: hello world", "Transcription: Hello world.")
+        ]
+
+        for testCase in acceptedCases {
+            let raw = RawTranscript(
+                text: testCase.raw,
+                localeIdentifier: "en_US",
+                providerID: "p1",
+                modelVersion: "m1"
+            )
+            let candidate = CorrectionCandidate(
+                text: testCase.candidate,
+                providerID: "test.mock",
+                modelVersion: "v1",
+                promptVersion: "v1"
+            )
+            let outcome = CorrectionValidator.validate(
+                candidate: candidate,
+                raw: raw,
+                policy: CorrectionPolicy(),
+                protectedSpans: []
+            )
+            if case .accepted = outcome {
+                // Expected
+            } else {
+                XCTFail("Expected accepted for raw='\(testCase.raw)', candidate='\(testCase.candidate)' but got \(outcome)")
+            }
+        }
+    }
+
+    func testCorrectionValidatorRejectsIntroducedRefusalsAndLabels() {
+        let rejectedCases: [(raw: String, candidate: String)] = [
+            ("hello world", "I am an AI and cannot transcribe this."),
+            ("the transcription is ready", "Transcription: The transcription is ready."),
+            ("the corrected text is ready", "Corrected text: The corrected text is ready."),
+            ("hello world", "Sorry, I cannot help with that."),
+            ("the report is ready", "Here is the report is ready.")
+        ]
+
+        for testCase in rejectedCases {
+            let raw = RawTranscript(
+                text: testCase.raw,
+                localeIdentifier: "en_US",
+                providerID: "p1",
+                modelVersion: "m1"
+            )
+            let candidate = CorrectionCandidate(
+                text: testCase.candidate,
+                providerID: "test.mock",
+                modelVersion: "v1",
+                promptVersion: "v1"
+            )
+            let outcome = CorrectionValidator.validate(
+                candidate: candidate,
+                raw: raw,
+                policy: CorrectionPolicy(),
+                protectedSpans: []
+            )
+            XCTAssertEqual(
+                outcome,
+                .fallbackToRaw(reason: .correctionRefusal),
+                "Expected correctionRefusal for raw='\(testCase.raw)', candidate='\(testCase.candidate)'"
+            )
+        }
+    }
+
     // MARK: - AITransformCorrector
 
     func testAITransformCorrectorBasics() async throws {
