@@ -2395,16 +2395,60 @@ public final class PasteboardBroker {
         changeCountNow == changeCountAfterCopy
     }
 
+    /// Finishes an earlier expansion's pending restore before a copy capture reads its baseline.
+    ///
+    /// The capture recognises the answer to its ⌘C by `changeCount` moving. A restore left
+    /// scheduled would move it too, and the user's *old clipboard* would come back as their
+    /// selection. Restoring now, rather than inheriting the ticket, also leaves every later exit of
+    /// the capture with nothing of the expansion's to put back.
+    ///
+    /// Waits out the payload's residency first — the previous host may not have read it yet, and
+    /// ⌘C would replace it. Returns false when our payload is still on the board or its restore is
+    /// owed a retry: the capture could then mistake either for the user's clipboard or selection.
+    private func settlePendingRestore(on pasteboard: NSPasteboard) -> Bool {
+        let gate = min(
+            currentPublicationGateWait(pasteboard: pasteboard),
+            InjectTiming.unverifiedPayloadResidencyCeiling
+        )
+        if gate > 0 { Thread.sleep(forTimeInterval: gate) }
+        restoreLock.lock()
+        let pending = pendingTicket
+        restoreLock.unlock()
+        guard let pending, pending.targetChangeCount == pasteboard.changeCount else { return true }
+        restore(pending)
+        restoreLock.lock()
+        let stillPending = pendingTicket?.generation == pending.generation
+        restoreLock.unlock()
+        return !stillPending && pasteboard.changeCount != pending.targetChangeCount
+    }
+
+    /// The user's clipboard and the `changeCount` it was read at, or nil when other writers kept
+    /// changing the board. Taking `publicationLock` first waits out a restore that was already
+    /// writing on another thread, which would otherwise be read half-written.
+    private func copyCaptureBaseline(
+        on pasteboard: NSPasteboard
+    ) -> (snapshot: PasteboardSnapshot?, changeCount: Int)? {
+        for _ in 1...Self.maxPublicationAttempts {
+            Self.publicationLock.lock()
+            let changeCount = pasteboard.changeCount
+            Self.publicationLock.unlock()
+            let snapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
+            if pasteboard.changeCount == changeCount { return (snapshot, changeCount) }
+        }
+        return nil
+    }
+
     /// Last-resort selection read: snapshot the board, post ⌘C, wait briefly for the target app
     /// to write, read the string, put the user's clipboard back.
     ///
     /// This is the one sanctioned synthetic-copy path — `SelectionReader`'s "no unmanaged ⌘C"
     /// rule is about clipboard *ownership*, and this method is the owner: the same snapshot /
-    /// changeCount / verified-restore machinery every paste already goes through, including
-    /// inheriting a still-pending expansion restore rather than adopting our own payload as
-    /// "the user's clipboard".
+    /// changeCount / verified-restore machinery every paste already goes through. A still-pending
+    /// expansion restore is completed first (`settlePendingRestore`), so our own payload is never
+    /// adopted as "the user's clipboard" and the restore cannot fire mid-capture.
     ///
-    /// Costs up to `copyCaptureTimeout` of calling-thread wait, so it is only for explicit user
+    /// Costs up to `copyCaptureTimeout` of calling-thread wait, plus what is left of a previous
+    /// paste's residency (at most `unverifiedPayloadResidencyCeiling`), so it is only for explicit user
     /// gestures, and only after every AX tier has failed. Two limits it cannot remove: a clipboard
     /// manager will see the transient copy (the *target app* writes the board, so nspasteboard.org
     /// markers cannot be attached), and an app that treats ⌘C-with-no-selection as "copy the
@@ -2440,8 +2484,6 @@ public final class PasteboardBroker {
         }
         let pollMicroseconds = useconds_t(pollInterval * 1_000_000)
         let maximumPolls = Int(ceil(timeout / pollInterval))
-        let snapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
-        let baseline = pasteboard.changeCount
 
         func boundaryFailure() -> CopyCaptureOutcome? {
             if secureInputProvider() { return .secureInputActive }
@@ -2449,6 +2491,13 @@ public final class PasteboardBroker {
                 expectedPID: expectedFrontmostPID, actualPID: frontmostPIDProvider()
             ) { return .sourceAppChanged }
             return nil
+        }
+
+        // A capture that is already refused must not cut a pending expansion's payload short.
+        if let failure = boundaryFailure() { return failure }
+        guard settlePendingRestore(on: pasteboard),
+              let (snapshot, baseline) = copyCaptureBaseline(on: pasteboard) else {
+            return .clipboardChanged
         }
 
         // Snapshotting can traverse several clipboard representations. Re-check both volatile

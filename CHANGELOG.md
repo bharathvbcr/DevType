@@ -4,6 +4,23 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+### AI tools and proofreading
+
+- **Earlier text no longer turns up in new results.** Sentences from past AI results are no longer quoted in later prompts, and neither is the text around the cursor or the page address.
+- **Nothing selected means nothing changed.** The AI shortcut now asks you to select text. Before, it rewrote the text around the cursor and pasted a second copy beside it.
+- **Rejected results leave the screen.** If a result fails DevType's checks, the preview clears and Replace is off. The check now also runs while the result is still arriving.
+- **Model notes stay out of your text.** Reasoning blocks and chat control tokens are removed, and an answer that was cut off is reported as a failure instead of being inserted.
+- **The right text is picked up.** DevType no longer falls back to an earlier selection when nothing is selected now, or to old clipboard contents when it copies a selection for you.
+- **Embedded models** keep emoji and non-Latin letters intact, and accept longer text.
+- **Voice commands** work when dictation adds a full stop, as in "Dev, rewrite this." "Proofread final insertion" now works on the last inserted text.
+- **Suggestions** no longer repeat what you typed, and they keep the space before the next word.
+- **Long selections with Ollama** are no longer cut short without notice. DevType asks for a larger context when it needs one, and says so when the text is too long.
+- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly.
+- **Dictation cleanup** no longer answers what you said, removes real words after "sorry", or types text when nothing was said.
+- **"Proofread final insertion"** stops when it can tell that you moved to a different field.
+- **Typed AI triggers** no longer use text you had selected but have since sent or typed over.
+- Results from a copied line are always previewed first, because some editors copy the whole line when nothing is selected.
+
 ### Permissions and setup
 
 - **Reset stale permissions from inside DevType.** When a switch looks on in System Settings but macOS still blocks DevType, Permission Recovery and Setup now offer **Reset Permissions…**. It clears only DevType's own missing permissions, relaunches, and lets you grant them again. No Terminal needed.

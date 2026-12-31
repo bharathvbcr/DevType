@@ -39,10 +39,28 @@ public enum CorrectionOutputSanitizer {
         "Clean:"
     ]
 
+    /// The next labels of the prompt (`CorrectionPromptBuilder.userPrompt`), which a model
+    /// that runs past its answer writes after it.
+    private static let trailingLabels = ["cleaned:", "transcript:"]
+
+    /// Turn openers a chat template puts before the answer.
+    private static let assistantHeaders = [
+        "<|im_start|>assistant",
+        "<|start_header_id|>assistant<|end_header_id|>",
+        "<|assistant|>",
+        "<start_of_turn>model"
+    ]
+
+    /// Tokens that end the answer. Whatever follows one is another turn.
+    private static let endOfTurnTokens = [
+        "<|im_end|>", "<|eot_id|>", "<|end_of_text|>", "<|endoftext|>", "<|end|>",
+        "<end_of_turn>", "</s>"
+    ]
+
     /// - Parameters:
     ///   - text: the model's answer.
-    ///   - original: the raw transcript it was asked to clean. Used only by the Markdown
-    ///     pass, to leave alone any markup the speaker's own text already carried.
+    ///   - original: the raw transcript it was asked to clean. Markup, chat tokens and labels
+    ///     the speaker's own text already carried are left alone.
     ///   - markdown: how much Markdown may be taken off. Dictation is spoken, so a
     ///     heading or a bold marker in the result came from the model, not the speaker —
     ///     but the caller still owns the decision, because the user can turn the whole
@@ -60,9 +78,9 @@ public enum CorrectionOutputSanitizer {
         // fixed-point unwrap passes still gets the case that motivated putting it in the
         // loop — a model answering `**Cleaned:** "hello"`, whose label the preamble pass
         // cannot see until the asterisks are gone — without ever running it twice.
-        var result = unwrapping(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        var result = unwrapping(text.trimmingCharacters(in: .whitespacesAndNewlines), original: original)
         result = AIMarkdownStripper.strip(result, policy: markdown, original: original)
-        return unwrapping(result)
+        return unwrapping(result, original: original)
     }
 
     /// The wrapper passes, iterated to a fixed point.
@@ -76,7 +94,7 @@ public enum CorrectionOutputSanitizer {
     /// Bounded so a pathological input cannot spin: five layers is far more than any real
     /// model emits, and text that is still wrapped after that is left as-is for the
     /// validator to reject.
-    private static func unwrapping(_ text: String) -> String {
+    private static func unwrapping(_ text: String, original: String) -> String {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         for _ in 0..<5 {
@@ -86,9 +104,11 @@ public enum CorrectionOutputSanitizer {
                 result = result.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
             }
             result = result.trimmingCharacters(in: .whitespacesAndNewlines)
+            result = strippingChatTokens(result, original: original)
             result = strippingFence(result)
-            result = strippingPreamble(result)
-            result = strippingWrappingQuotes(result)
+            result = strippingPreamble(result, original: original)
+            result = strippingTrailingLabel(result, original: original)
+            result = strippingWrappingQuotes(result, original: original)
             result = result.trimmingCharacters(in: .whitespacesAndNewlines)
 
             if result == before { break }
@@ -98,6 +118,37 @@ public enum CorrectionOutputSanitizer {
     }
 
     // MARK: - Steps
+
+    /// Removes a leading assistant header, then cuts at the first end-of-turn token. In that
+    /// order, because a template can put both in front of the answer.
+    private static func strippingChatTokens(_ text: String, original: String) -> String {
+        var result = text
+        for header in assistantHeaders where result.hasPrefix(header) && !original.contains(header) {
+            result = String(result.dropFirst(header.count))
+        }
+        let cut = endOfTurnTokens
+            .filter { !original.contains($0) }
+            .compactMap { result.range(of: $0)?.lowerBound }
+            .min()
+        if let cut { result = String(result[..<cut]) }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Removes a prompt label left after the answer. Only where a new line or sentence starts,
+    /// so "Here is the transcript:" keeps its last word.
+    private static func strippingTrailingLabel(_ text: String, original: String) -> String {
+        let spoken = original
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,!?…")))
+            .lowercased()
+        for label in trailingLabels where text.lowercased().hasSuffix(label) {
+            // A heading the speaker dictated, written or spoken ("transcript colon"), is content.
+            guard !spoken.hasSuffix(label), !spoken.hasSuffix(label.dropLast() + " colon") else { continue }
+            let body = text.dropLast(label.count)
+            guard let last = body.last(where: { $0 != " " }), last.isNewline || ".!?…".contains(last) else { continue }
+            return body.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
 
     /// Removes a surrounding ``` fence, with or without a language tag.
     private static func strippingFence(_ text: String) -> String {
@@ -117,22 +168,41 @@ public enum CorrectionOutputSanitizer {
     }
 
     /// Removes one leading label, case-insensitively.
-    private static func strippingPreamble(_ text: String) -> String {
-        for preamble in preambles {
-            if text.lowercased().hasPrefix(preamble.lowercased()) {
-                return String(text.dropFirst(preamble.count))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+    private static func strippingPreamble(_ text: String, original: String) -> String {
+        for preamble in preambles where text.lowercased().hasPrefix(preamble.lowercased()) {
+            let body = String(text.dropFirst(preamble.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // "Result colon shipped" is a heading the speaker dictated. It is the model's label
+            // only when the speaker's own opening words follow it.
+            let label = words(preamble), spoken = words(original), answer = words(body)
+            let opening = " " + spoken.prefix(label.count + 1).joined(separator: " ") + " "
+            guard spoken.starts(with: label), !answer.starts(with: label),
+                  !(" " + answer.joined(separator: " ") + " ").contains(opening) else { return body }
+            return text
         }
         return text
     }
 
+    private static func words(_ text: String) -> [Substring] {
+        AIPromptEcho.normalized(text).split(separator: " ")
+    }
+
     /// Removes quotes wrapping the whole answer — but only when they wrap it. A transcript
     /// that legitimately opens and closes with quoted speech keeps them.
-    private static func strippingWrappingQuotes(_ text: String) -> String {
+    private static func strippingWrappingQuotes(_ text: String, original: String) -> String {
         guard text.count >= 2 else { return text }
 
         let pairs: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("“", "”"), ("‘", "’")]
+        // Quotes the recognizer wrote, or the speaker spoke ("open quote hello close quote").
+        let spoken = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let opening = spoken.first, pairs.contains(where: { $0.0 == opening }) { return text }
+        // "Quote the release notes" is an ordinary verb, so a bare "quote" needs its closing word.
+        let said = words(spoken)
+        if said.starts(with: ["open", "quote"]) { return text }
+        if said.first == "quote", said.dropFirst().contains("unquote") || said.dropFirst().last == "quote" {
+            return text
+        }
+
         guard let first = text.first, let last = text.last,
               pairs.contains(where: { $0.0 == first && $0.1 == last }) else { return text }
 

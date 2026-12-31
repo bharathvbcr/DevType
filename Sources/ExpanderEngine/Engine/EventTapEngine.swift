@@ -711,6 +711,16 @@ public final class EventTapEngine {
         .leftMouseDown, .rightMouseDown, .otherMouseDown
     ]
 
+    /// Keys that move the caret off a selection, or cancel it, without editing text: Escape, Home,
+    /// Page Up, End, Page Down, and the arrows. Deliberately not `bufferResetKeyCodes` — a function
+    /// key or a chord such as ⌘C leaves the selection standing.
+    static let selectionDismissingKeyCodes: Set<Int64> = [53, 115, 116, 119, 121, 123, 124, 125, 126]
+
+    /// Tells the selection cache the user dismissed their selection instead of typing over it.
+    /// Called on the tap thread, so it may only take a short lock. Injectable so a test can observe
+    /// it without touching the shared monitor.
+    var onSelectionDismissed: () -> Void = { SelectionMonitor.shared.noteSelectionDismissed() }
+
     /// Posts one replayed type-ahead character. Injectable so a test can observe the replay
     /// without sending keystrokes to the machine it runs on; production always uses the HID poster.
     var typeAheadReplayPoster: (String) -> Void = { character in
