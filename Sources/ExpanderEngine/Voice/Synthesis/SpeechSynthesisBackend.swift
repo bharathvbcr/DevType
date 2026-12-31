@@ -26,6 +26,16 @@ public protocol SpeechSynthesizingBackend: Sendable {
         privacyRoute: PrivacyRoute,
         generation: SessionGeneration
     ) -> Bool
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        privacyRoute: PrivacyRoute,
+        providerID: String?,
+        generation: SessionGeneration
+    ) -> Bool
     func pause() -> Bool
     func resume() -> Bool
     @discardableResult
@@ -61,6 +71,28 @@ public extension SpeechSynthesizingBackend {
             rate: rate,
             pitchMultiplier: pitchMultiplier,
             volume: volume,
+            generation: generation
+        )
+    }
+
+    func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        privacyRoute: PrivacyRoute,
+        providerID: String?,
+        generation: SessionGeneration
+    ) -> Bool {
+        _ = providerID
+        return speak(
+            text: text,
+            voiceIdentifier: voiceIdentifier,
+            rate: rate,
+            pitchMultiplier: pitchMultiplier,
+            volume: volume,
+            privacyRoute: privacyRoute,
             generation: generation
         )
     }

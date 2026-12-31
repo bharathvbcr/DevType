@@ -43,6 +43,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         let pitchMultiplier: Float
         let volume: Float
         let privacyRoute: PrivacyRoute
+        let providerID: String
         var segmentUTF16Offset: Int
         var latestUTF16Location: Int
         var routeRecoveryAttempts: Int
@@ -420,7 +421,9 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             throw SpeechSynthesisFailure.disabled
         }
 
-        let activeDescriptor = providerDescriptorOverride ?? backend.activeProviderDescriptor
+        let backendDescriptor = backend.activeProviderDescriptor
+        let pinnedProviderID = backendDescriptor.id
+        let activeDescriptor = providerDescriptorOverride ?? backendDescriptor
         guard privacyRoute.permits(activeDescriptor.privacyRoute) else {
             recordFailure(.privacyRouteDenied)
             failUtterance(utteranceID, failure: .privacyRouteDenied)
@@ -642,6 +645,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             pitchMultiplier: effectivePitch,
             volume: effectiveVolume,
             privacyRoute: privacyRoute,
+            providerID: pinnedProviderID,
             segmentUTF16Offset: 0,
             latestUTF16Location: 0,
             routeRecoveryAttempts: 0,
@@ -655,6 +659,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             pitchMultiplier: effectivePitch,
             volume: effectiveVolume,
             privacyRoute: privacyRoute,
+            providerID: pinnedProviderID,
             generation: activeGen
         )
         guard started else {
@@ -778,6 +783,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
                 utterance.segmentUTF16Offset = slice.utf16Offset
                 utterance.latestUTF16Location = slice.utf16Offset
                 activeUtterance = utterance
+                lastProcessedSequence = 0
 
                 let started = backend.speak(
                     text: slice.remainingText,
@@ -786,6 +792,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
                     pitchMultiplier: utterance.pitchMultiplier,
                     volume: utterance.volume,
                     privacyRoute: utterance.privacyRoute,
+                    providerID: utterance.providerID,
                     generation: activeGen
                 )
                 guard started else {
@@ -1227,16 +1234,24 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             return
         }
 
-        if case .resuming(_, let progress) = state, deferredIntent == .pause {
-            utterance.deferredRouteRecovery = route
-            activeUtterance = utterance
-
+        if case .resuming = state, deferredIntent == .pause {
             // Per-utterance observers already received `.paused` before `resume()` entered
             // `.resuming`, so deferring back to `.paused` must not emit a duplicate `.paused`.
             guard let deferredGen = await outputCoordinator.advanceGeneration(for: self) else {
                 return
             }
+            guard routeRecoveryToken == token,
+                  routeRecoveryTask == nil,
+                  generation == expectedGeneration,
+                  var currentUtterance = activeUtterance,
+                  case .resuming(_, let progress) = state else {
+                return
+            }
+            currentUtterance.deferredRouteRecovery = route
+            activeUtterance = currentUtterance
+
             generation = deferredGen
+            lastProcessedSequence = 0
             backend.resetForRouteChange()
             transition(to: .paused(generation: deferredGen, progress: progress))
             return
@@ -1303,6 +1318,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             pitchMultiplier: utterance.pitchMultiplier,
             volume: utterance.volume,
             privacyRoute: utterance.privacyRoute,
+            providerID: utterance.providerID,
             generation: recoveryGen
         )
         guard started else {

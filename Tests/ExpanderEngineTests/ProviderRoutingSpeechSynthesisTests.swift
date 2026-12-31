@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -311,6 +312,187 @@ final class ProviderRoutingSpeechSynthesisTests: XCTestCase {
         _ = try await coordinator.speak("Second on Local Neural", privacyRoute: .localNetworkOnly)
         XCTAssertGreaterThanOrEqual(appleBackend.stopCount, 1)
     }
+
+    func testMidUtteranceProviderSwitchFromAppleToLocalNeuralStaysPinnedAcrossRouteRecovery() async throws {
+        VoicePreferences.speechSynthesisProvider = .appleSpeech
+
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let bluetooth = AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth)
+        let inspector = RoutingMockOutputDeviceInspector(route: builtIn)
+        let arbitrator = makeRoutingArbitrator(inspector: inspector)
+        let appleBackend = FakeSpeechSynthesizerBackend()
+        let localSynthesizer = RecordingSpeechSynthesizer(
+            audio: makeTestSynthesizedAudio()
+        )
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
+            player: RecordingSynthesisPlayer(),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: appleBackend,
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("Hello world from Apple speech", privacyRoute: .onDeviceOnly)
+        XCTAssertEqual(appleBackend.spokenCalls.count, 1)
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 0)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        // Switch provider preference mid-utterance before immediate route recovery.
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+        inspector.emitRouteChange(bluetooth)
+
+        let immediateDeadline = Date().addingTimeInterval(10)
+        while appleBackend.spokenCalls.count < 2 && Date() < immediateDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(appleBackend.spokenCalls.count, 2)
+        XCTAssertEqual(appleBackend.spokenCalls[1].text, "world from Apple speech")
+        XCTAssertEqual(appleBackend.spokenCalls[1].voiceIdentifier, appleBackend.spokenCalls[0].voiceIdentifier)
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 0)
+
+        let stateAfterImmediate = await coordinator.currentState
+        guard case .speaking(let recoveredGen, _) = stateAfterImmediate else {
+            return XCTFail("Expected .speaking after immediate route recovery, got \(stateAfterImmediate)")
+        }
+
+        // Deferred route recovery while paused must also remain pinned to Apple Speech.
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: recoveredGen)
+        inspector.emitRouteChange(builtIn)
+
+        let deferredDeadline = Date().addingTimeInterval(10)
+        while appleBackend.routeResetCount < 2 && Date() < deferredDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(appleBackend.spokenCalls.count, 3)
+        XCTAssertEqual(appleBackend.spokenCalls[2].voiceIdentifier, appleBackend.spokenCalls[0].voiceIdentifier)
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 0)
+
+        await coordinator.stop()
+
+        // A new utterance after stopping must honor the updated Local Neural TTS preference.
+        _ = try await coordinator.speak("Fresh local utterance", privacyRoute: .localNetworkOnly)
+        let localDeadline = Date().addingTimeInterval(10)
+        while localSynthesizer.receivedRequests.count < 1 && Date() < localDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 1)
+        XCTAssertEqual(localSynthesizer.receivedRequests.first?.text, "Fresh local utterance")
+    }
+
+    func testMidUtteranceProviderSwitchFromLocalNeuralToAppleStaysPinnedAcrossRouteRecovery() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let bluetooth = AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth)
+        let inspector = RoutingMockOutputDeviceInspector(route: builtIn)
+        let arbitrator = makeRoutingArbitrator(inspector: inspector)
+        let appleBackend = FakeSpeechSynthesizerBackend()
+        let playCounter = RoutingLockedCounter()
+        let localPlayer = RecordingSynthesisPlayer(
+            autoComplete: false,
+            onPlay: { playCounter.increment() }
+        )
+        let localSynthesizer = RecordingSpeechSynthesizer(
+            audio: makeTestSynthesizedAudio()
+        )
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
+            player: localPlayer,
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: appleBackend,
+            localNeuralBackend: localBackend
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: router,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        _ = try await coordinator.speak(
+            "Hello world from local neural",
+            voiceIdentifier: "af_sky",
+            privacyRoute: .localNetworkOnly
+        )
+        let firstPlayDeadline = Date().addingTimeInterval(10)
+        while playCounter.value < 1 && Date() < firstPlayDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 1)
+        XCTAssertEqual(appleBackend.spokenCalls.count, 0)
+
+        // Switch preference to Apple Speech mid-utterance and trigger route recovery.
+        VoicePreferences.speechSynthesisProvider = .appleSpeech
+        inspector.emitRouteChange(bluetooth)
+
+        let recoveryDeadline = Date().addingTimeInterval(10)
+        while playCounter.value < 2 && Date() < recoveryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(appleBackend.spokenCalls.count, 0)
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 2)
+        XCTAssertEqual(localSynthesizer.receivedRequests[1].voiceID, "af_sky")
+        XCTAssertEqual(localSynthesizer.receivedRequests[1].text, "Hello world from local neural")
+
+        await coordinator.stop()
+    }
+
+    func testPinnedUnknownProviderIDFailsClosed() {
+        let appleBackend = FakeSpeechSynthesizerBackend()
+        let localSynthesizer = RecordingSpeechSynthesizer(
+            audio: makeTestSynthesizedAudio()
+        )
+        let localBackend = LocalNeuralTTSSynthesisBackend(
+            registry: SynthesisProviderRegistry(providers: [localSynthesizer]),
+            player: RecordingSynthesisPlayer(),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let router = ProviderRoutingSpeechSynthesisBackend(
+            appleBackend: appleBackend,
+            localNeuralBackend: localBackend
+        )
+
+        let started = router.speak(
+            text: "Must fail closed",
+            voiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+            rate: 0.5,
+            pitchMultiplier: 1.0,
+            volume: 1.0,
+            privacyRoute: .localNetworkOnly,
+            providerID: "unknown.provider",
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertFalse(started)
+        XCTAssertEqual(appleBackend.spokenCalls.count, 0)
+        XCTAssertEqual(localSynthesizer.receivedRequests.count, 0)
+    }
 }
 
 private func makeTestSynthesizedAudio() -> SynthesizedAudio {
@@ -545,4 +727,70 @@ private final class RoutingLockedBox<T: Sendable>: @unchecked Sendable {
 
     var value: T? { lock.withLock { storage } }
     func set(_ newValue: T) { lock.withLock { storage = newValue } }
+}
+
+private final class RoutingLockedCounter: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}
+
+private struct RoutingNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private final class RoutingMockOutputDeviceInspector: OutputDeviceInspecting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var route: AudioDeviceRoute
+    private var onChange: (@Sendable (AudioDeviceRoute) -> Void)?
+
+    init(route: AudioDeviceRoute) {
+        self.route = route
+    }
+
+    func defaultOutputDevice() -> AudioObjectID? {
+        lock.withLock { route.deviceID }
+    }
+
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        lock.withLock { route.deviceID == device ? route.transportType : nil }
+    }
+
+    func currentOutputRoute() -> AudioDeviceRoute {
+        lock.withLock { route }
+    }
+
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        lock.withLock { self.onChange = onChange }
+    }
+
+    func stopObservingDefaultOutputChanges() {
+        lock.withLock { self.onChange = nil }
+    }
+
+    func emitRouteChange(_ newRoute: AudioDeviceRoute) {
+        let callback: (@Sendable (AudioDeviceRoute) -> Void)? = lock.withLock {
+            route = newRoute
+            return onChange
+        }
+        callback?(newRoute)
+    }
+}
+
+private func makeRoutingArbitrator(
+    inspector: RoutingMockOutputDeviceInspector
+) -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: inspector,
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: RoutingNoOpCuePlayer(),
+        diagnosticsRecorder: .shared,
+        startCueSettlingNanoseconds: 0
+    )
 }
