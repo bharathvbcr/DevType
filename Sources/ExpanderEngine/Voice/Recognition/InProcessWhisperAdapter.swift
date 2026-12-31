@@ -118,7 +118,22 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
                     )
                     try Task.checkCancellation()
 
-                    let text = inferenceResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var text = inferenceResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var segments = inferenceResult.segments
+                    // The reducer rebuilds a completion shorter than its segments from the
+                    // segments, so both have to drop what was never said.
+                    if segments.contains(where: { RecognitionArtifactFilter.isMarker($0.text) }) {
+                        segments.removeAll { RecognitionArtifactFilter.isMarker($0.text) }
+                        text = RecognitionArtifactFilter.joinedLines(segments.map(\.text).joined(separator: "\n"))
+                    }
+                    if RecognitionArtifactFilter.isSilenceArtifact(
+                        text,
+                        promptTerms: request.vocabulary.terms,
+                        audio: .measure(samples: samples)
+                    ) {
+                        text = ""
+                        segments = []
+                    }
                     let latencyMs = Date().timeIntervalSince(startTime) * 1_000
                     let resolvedLocaleID = inferenceResult.detectedLanguage
                         ?? request.locale.identifier
@@ -134,7 +149,7 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
                         isFinal: true
                     )
 
-                    if inferenceResult.segments.isEmpty {
+                    if segments.isEmpty {
                         let segment = SpeechSegment(
                             segmentID: UUID().uuidString,
                             revision: 1,
@@ -146,7 +161,7 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
                         )
                         continuation.yield(.segment(segment))
                     } else {
-                        for (index, item) in inferenceResult.segments.enumerated() {
+                        for (index, item) in segments.enumerated() {
                             let segment = SpeechSegment(
                                 segmentID: "\(request.sessionID.rawValue.uuidString)-\(index)",
                                 revision: 1,
@@ -162,7 +177,7 @@ public final class InProcessWhisperAdapter: SpeechRecognizer, @unchecked Sendabl
 
                     let completion = SpeechCompletion(
                         rawTranscript: raw,
-                        finalSegmentCount: max(1, inferenceResult.segments.count),
+                        finalSegmentCount: max(1, segments.count),
                         totalDurationSeconds: request.audio.durationSeconds
                     )
                     continuation.yield(.completed(completion))

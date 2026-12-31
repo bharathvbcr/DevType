@@ -447,6 +447,78 @@ final class InProcessWhisperTests: XCTestCase {
         XCTAssertEqual(backend.lastSampleCount, 4)
     }
 
+    /// The session reducer rebuilds a completion from its segments, so both must agree.
+    func testInventedTextIsDroppedFromSegmentsAndCompletion() async throws {
+        let silence = [Float](repeating: 0, count: 32_000)
+        let speech = (0..<32_000).map { $0.isMultiple(of: 2) ? Float(0.1) : -0.1 }
+
+        let blank = try await transcripts(of: ["[BLANK_AUDIO]", "Ship it."], samples: speech)
+        XCTAssertEqual(blank.segments, ["Ship it."])
+        XCTAssertEqual(blank.completion, "Ship it.")
+
+        let signOff = try await transcripts(of: ["Thank you."], samples: silence)
+        XCTAssertEqual(signOff.segments, [""])
+        XCTAssertEqual(signOff.completion, "")
+
+        let spoken = try await transcripts(of: ["Thank you."], samples: speech)
+        XCTAssertEqual(spoken.segments, ["Thank you."])
+        XCTAssertEqual(spoken.completion, "Thank you.")
+    }
+
+    private func transcripts(
+        of texts: [String], samples: [Float]
+    ) async throws -> (segments: [String], completion: String?) {
+        let backend = MockWhisperBackend()
+        backend.onTranscribe = {
+            WhisperInferenceResult(
+                text: texts.joined(separator: " "),
+                segments: texts.enumerated().map {
+                    WhisperInferenceSegment(startSeconds: Double($0.offset), durationSeconds: 1, text: $0.element)
+                },
+                detectedLanguage: "en"
+            )
+        }
+        let (_, artifact) = try writeModelFile(id: "base", contents: Data("base-multilingual".utf8))
+        let adapter = InProcessWhisperAdapter(
+            runtime: WhisperRuntimeActor(
+                backend: backend,
+                modelDirectory: tempDir,
+                artifactProvider: { _ in artifact },
+                minimumRAMProvider: { _ in 1_024 },
+                availableMemoryProvider: { 1_024 * 1_024 },
+                idleTimeoutSeconds: 60
+            ),
+            selectedModelProvider: { "base" },
+            modelStatusInspector: { _ in .missing },
+            pcmDecoder: { _, _ in samples }
+        )
+        let request = SpeechRequest(
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1),
+            audio: AudioArtifact(
+                fileURL: tempDir.appendingPathComponent("dummy.caf"),
+                format: "caf",
+                sampleRate: 16_000,
+                channelCount: 1,
+                frameCount: Int64(samples.count),
+                durationSeconds: 2,
+                byteCount: Int64(samples.count * 4)
+            ),
+            deadline: Date().addingTimeInterval(30),
+            privacyRoute: .onDeviceOnly
+        )
+        var segments: [String] = []
+        var completion: String?
+        for try await event in adapter.transcribe(request) {
+            switch event {
+            case .segment(let segment): segments.append(segment.text)
+            case .completed(let result): completion = result.rawTranscript.text
+            default: break
+            }
+        }
+        return (segments, completion)
+    }
+
     func testInProcessWhisperAdapterRunsTheManifestModelNotTheLivePreference() async throws {
         let backend = MockWhisperBackend()
         let (_, baseArtifact) = try writeModelFile(id: "base", contents: Data("base-multilingual".utf8))

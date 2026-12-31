@@ -58,25 +58,116 @@ public extension SynthesisPlaybackEngine {
     }
 }
 
+protocol SynthesisAudioPlaybackSession: AnyObject, Sendable {
+    func setVolume(_ volume: Float)
+    func start() throws
+    func scheduleAndPlay(
+        buffer: AVAudioPCMBuffer,
+        onComplete: @escaping @Sendable () -> Void
+    )
+    func pause()
+    func resume() throws
+    func stop()
+}
+
+private final class LiveAVAudioPlaybackSession: SynthesisAudioPlaybackSession, @unchecked Sendable {
+    private let engine: AVAudioEngine
+    private let playerNode: AVAudioPlayerNode
+
+    init(format: AVAudioFormat, volume: Float) {
+        let engine = AVAudioEngine()
+        let playerNode = AVAudioPlayerNode()
+        playerNode.volume = volume
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        self.engine = engine
+        self.playerNode = playerNode
+    }
+
+    func setVolume(_ volume: Float) {
+        playerNode.volume = volume
+    }
+
+    func start() throws {
+        try engine.start()
+    }
+
+    func scheduleAndPlay(
+        buffer: AVAudioPCMBuffer,
+        onComplete: @escaping @Sendable () -> Void
+    ) {
+        playerNode.scheduleBuffer(
+            buffer,
+            at: nil,
+            options: [],
+            completionCallbackType: .dataPlayedBack
+        ) { _ in
+            onComplete()
+        }
+        playerNode.play()
+    }
+
+    func pause() {
+        playerNode.pause()
+    }
+
+    func resume() throws {
+        if !engine.isRunning {
+            try engine.start()
+        }
+        playerNode.play()
+    }
+
+    func stop() {
+        playerNode.stop()
+        engine.stop()
+    }
+}
+
 /// Decodes bounded in-memory WAV or PCM audio directly into `AVAudioPCMBuffer` and plays it via
 /// `AVAudioEngine` + `AVAudioPlayerNode`. Zero disk persistence.
 public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked Sendable {
+    typealias SessionFactory = @Sendable (AVAudioFormat, Float) -> any SynthesisAudioPlaybackSession
+
     private enum PlaybackState {
         case idle
         case playing
         case paused
     }
 
-    private let lock = NSLock()
+    private struct PlaybackSnapshot {
+        let session: (any SynthesisAudioPlaybackSession)?
+        let continuation: CheckedContinuation<Void, Error>?
+        let completion: (@Sendable (Error?) -> Void)?
+    }
+
+    // Lock ordering: `stateLock` is always a leaf lock (never acquires `engineLock` and never
+    // invokes engine methods or external callbacks while held). `engineLock` serializes all
+    // `AVAudioEngine` / `AVAudioPlayerNode` lifecycle calls and may acquire `stateLock`.
+    private let stateLock = NSLock()
+    private let engineLock = NSLock()
+    private let completionQueue = DispatchQueue(
+        label: "com.devtype.speech.synthesisPlayer.completion",
+        qos: .userInteractive
+    )
+    private let sessionFactory: SessionFactory
+
     private var nextPlaybackID: UInt64 = 0
     private var activePlaybackID: UInt64?
-    private var activeEngine: AVAudioEngine?
-    private var activeNode: AVAudioPlayerNode?
+    private var activeSession: (any SynthesisAudioPlaybackSession)?
     private var activeContinuation: CheckedContinuation<Void, Error>?
     private var activeCompletion: (@Sendable (Error?) -> Void)?
     private var playbackState: PlaybackState = .idle
 
-    public init() {}
+    public convenience init() {
+        self.init(sessionFactory: { format, volume in
+            LiveAVAudioPlaybackSession(format: format, volume: volume)
+        })
+    }
+
+    init(sessionFactory: @escaping SessionFactory) {
+        self.sessionFactory = sessionFactory
+    }
 
     /// Converts validated in-memory `SynthesizedAudio` bytes into an `AVAudioPCMBuffer` without
     /// writing temporary files to disk.
@@ -208,16 +299,12 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         try Task.checkCancellation()
 
         let buffer = try Self.makePCMBuffer(from: audio)
-        let engine = AVAudioEngine()
-        let playerNode = AVAudioPlayerNode()
-        playerNode.volume = Self.clampedVolume(volume)
-        engine.attach(playerNode)
-        engine.connect(playerNode, to: engine.mainMixerNode, format: buffer.format)
+        let session = sessionFactory(buffer.format, Self.clampedVolume(volume))
 
         do {
-            try engine.start()
+            try session.start()
         } catch {
-            engine.stop()
+            session.stop()
             let failure = VoiceFailure(
                 stage: .synthesis,
                 code: .audioEncodingFailed,
@@ -231,98 +318,122 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         }
 
         if Task.isCancelled {
-            playerNode.stop()
-            engine.stop()
+            session.stop()
             throw CancellationError()
         }
 
+        let playbackID: UInt64 = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            nextPlaybackID &+= 1
+            return nextPlaybackID
+        }()
+
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                lock.lock()
+                let displaced: PlaybackSnapshot?
+                engineLock.lock()
+                stateLock.lock()
                 if Task.isCancelled {
-                    lock.unlock()
-                    playerNode.stop()
-                    engine.stop()
+                    stateLock.unlock()
+                    session.stop()
+                    engineLock.unlock()
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                nextPlaybackID &+= 1
-                let playbackID = nextPlaybackID
+                if activePlaybackID != nil {
+                    displaced = PlaybackSnapshot(
+                        session: activeSession,
+                        continuation: activeContinuation,
+                        completion: activeCompletion
+                    )
+                } else {
+                    displaced = nil
+                }
                 activePlaybackID = playbackID
-                activeEngine = engine
-                activeNode = playerNode
+                activeSession = session
                 activeContinuation = continuation
                 activeCompletion = onCompletion
                 playbackState = .playing
-                lock.unlock()
+                stateLock.unlock()
 
-                playerNode.scheduleBuffer(
-                    buffer,
-                    at: nil,
-                    options: [],
-                    completionCallbackType: .dataPlayedBack
-                ) { [weak self] _ in
-                    self?.completePlayback(for: playbackID, error: nil)
+                displaced?.session?.stop()
+                session.scheduleAndPlay(buffer: buffer) { [weak self] in
+                    self?.enqueueBufferCompletion(for: playbackID)
                 }
-                playerNode.play()
+                engineLock.unlock()
+
+                if let displaced {
+                    Self.finish(displaced, error: CancellationError())
+                }
             }
         } onCancel: {
-            self.completePlayback(for: nil, error: CancellationError())
+            self.completePlayback(for: playbackID, error: CancellationError())
         }
     }
 
     @discardableResult
     public func pause() -> Bool {
-        let node: AVAudioPlayerNode? = {
-            lock.lock()
-            defer { lock.unlock() }
-            guard playbackState == .playing, let currentNode = activeNode else {
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let session: (any SynthesisAudioPlaybackSession)? = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            guard playbackState == .playing, let currentSession = activeSession else {
                 return nil
             }
             playbackState = .paused
-            return currentNode
+            return currentSession
         }()
-        guard let node else { return false }
-        node.pause()
+        guard let session else { return false }
+
+        session.pause()
         return true
     }
 
     @discardableResult
     public func resume() -> Bool {
-        let pair: (AVAudioEngine, AVAudioPlayerNode)? = {
-            lock.lock()
-            defer { lock.unlock() }
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let resumed: (UInt64, any SynthesisAudioPlaybackSession)? = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
             guard playbackState == .paused,
-                  let currentEngine = activeEngine,
-                  let currentNode = activeNode else {
+                  let currentID = activePlaybackID,
+                  let currentSession = activeSession else {
                 return nil
             }
             playbackState = .playing
-            return (currentEngine, currentNode)
+            return (currentID, currentSession)
         }()
-        guard let (engine, node) = pair else { return false }
-        if !engine.isRunning {
-            do {
-                try engine.start()
-            } catch {
-                lock.lock()
-                if activeNode === node {
-                    playbackState = .paused
-                }
-                lock.unlock()
-                return false
+        guard let (playbackID, session) = resumed else { return false }
+
+        do {
+            try session.resume()
+            return true
+        } catch {
+            stateLock.lock()
+            if activePlaybackID == playbackID {
+                playbackState = .paused
             }
+            stateLock.unlock()
+            return false
         }
-        node.play()
-        return true
     }
 
     public func setVolume(_ volume: Float) {
         let clamped = Self.clampedVolume(volume)
-        lock.lock()
-        let node = activeNode
-        lock.unlock()
-        node?.volume = clamped
+        engineLock.lock()
+        defer { engineLock.unlock() }
+
+        let session: (any SynthesisAudioPlaybackSession)? = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return activeSession
+        }()
+        session?.setVolume(clamped)
     }
 
     public func stop() async {
@@ -333,32 +444,49 @@ public final class AVAudioSynthesisPlayer: SynthesisPlaybackEngine, @unchecked S
         completePlayback(for: nil, error: CancellationError())
     }
 
+    private func enqueueBufferCompletion(for playbackID: UInt64) {
+        completionQueue.async { [weak self] in
+            self?.completePlayback(for: playbackID, error: nil)
+        }
+    }
+
     private func completePlayback(for expectedID: UInt64?, error: Error?) {
-        let (engine, node, continuation, completion): (
-            AVAudioEngine?,
-            AVAudioPlayerNode?,
-            CheckedContinuation<Void, Error>?,
-            (@Sendable (Error?) -> Void)?
-        ) = {
-            lock.lock()
-            defer { lock.unlock() }
+        let snapshot: PlaybackSnapshot? = {
+            stateLock.lock()
+            defer { stateLock.unlock() }
             if let expectedID, activePlaybackID != expectedID {
-                return (nil, nil, nil, nil)
+                return nil
             }
-            let snapshot = (activeEngine, activeNode, activeContinuation, activeCompletion)
+            guard activePlaybackID != nil || activeSession != nil || activeContinuation != nil || activeCompletion != nil else {
+                playbackState = .idle
+                return nil
+            }
+            let current = PlaybackSnapshot(
+                session: activeSession,
+                continuation: activeContinuation,
+                completion: activeCompletion
+            )
             activePlaybackID = nil
-            activeEngine = nil
-            activeNode = nil
+            activeSession = nil
             activeContinuation = nil
             activeCompletion = nil
             playbackState = .idle
-            return snapshot
+            return current
         }()
 
-        node?.stop()
-        engine?.stop()
-        completion?(error)
-        if let continuation {
+        guard let snapshot else { return }
+
+        if let session = snapshot.session {
+            engineLock.lock()
+            session.stop()
+            engineLock.unlock()
+        }
+        Self.finish(snapshot, error: error)
+    }
+
+    private static func finish(_ snapshot: PlaybackSnapshot, error: Error?) {
+        snapshot.completion?(error)
+        if let continuation = snapshot.continuation {
             if let error {
                 continuation.resume(throwing: error)
             } else {

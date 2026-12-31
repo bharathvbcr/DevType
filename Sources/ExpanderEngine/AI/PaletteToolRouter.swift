@@ -60,6 +60,8 @@ public enum PaletteToolRouter {
     public enum Refusal: Error, Equatable, Sendable {
         case unrecognizedDate
         case unknownOperation
+        /// The text to transform is not in the user's phrase, so the model wrote it.
+        case inventedText
     }
 
     /// Formatted date when `parseTypedQuery` or `parseRelativeDayQuery` accepts `phrase`.
@@ -93,6 +95,28 @@ public enum PaletteToolRouter {
         return PaletteTextOps.apply(op, to: text)
     }
 
+    /// Whether the text a macro is asked to transform came from the user's phrase. The operation
+    /// itself is real code, but on text the model made up its result is still the model's prose.
+    static func isAuthored(text: String, query: String) -> Bool {
+        func folded(_ value: String) -> String {
+            value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        }
+        let text = folded(text)
+        return !text.isEmpty && folded(query).contains(text)
+    }
+
+    /// The one tool result a session's reply stands for, or `nil` when it stands for none.
+    ///
+    /// The reply itself is never the row: without a tool call it is the model's own answer, and
+    /// with one it may wrap the result in prose. It only picks between results when the model
+    /// called several tools.
+    static func toolResult(for reply: String, among results: [String]) -> String? {
+        func key(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let distinct = Set(results.filter { !key($0).isEmpty })
+        if distinct.count == 1 { return distinct.first }
+        return distinct.first { key($0) == key(reply) }
+    }
+
     /// Whether this query is worth a model round trip.
     public static func shouldAttemptRouting(query: String) -> Bool {
         guard AIPreferences.isEnabled, AIPreferences.isSemanticRoutingEnabled else { return false }
@@ -115,14 +139,12 @@ public enum PaletteToolRouter {
     /// Nothing the model returns is trusted as a row.
     ///
     /// The tools resolve through `DateFormatLibrary` / `PaletteTextOps` / `SnippetSearch`, so
-    /// a *tool result* is always real. This guards the other path: a model that answered in
-    /// prose instead of calling a tool. Multi-line or overlong output is that, not an answer.
+    /// a *tool result* is always real, and `toolResult(for:among:)` keeps the production engine
+    /// to those. This guards any engine: multi-line or overlong output is prose, not an answer.
     static func sanitize(_ raw: String) -> String? {
-        let collapsed = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "\u{2028}", with: "\n")
+        let collapsed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !collapsed.isEmpty else { return nil }
-        guard !collapsed.contains("\n") else { return nil }
+        guard !collapsed.contains(where: \.isNewline) else { return nil }
         guard collapsed.count <= maximumResultCharacters else { return nil }
         return collapsed
     }
@@ -168,9 +190,15 @@ public enum PaletteToolRouter {
         }
 
         public let onCall: ToolCallObserver?
+        let results: ToolResults?
 
         public init(onCall: ToolCallObserver? = nil) {
+            self.init(onCall: onCall, results: nil)
+        }
+
+        init(onCall: ToolCallObserver?, results: ToolResults?) {
             self.onCall = onCall
+            self.results = results
         }
 
         public func call(arguments: Arguments) async throws -> String {
@@ -181,6 +209,7 @@ public enum PaletteToolRouter {
             ) else {
                 throw PaletteToolRouter.Refusal.unrecognizedDate
             }
+            results?.append(resolved)
             return resolved
         }
     }
@@ -199,19 +228,32 @@ public enum PaletteToolRouter {
         }
 
         public let onCall: ToolCallObserver?
+        /// The user's phrase, which the text must come from. `nil` accepts any text.
+        let query: String?
+        let results: ToolResults?
 
         public init(onCall: ToolCallObserver? = nil) {
+            self.init(onCall: onCall, query: nil, results: nil)
+        }
+
+        init(onCall: ToolCallObserver?, query: String?, results: ToolResults?) {
             self.onCall = onCall
+            self.query = query
+            self.results = results
         }
 
         public func call(arguments: Arguments) async throws -> String {
             onCall?(name)
+            if let query, !PaletteToolRouter.isAuthored(text: arguments.text, query: query) {
+                throw PaletteToolRouter.Refusal.inventedText
+            }
             guard let transformed = PaletteToolRouter.runMacro(
                 operation: arguments.operation,
                 text: arguments.text
             ) else {
                 throw PaletteToolRouter.Refusal.unknownOperation
             }
+            results?.append(transformed)
             return transformed
         }
     }
@@ -236,6 +278,7 @@ public enum PaletteToolRouter {
         /// without it, so `nil` still falls back to the content fingerprint.
         public let libraryIDProvider: @Sendable () -> UUID?
         public let onCall: ToolCallObserver?
+        let results: ToolResults?
 
         public init(
             groupsProvider: @escaping @Sendable () -> [SnippetGroup] = { SnippetStore.shared.loadGroups() },
@@ -243,10 +286,27 @@ public enum PaletteToolRouter {
             libraryIDProvider: @escaping @Sendable () -> UUID? = { nil },
             onCall: ToolCallObserver? = nil
         ) {
+            self.init(
+                groupsProvider: groupsProvider,
+                revisionProvider: revisionProvider,
+                libraryIDProvider: libraryIDProvider,
+                onCall: onCall,
+                results: nil
+            )
+        }
+
+        init(
+            groupsProvider: @escaping @Sendable () -> [SnippetGroup],
+            revisionProvider: @escaping @Sendable () -> UInt64? = { nil },
+            libraryIDProvider: @escaping @Sendable () -> UUID? = { nil },
+            onCall: ToolCallObserver?,
+            results: ToolResults?
+        ) {
             self.groupsProvider = groupsProvider
             self.revisionProvider = revisionProvider
             self.libraryIDProvider = libraryIDProvider
             self.onCall = onCall
+            self.results = results
         }
 
         public func call(arguments: Arguments) async throws -> String {
@@ -260,6 +320,7 @@ public enum PaletteToolRouter {
                 libraryID: libraryIDProvider()
             )
             guard let hit = hits.first else { return "" }
+            results?.append(hit.snippet.triggerKeyword)
             return hit.snippet.triggerKeyword
         }
     }
@@ -271,10 +332,20 @@ public enum PaletteToolRouter {
         groupsProvider: @escaping @Sendable () -> [SnippetGroup] = { SnippetStore.shared.loadGroups() },
         onToolCalled: ToolCallObserver? = nil
     ) -> [any Tool] {
+        makeTools(groupsProvider: groupsProvider, onToolCalled: onToolCalled, query: nil, results: nil)
+    }
+
+    @available(macOS 26.0, *)
+    private static func makeTools(
+        groupsProvider: @escaping @Sendable () -> [SnippetGroup],
+        onToolCalled: ToolCallObserver?,
+        query: String?,
+        results: ToolResults?
+    ) -> [any Tool] {
         [
-            ResolveDateTool(onCall: onToolCalled),
-            RunMacroTool(onCall: onToolCalled),
-            FindSnippetTool(groupsProvider: groupsProvider, onCall: onToolCalled),
+            ResolveDateTool(onCall: onToolCalled, results: results),
+            RunMacroTool(onCall: onToolCalled, query: query, results: results),
+            FindSnippetTool(groupsProvider: groupsProvider, onCall: onToolCalled, results: results),
         ]
     }
 
@@ -300,9 +371,15 @@ public enum PaletteToolRouter {
                 useCase: .general,
                 guardrails: .permissiveContentTransformations
             )
+            let results = ToolResults()
             let session = LanguageModelSession(
                 model: model,
-                tools: makeTools(groupsProvider: groupsProvider, onToolCalled: onToolCalled),
+                tools: makeTools(
+                    groupsProvider: groupsProvider,
+                    onToolCalled: onToolCalled,
+                    query: query,
+                    results: results
+                ),
                 instructions: routingInstructions
             )
             // Greedy: routing is classification, so the same query must route the same way
@@ -311,14 +388,27 @@ public enum PaletteToolRouter {
                 to: query,
                 options: GenerationOptions(sampling: .greedy)
             )
-            return response.content
+            return toolResult(for: response.content, among: results.values) ?? ""
         }
     }
     #endif
 
-    /// Deliberately narrow. The tools resolve through real code and cannot invent an id, so
-    /// the only way this can produce a wrong row is by answering from the model's own head —
-    /// which is what the "call a tool or say nothing" rule and `sanitize` between them close.
+    /// What the tools of one routing session returned. The session may call them concurrently.
+    final class ToolResults: @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var stored: [String] = []
+
+        func append(_ result: String) {
+            lock.withLock { stored.append(result) }
+        }
+
+        var values: [String] {
+            lock.withLock { stored }
+        }
+    }
+
+    /// Deliberately narrow. The tools resolve through real code and cannot invent an id, and a
+    /// reply that no tool backs is dropped by `toolResult(for:among:)`.
     static let routingInstructions = """
         You turn a short phrase typed into a text-expander palette into a concrete result.
         Call exactly one of the provided tools and reply with only that tool's result.

@@ -300,16 +300,22 @@ Easily migrate your entire snippet library:
 
 ### Exporting
 <!-- CAPABILITIES:START:user-guide-exporters -->
-Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 8 supported formats:
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 12 supported formats:
 - **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, `app-rules.json`, portable `preferences.json`, and `injection-policies.json`.
 - **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
 - **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
 - **DevType JSON**: Snippet groups and their metadata without bundled image files or device preferences.
 - **Espanso YAML**: Standard single-file YAML configuration compatible with Espanso.
 - **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
+- **TextExpander** (`.textexpander`): Standalone TextExpander XML property list with cursor (`%|`) and date-token translation.
+- **Raycast JSON** (`.json`): Raycast snippet JSON array with translated dynamic placeholders (`{cursor}`, `{clipboard}`, `{date}`, `{argument}`).
+- **Alfred** (`.alfredsnippets`): Alfred snippet archive with translated dynamic placeholders (`{cursor}`, `{clipboard}`, `{date}`, `{random}`, `{snippet}`).
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
+- **TSV**: Tab-separated spreadsheet export with the same columns and formula-injection protection as CSV.
 - **macOS Text Replacements** (`.plist`): A Text Replacements property list (`Text Substitutions.plist`). It omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.
 <!-- CAPABILITIES:END:user-guide-exporters -->
+
+Exports to other apps never contain live commands: `{{shell:…}}` and `{{script:…}}` macros are written as plain text, and the save panel lists them with the other macros that could not be translated.
 
 Snippet exports exclude secret records and values. When opt-in passphrase-encrypted `secrets.syncvault` sync is active inside a `.devtype` package, **Move Library…** and package layout conversions preserve `secrets.syncvault`, and full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 

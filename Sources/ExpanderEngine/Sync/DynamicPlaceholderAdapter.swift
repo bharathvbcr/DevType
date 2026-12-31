@@ -67,6 +67,11 @@ public enum DynamicPlaceholderAdapter {
         case textArgument(name: String, defaultValue: String?)
         case popupArgument(name: String, options: [String], defaultValue: String?)
         case url
+        case counter(name: String, step: Int)
+        case caseTransform(transforms: [TextCaseTransform])
+        case caseTransformEnd
+        case conditional(name: String, branches: [String])
+        case executableScript(command: String)
         case unsupported(keyword: String)
     }
 
@@ -76,19 +81,36 @@ public enum DynamicPlaceholderAdapter {
         public let kind: PlaceholderNodeKind
         public let replacement: String
         public let confidence: TranslationConfidence
+        /// Placeholders found inside this node's own body (an `{if ...}` section). Their text is
+        /// already part of `replacement`, so they are reported but never applied as edits.
+        public let nestedNodes: [PlaceholderNode]
 
         public init(
             rawToken: String,
             span: SourceSpan,
             kind: PlaceholderNodeKind,
             replacement: String,
-            confidence: TranslationConfidence
+            confidence: TranslationConfidence,
+            nestedNodes: [PlaceholderNode] = []
         ) {
             self.rawToken = rawToken
             self.span = span
             self.kind = kind
             self.replacement = replacement
             self.confidence = confidence
+            self.nestedNodes = nestedNodes
+        }
+
+        /// The same node with its spans moved from body offsets to offsets in the whole input.
+        fileprivate func shifted(by offset: Int) -> PlaceholderNode {
+            PlaceholderNode(
+                rawToken: rawToken,
+                span: SourceSpan(start: span.start + offset, end: span.end + offset),
+                kind: kind,
+                replacement: replacement,
+                confidence: confidence,
+                nestedNodes: nestedNodes.map { $0.shifted(by: offset) }
+            )
         }
     }
 
@@ -110,12 +132,17 @@ public enum DynamicPlaceholderAdapter {
             self.nodes = nodes
         }
 
+        /// Every node in source order, each `{if ...}` section followed by the placeholders in it.
+        public var allNodes: [PlaceholderNode] {
+            nodes.flatMap { [$0] + $0.nestedNodes }
+        }
+
         public var hasUnadaptedDynamicPlaceholder: Bool {
-            nodes.contains { $0.confidence == .unsupported }
+            allNodes.contains { $0.confidence == .unsupported }
         }
 
         public var hasApproximatePlaceholder: Bool {
-            nodes.contains { $0.confidence == .approximate }
+            allNodes.contains { $0.confidence == .approximate }
         }
 
         public var hasTranslatedPlaceholders: Bool {
@@ -123,19 +150,28 @@ public enum DynamicPlaceholderAdapter {
         }
 
         public var unsupportedNodes: [PlaceholderNode] {
-            nodes.filter { $0.confidence == .unsupported }
+            allNodes.filter { $0.confidence == .unsupported }
         }
 
         public var approximateNodes: [PlaceholderNode] {
-            nodes.filter { $0.confidence == .approximate }
+            allNodes.filter { $0.confidence == .approximate }
         }
 
         public var referencedSnippetTriggers: [String] {
-            nodes.compactMap { node in
+            allNodes.compactMap { node in
                 if case .snippet(let trigger) = node.kind {
                     return trigger
                 }
                 return nil
+            }
+        }
+
+        public var hasExecutableScript: Bool {
+            allNodes.contains {
+                if case .executableScript = $0.kind {
+                    return true
+                }
+                return false
             }
         }
     }
@@ -188,6 +224,20 @@ public enum DynamicPlaceholderAdapter {
                     output.append("{")
                     output.append("{")
                     index += 2
+                    continue
+                }
+
+                // Structured `{if ...}...{/if}` conditional blocks in Typinator and aText.
+                if dialect == .typinator || dialect == .aText,
+                   let conditional = parseConditionalBlock(
+                       chars: chars,
+                       openIndex: index,
+                       utf16Offsets: utf16Offsets,
+                       dialect: dialect
+                   ) {
+                    nodes.append(conditional.node)
+                    output.append(conditional.node.replacement)
+                    index = conditional.nextIndex
                     continue
                 }
 
@@ -489,9 +539,15 @@ public enum DynamicPlaceholderAdapter {
     private static let aTextUnsupportedKeywords: Set<String> = [
         "delay", "pause", "wait", "key", "hotkey", "shortcut",
         "mouse", "click", "file", "url", "env", "var", "variable",
-        "counter", "case", "set", "include", "if", "repeat", "loop",
-        "shell", "script", "applescript", "javascript", "python",
-        "perl", "bash", "sh", "osascript"
+        "set", "repeat", "loop", "javascript", "python", "perl"
+    ]
+
+    private static let aTextInlineScriptKeywords: [String] = [
+        "shell", "script", "bash", "sh", "applescript", "osascript"
+    ]
+
+    private static let conditionalControlKeywords: Set<String> = [
+        "if", "else", "elseif", "elif"
     ]
 
     private static func parseATextToken(
@@ -516,12 +572,56 @@ public enum DynamicPlaceholderAdapter {
             return parseTypinatorFillIn(body: body, rawToken: rawToken, span: span, dialect: .aText)
         }
 
-        // Script or variable sigils: `{/...}` or `{#...}`
-        if trimmed.hasPrefix("/") {
-            return unsupportedNode(keyword: "script", rawToken: rawToken, span: span)
+        // Closing block tags (`{/case}`, `{/if}`) must be checked before the `{/...}` script prefix.
+        if let closingNode = parseClosingBlockTag(trimmed: trimmed, rawToken: rawToken, span: span) {
+            return closingNode
         }
+
+        // External script invocation sigil: `{/ScriptName}` or `{/ScriptName arg}`
+        if trimmed.hasPrefix("/") {
+            return parseExternalScriptToken(trimmed: trimmed, rawToken: rawToken, span: span)
+        }
+
+        // Counter sigil: `{#name}`, `{#name+N}`, `{#name-N}` (comments/assignments stay unsupported)
         if trimmed.hasPrefix("#") {
-            return unsupportedNode(keyword: "variable", rawToken: rawToken, span: span)
+            return parseCounterSigil(trimmed: trimmed, rawToken: rawToken, span: span)
+        }
+
+        // Nested snippet include: `{include:abbrev}` or `{include abbrev}`
+        if let remainder = stripLeadingKeyword("include", from: trimmed) {
+            return parseSnippetReference(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: .aText
+            )
+        }
+
+        // Persistent counter: `{counter}`, `{counter:name}`, `{counter:name:+N}`
+        if let remainder = stripLeadingKeyword("counter", from: trimmed) {
+            return parseCounterKeyword(remainder: remainder, rawToken: rawToken, span: span)
+        }
+
+        // Case transform block opener: `{case:upper}`, `{case:trim | lower}`
+        if let remainder = stripLeadingKeyword("case", from: trimmed) {
+            return parseCaseTransform(remainder: remainder, rawToken: rawToken, span: span)
+        }
+
+        // Unmatched or malformed conditional tags stay unsupported literal text.
+        if matchLeadingKeyword(in: conditionalControlKeywords, from: trimmed) != nil {
+            return unsupportedNode(keyword: "if", rawToken: rawToken, span: span)
+        }
+
+        // Inline executable script tokens: `{shell:...}`, `{script:...}`, `{applescript:...}`, etc.
+        for keyword in aTextInlineScriptKeywords {
+            if let remainder = stripLeadingKeyword(keyword, from: trimmed) {
+                return parseInlineScriptKeyword(
+                    keyword: keyword,
+                    remainder: remainder,
+                    rawToken: rawToken,
+                    span: span
+                )
+            }
         }
 
         // Explicit aText fill-in / field / input / popup forms:
@@ -576,7 +676,7 @@ public enum DynamicPlaceholderAdapter {
             return componentNode
         }
 
-        // Known aText-specific unsupported keywords (key, delay, shell, applescript, file, env, etc.)
+        // Known aText-specific unsupported keywords (key, delay, file, env, etc.)
         if let unsupportedKeyword = matchLeadingKeyword(in: aTextUnsupportedKeywords, from: trimmed) {
             return unsupportedNode(keyword: unsupportedKeyword, rawToken: rawToken, span: span)
         }
@@ -663,7 +763,7 @@ public enum DynamicPlaceholderAdapter {
     // MARK: - Typinator Dialect
 
     private static let typinatorUnsupportedKeywords: Set<String> = [
-        "delay", "mouse", "file", "case", "set", "include", "if"
+        "delay", "mouse", "file", "set"
     ]
 
     private static func parseTypinatorToken(
@@ -688,14 +788,39 @@ public enum DynamicPlaceholderAdapter {
             return parseTypinatorFillIn(body: body, rawToken: rawToken, span: span)
         }
 
-        // Script invocation: `{/ScriptName}` or `{/ScriptName arg}`
-        if trimmed.hasPrefix("/") {
-            return unsupportedNode(keyword: "script", rawToken: rawToken, span: span)
+        // Closing block tags (`{/case}`, `{/if}`) must be checked before the `{/...}` script prefix.
+        if let closingNode = parseClosingBlockTag(trimmed: trimmed, rawToken: rawToken, span: span) {
+            return closingNode
         }
 
-        // Comments, counters, and Typinator variables: `{#...}`
+        // External script invocation: `{/ScriptName}` or `{/ScriptName arg}`
+        if trimmed.hasPrefix("/") {
+            return parseExternalScriptToken(trimmed: trimmed, rawToken: rawToken, span: span)
+        }
+
+        // Counters (`{#name}`, `{#name+N}`, `{#name-N}`); comments and assignments stay unsupported.
         if trimmed.hasPrefix("#") {
-            return unsupportedNode(keyword: "variable", rawToken: rawToken, span: span)
+            return parseCounterSigil(trimmed: trimmed, rawToken: rawToken, span: span)
+        }
+
+        // Nested snippet include: `{include:abbrev}` or `{include abbrev}`
+        if let remainder = stripLeadingKeyword("include", from: trimmed) {
+            return parseSnippetReference(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: .typinator
+            )
+        }
+
+        // Case transform block opener: `{case:upper}`, `{case:trim | lower}`
+        if let remainder = stripLeadingKeyword("case", from: trimmed) {
+            return parseCaseTransform(remainder: remainder, rawToken: rawToken, span: span)
+        }
+
+        // Unmatched or malformed conditional tags stay unsupported literal text.
+        if matchLeadingKeyword(in: conditionalControlKeywords, from: trimmed) != nil {
+            return unsupportedNode(keyword: "if", rawToken: rawToken, span: span)
         }
 
         // Typinator active browser URL: `{url}`
@@ -729,9 +854,428 @@ public enum DynamicPlaceholderAdapter {
             return componentNode
         }
 
-        // Typinator-specific unsupported keywords (delay, mouse, file, url, etc.)
+        // Typinator-specific unsupported keywords (delay, mouse, file, set)
         if let unsupportedKeyword = matchLeadingKeyword(in: typinatorUnsupportedKeywords, from: trimmed) {
             return unsupportedNode(keyword: unsupportedKeyword, rawToken: rawToken, span: span)
+        }
+
+        return nil
+    }
+
+    // MARK: - Typinator & aText Counters, Case, Scripts, and Conditionals
+
+    private static func parseClosingBlockTag(
+        trimmed: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode? {
+        let lower = trimmed.lowercased()
+        if lower == "/case" {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .caseTransformEnd,
+                replacement: "%caseend%",
+                confidence: .exact
+            )
+        }
+        if lower == "/if" {
+            return unsupportedNode(keyword: "if", rawToken: rawToken, span: span)
+        }
+        return nil
+    }
+
+    private static func parseExternalScriptToken(
+        trimmed: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        guard !body.isEmpty else {
+            return unsupportedNode(keyword: "script", rawToken: rawToken, span: span)
+        }
+        let replacement = TEImporter.makeExecutableMacroToken(command: body)
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .executableScript(command: body),
+            replacement: replacement,
+            confidence: .approximate
+        )
+    }
+
+    private static func parseInlineScriptKeyword(
+        keyword: String,
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        var trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix(":") {
+            trimmed = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        guard !trimmed.isEmpty else {
+            return unsupportedNode(keyword: keyword, rawToken: rawToken, span: span)
+        }
+        let command: String
+        if keyword == "applescript" || keyword == "osascript" {
+            command = "applescript:\(trimmed)"
+        } else {
+            command = trimmed
+        }
+        let replacement = TEImporter.makeExecutableMacroToken(command: command)
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .executableScript(command: command),
+            replacement: replacement,
+            confidence: .exact
+        )
+    }
+
+    private static func parseCounterSigil(
+        trimmed: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let body = String(trimmed.dropFirst())
+        return parseCounterSpec(body, fallbackKeyword: "variable", rawToken: rawToken, span: span)
+    }
+
+    private static func parseCounterKeyword(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .counter(name: "default", step: 1),
+                replacement: "{{counter:default}}",
+                confidence: .exact
+            )
+        }
+        if trimmed.hasPrefix(":") {
+            let body = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return parseCounterSpec(body, fallbackKeyword: "counter", rawToken: rawToken, span: span)
+        }
+        let attrs = parseAttributes(trimmed)
+        if let name = attrs["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+            if let stepAttr = attrs["step"]?.trimmingCharacters(in: .whitespaces), !stepAttr.isEmpty {
+                let signed = (stepAttr.hasPrefix("+") || stepAttr.hasPrefix("-")) ? stepAttr : "+\(stepAttr)"
+                return parseCounterSpec("\(name):\(signed)", fallbackKeyword: "counter", rawToken: rawToken, span: span)
+            }
+            return parseCounterSpec(name, fallbackKeyword: "counter", rawToken: rawToken, span: span)
+        }
+        return parseCounterSpec(trimmed, fallbackKeyword: "counter", rawToken: rawToken, span: span)
+    }
+
+    private static func parseCounterSpec(
+        _ body: String,
+        fallbackKeyword: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        guard !body.isEmpty,
+              !body.contains(where: { $0.isWhitespace }),
+              !body.contains("="),
+              !body.contains("{"),
+              !body.contains("}") else {
+            return unsupportedNode(keyword: fallbackKeyword, rawToken: rawToken, span: span)
+        }
+
+        let namePart: String
+        let explicitStep: Int?
+
+        if let colonIndex = body.lastIndex(of: ":") {
+            namePart = String(body[..<colonIndex])
+            let offsetPart = String(body[body.index(after: colonIndex)...])
+            guard let parsedStep = parseSignedCounterOffset(offsetPart) else {
+                return unsupportedNode(keyword: fallbackKeyword, rawToken: rawToken, span: span)
+            }
+            explicitStep = parsedStep
+        } else if let split = splitTrailingCounterOffset(body) {
+            namePart = split.name
+            explicitStep = split.step
+        } else {
+            namePart = body
+            explicitStep = nil
+        }
+
+        guard isValidCounterIdentifier(namePart), namePart.lowercased() != "set" else {
+            return unsupportedNode(keyword: fallbackKeyword, rawToken: rawToken, span: span)
+        }
+
+        if let rawStep = explicitStep {
+            let clamped = min(max(rawStep, -MacroCounterSpec.maxStepMagnitude), MacroCounterSpec.maxStepMagnitude)
+            let formattedOffset = clamped >= 0 ? "+\(clamped)" : "\(clamped)"
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .counter(name: namePart, step: clamped),
+                replacement: "{{counter:\(namePart):\(formattedOffset)}}",
+                confidence: .exact
+            )
+        }
+
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .counter(name: namePart, step: 1),
+            replacement: "{{counter:\(namePart)}}",
+            confidence: .exact
+        )
+    }
+
+    private static func parseSignedCounterOffset(_ text: String) -> Int? {
+        guard text.hasPrefix("+") || text.hasPrefix("-") else { return nil }
+        let digits = text.dropFirst()
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        return Int(text)
+    }
+
+    private static func splitTrailingCounterOffset(_ body: String) -> (name: String, step: Int)? {
+        var digitStart = body.endIndex
+        while digitStart > body.startIndex {
+            let prev = body.index(before: digitStart)
+            if body[prev].isASCII, body[prev].isNumber {
+                digitStart = prev
+            } else {
+                break
+            }
+        }
+        guard digitStart < body.endIndex, digitStart > body.startIndex else { return nil }
+        let signIndex = body.index(before: digitStart)
+        let sign = body[signIndex]
+        guard sign == "+" || sign == "-", signIndex > body.startIndex else { return nil }
+        let name = String(body[..<signIndex])
+        let offsetText = String(body[signIndex...])
+        guard let step = Int(offsetText) else { return nil }
+        return (name, step)
+    }
+
+    private static func isValidCounterIdentifier(_ name: String) -> Bool {
+        guard let first = name.first,
+              first.isASCII,
+              first.isLetter || first == "_" else {
+            return false
+        }
+        return name.allSatisfy { char in
+            char.isASCII && (char.isLetter || char.isNumber || char == "_" || char == "-" || char == ".")
+        }
+    }
+
+    private static func parseCaseTransform(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan
+    ) -> PlaceholderNode {
+        var spec = remainder.trimmingCharacters(in: .whitespaces)
+        if spec.hasPrefix(":") {
+            spec = String(spec.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        guard let transforms = TextCaseTransform.chain(named: spec) else {
+            return unsupportedNode(keyword: "case", rawToken: rawToken, span: span)
+        }
+        let canonical = transforms.map(\.rawValue).joined(separator: " | ")
+        return PlaceholderNode(
+            rawToken: rawToken,
+            span: span,
+            kind: .caseTransform(transforms: transforms),
+            replacement: "%case:\(canonical)%",
+            confidence: .exact
+        )
+    }
+
+    private enum ConditionalTagKind {
+        case openIf(condition: String)
+        case elseIf(condition: String)
+        case elseBranch
+        case closeIf
+    }
+
+    private static func classifyConditionalTag(_ trimmed: String) -> ConditionalTagKind? {
+        let lower = trimmed.lowercased()
+        if lower == "/if" {
+            return .closeIf
+        }
+        if lower == "else" {
+            return .elseBranch
+        }
+        if let remainder = stripLeadingKeyword("if", from: trimmed) {
+            if let condition = extractConditionalCondition(from: remainder) {
+                return .openIf(condition: condition)
+            }
+            return nil
+        }
+        for keyword in ["elseif", "elif"] {
+            if let remainder = stripLeadingKeyword(keyword, from: trimmed),
+               let condition = extractConditionalCondition(from: remainder) {
+                return .elseIf(condition: condition)
+            }
+        }
+        if let remainder = stripLeadingKeyword("else", from: trimmed) {
+            let afterElse = remainder.trimmingCharacters(in: .whitespaces)
+            if let ifRemainder = stripLeadingKeyword("if", from: afterElse),
+               let condition = extractConditionalCondition(from: ifRemainder) {
+                return .elseIf(condition: condition)
+            }
+        }
+        return nil
+    }
+
+    private static func extractConditionalCondition(from remainder: String) -> String? {
+        var trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix(":") {
+            trimmed = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func sanitizeConditionalLabel(_ raw: String, fallback: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "%", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
+    /// Translates one `{if ...}...{/if}` block. A block that contains another `{if ...}` is
+    /// refused before its body is adapted: fill-in sections cannot nest, and adapting the inner
+    /// block only to discard it would double the work at every nesting level.
+    private static func parseConditionalBlock(
+        chars: [Character],
+        openIndex: Int,
+        utf16Offsets: [Int],
+        dialect: PlaceholderDialect
+    ) -> (node: PlaceholderNode, nextIndex: Int)? {
+        guard let openClose = scanTokenClose(in: chars, from: openIndex + 1, allowNestedBraces: true),
+              openClose > openIndex + 1,
+              !(openClose + 1 < chars.count && chars[openClose + 1] == "}") else {
+            return nil
+        }
+
+        let openInner = String(chars[(openIndex + 1)..<openClose]).trimmingCharacters(in: .whitespaces)
+        guard case .openIf(let initialCondition) = classifyConditionalTag(openInner) else {
+            return nil
+        }
+
+        var branches: [(label: String, rawBody: String, start: Int)] = []
+        var currentLabel = initialCondition
+        var currentBodyStart = openClose + 1
+        var sawElse = false
+        var cursor = openClose + 1
+
+        while cursor < chars.count {
+            if chars[cursor] == "{" {
+                if cursor + 1 < chars.count && chars[cursor + 1] == "{" {
+                    cursor += 2
+                    continue
+                }
+                if let tagClose = scanTokenClose(in: chars, from: cursor + 1, allowNestedBraces: true),
+                   tagClose > cursor + 1,
+                   !(tagClose + 1 < chars.count && chars[tagClose + 1] == "}") {
+                    let tagInner = String(chars[(cursor + 1)..<tagClose]).trimmingCharacters(in: .whitespaces)
+                    if let tagKind = classifyConditionalTag(tagInner) {
+                        switch tagKind {
+                        case .openIf:
+                            return nil
+                        case .elseIf(let nextCondition):
+                            guard !sawElse else { return nil }
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            currentLabel = nextCondition
+                            currentBodyStart = tagClose + 1
+                            cursor = tagClose + 1
+                            continue
+                        case .elseBranch:
+                            guard !sawElse else { return nil }
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            currentLabel = "Else"
+                            currentBodyStart = tagClose + 1
+                            sawElse = true
+                            cursor = tagClose + 1
+                            continue
+                        case .closeIf:
+                            let body = String(chars[currentBodyStart..<cursor])
+                            branches.append((label: currentLabel, rawBody: body, start: currentBodyStart))
+                            let endIndex = tagClose + 1
+                            let rawToken = String(chars[openIndex..<endIndex])
+                            let span = SourceSpan(
+                                start: utf16Offsets[openIndex],
+                                end: utf16Offsets[endIndex]
+                            )
+                            let fieldName = sanitizeConditionalLabel(initialCondition, fallback: "Condition")
+                            if branches.count == 1 {
+                                let adaptedBody = adapt(branches[0].rawBody, dialect: dialect)
+                                guard let replacement = try? FillInBuilder.fillPart(
+                                    name: fieldName,
+                                    defaultFlag: "yes",
+                                    content: adaptedBody.text
+                                ) else {
+                                    return nil
+                                }
+                                let node = PlaceholderNode(
+                                    rawToken: rawToken,
+                                    span: span,
+                                    kind: .conditional(name: fieldName, branches: [fieldName]),
+                                    replacement: replacement,
+                                    confidence: .approximate,
+                                    nestedNodes: adaptedBody.nodes.map {
+                                        $0.shifted(by: utf16Offsets[branches[0].start])
+                                    }
+                                )
+                                return (node, endIndex)
+                            }
+
+                            var usedLabels: Set<String> = []
+                            var builtBranches: [FillInBranch] = []
+                            var branchLabels: [String] = []
+                            var nestedNodes: [PlaceholderNode] = []
+                            for (idx, branch) in branches.enumerated() {
+                                let fallback = idx == 0 ? "Condition" : "Branch \(idx + 1)"
+                                var label = sanitizeConditionalLabel(branch.label, fallback: fallback)
+                                if usedLabels.contains(label) {
+                                    var suffix = 2
+                                    while usedLabels.contains("\(label) \(suffix)") {
+                                        suffix += 1
+                                    }
+                                    label = "\(label) \(suffix)"
+                                }
+                                usedLabels.insert(label)
+                                let adaptedBody = adapt(branch.rawBody, dialect: dialect)
+                                nestedNodes += adaptedBody.nodes.map { $0.shifted(by: utf16Offsets[branch.start]) }
+                                builtBranches.append(FillInBranch(label: label, content: adaptedBody.text))
+                                branchLabels.append(label)
+                            }
+
+                            guard builtBranches.count >= 2,
+                                  let replacement = try? FillInBuilder.fillConditional(
+                                      name: fieldName,
+                                      branches: builtBranches,
+                                      defaultBranch: branchLabels[0]
+                                  ) else {
+                                return nil
+                            }
+                            let node = PlaceholderNode(
+                                rawToken: rawToken,
+                                span: span,
+                                kind: .conditional(name: fieldName, branches: branchLabels),
+                                replacement: replacement,
+                                confidence: .approximate,
+                                nestedNodes: nestedNodes
+                            )
+                            return (node, endIndex)
+                        }
+                    }
+                }
+            }
+            cursor += 1
         }
 
         return nil
@@ -1767,7 +2311,7 @@ public enum DynamicPlaceholderAdapter {
         var target: String?
 
         if trimmed.hasPrefix(":") {
-            let rawTarget = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+            let rawTarget = stripMatchingQuotes(String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
             if !rawTarget.isEmpty {
                 target = rawTarget
             }
@@ -1775,10 +2319,14 @@ public enum DynamicPlaceholderAdapter {
             let attrs = parseAttributes(trimmed)
             if let name = attrs["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
                 target = name
+            } else if dialect == .typinator || dialect == .aText, !trimmed.isEmpty {
+                let rawTarget = stripMatchingQuotes(trimmed)
+                if !rawTarget.isEmpty {
+                    target = rawTarget
+                }
             }
         }
 
-        _ = dialect
         guard let trigger = target, !trigger.contains("{"), !trigger.contains("}") else {
             return unsupportedNode(keyword: "snippet", rawToken: rawToken, span: span)
         }
@@ -1790,6 +2338,16 @@ public enum DynamicPlaceholderAdapter {
             replacement: "{{snippet:\(trigger)}}",
             confidence: .exact
         )
+    }
+
+    private static func stripMatchingQuotes(_ value: String) -> String {
+        guard value.count >= 2,
+              let first = value.first,
+              let last = value.last,
+              (first == "\"" && last == "\"") || (first == "'" && last == "'") else {
+            return value
+        }
+        return String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: - Raycast Arguments (Text & Popup Fill-Ins)
