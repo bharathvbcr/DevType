@@ -335,6 +335,8 @@ public final class EventTapEngine {
     var isAIContextEnabledProvider: () -> Bool = { AIPreferences.isEnabled }
     /// Injectable live Secure Event Input seam for `BrowserURLResolutionPolicy`.
     var isSecureInputActiveProvider: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
+    /// Shared script macro policy and async execution coordinator (injectable for tests).
+    var scriptExecutionCoordinator: ScriptMacroExecutionCoordinator = .shared
     /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
     var axWindowObserver: AXObserver?
     var axObservedPID: pid_t?

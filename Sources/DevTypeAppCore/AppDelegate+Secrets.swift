@@ -609,14 +609,17 @@ extension AppDelegate {
                     allowsValueRetention: false
                 ) { [weak self] values in
                     guard let self, let values else { return }
-                    let filled = SecretMenuFlow.resolveForCopy(
+                    SecretMenuFlow.resolve(
                         snippet,
                         clipboardText: clipboard,
                         lookup: lookup,
                         fillValues: values,
-                        renderContext: renderContext
-                    )
-                    self.applyCopyResult(filled, for: snippet)
+                        renderContext: renderContext,
+                        scriptCoordinator: self.scriptExecutionCoordinator,
+                        loc: self.loc
+                    ) { [weak self] filled in
+                        self?.applyCopyResult(filled, for: snippet)
+                    }
                 }
                 return
             }

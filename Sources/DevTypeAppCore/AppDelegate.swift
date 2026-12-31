@@ -267,6 +267,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    /// Shared script macro policy and async execution coordinator (injectable for tests).
+    var scriptExecutionCoordinator: ScriptMacroExecutionCoordinator = .shared
+
+    /// Non-blocking toast presenter used for script macro policy and execution failures (injectable for tests).
+    var scriptMacroToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol, preempt: true)
+    }
+
+    /// Fill-in panel presenter used by Inline Search expansions (injectable for tests).
+    var searchFillInPresenter: (
+        _ title: String,
+        _ fields: [FillField],
+        _ sourceApp: NSRunningApplication?,
+        _ preview: @escaping ([Int: String]) -> FillInPreview,
+        _ completion: @escaping ([Int: String]?) -> Void
+    ) -> Void = { title, fields, sourceApp, preview, completion in
+        FillInPanel.present(
+            title: title,
+            fields: fields,
+            sourceApp: sourceApp,
+            preview: preview,
+            completion: completion
+        )
+    }
+
+    /// Optional observer invoked right before `searchExpansionDeliveryPerformer` runs in
+    /// `injectSearchExpansion`, allowing tests to inspect the final expanded result without
+    /// touching `TextInjectionPipeline.shared`.
+    var onSearchExpansionPreparedForDelivery: ((SnippetModel, MacroExpansionResult) -> Void)?
+
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false
     /// Set when the user dismisses Setup without completing it (Skip, or closing the window).
