@@ -1035,7 +1035,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
 
     /// Resolves the palette's AI disabled reason, preserving locale-level disables first and
     /// falling back to the App Rules Block AI message when the source app policy is `.blockAI`.
-    static func resolvedAIDisabledReason(
+    nonisolated static func resolvedAIDisabledReason(
         localeDisabledReason: String?,
         sourceAppBundleID: String?,
         sourcePageHost: String?,
