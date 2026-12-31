@@ -191,7 +191,7 @@ extension NestedSnippetResolver {
 /// Full expansion pipeline: TE parse → nested → fill-in → mustache → emit.
 public enum MacroRenderer {
 
-  private static let mustacheSnippetRegex = try? NSRegularExpression(
+    static let mustacheSnippetRegex = try? NSRegularExpression(
         pattern: "\\{\\{snippet:([^}]+)\\}\\}",
         options: []
     )
@@ -754,7 +754,7 @@ public enum MacroRenderer {
         return evaluateDefaultValue(rawDefault, context: context, templateEngine: templateEngine)
     }
 
-    private static func evaluateFillFields(
+    static func evaluateFillFields(
         _ rawFields: [FillField],
         context: MacroRenderContext,
         templateEngine: DynamicTemplateEngine
@@ -805,7 +805,7 @@ public enum MacroRenderer {
         }
     }
 
-    private static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
+    static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
         var values: [Int: String] = [:]
         for field in fields {
             switch field.kind {

@@ -63,6 +63,17 @@ public enum MacroToken: Equatable {
     case username
 }
 
+/// A parsed `MacroToken` paired with its exact UTF-16 source range in the input string.
+public struct LocatedMacroToken: Equatable {
+    public let token: MacroToken
+    public let range: NSRange
+
+    public init(token: MacroToken, range: NSRange) {
+        self.token = token
+        self.range = range
+    }
+}
+
 /// A single predicate that must hold for a dependent fill-in field to be active/visible.
 public enum FillFieldCondition: Equatable, Hashable, Sendable {
     /// Active when the `%fillpart:` field with `fieldID` is enabled (`value.lowercased() != "no"`).
@@ -223,64 +234,91 @@ public enum MacroParser {
     ]
 
     public static func parse(_ content: String) -> [MacroToken] {
-        var tokens: [MacroToken] = []
+        parseLocated(content).map(\.token)
+    }
+
+    /// Parses `content` into `LocatedMacroToken` values paired with their exact UTF-16 `NSRange`
+    /// in `content`. Preserves `U+FFFC` (`NSTextAttachment.character`) as passthrough literal text
+    /// so rich-text callers can slice `NSAttributedString` ranges directly from the token stream.
+    public static func parseLocated(_ content: String) -> [LocatedMacroToken] {
+        var tokens: [LocatedMacroToken] = []
         var text = ""
+        var textStartUTF16 = 0
+        var utf16Offset = 0
         var i = content.startIndex
         var allowance = scanAllowance(for: content)
         var sawDateOffset = false
 
         func flushText() {
-            if !text.isEmpty { tokens.append(.text(text)); text = "" }
+            if !text.isEmpty {
+                let length = utf16Offset - textStartUTF16
+                tokens.append(LocatedMacroToken(
+                    token: .text(text),
+                    range: NSRange(location: textStartUTF16, length: length)
+                ))
+                text = ""
+            }
+        }
+
+        func appendLiteralChar(_ ch: Character) {
+            if text.isEmpty {
+                textStartUTF16 = utf16Offset
+            }
+            text.append(ch)
+            utf16Offset += ch.utf16.count
+        }
+
+        func appendMacro(_ token: MacroToken, nextIndex: String.Index) {
+            flushText()
+            let length = content[i..<nextIndex].utf16.count
+            tokens.append(LocatedMacroToken(
+                token: token,
+                range: NSRange(location: utf16Offset, length: length)
+            ))
+            utf16Offset += length
+            i = nextIndex
         }
 
         while i < content.endIndex {
-            guard content[i] == "%" else {
-                text.append(content[i])
+            let ch = content[i]
+            guard ch == "%" else {
+                appendLiteralChar(ch)
                 i = content.index(after: i)
                 continue
             }
             let rest = content[i...]
             if rest.hasPrefix("%|") {
-                flushText()
-                tokens.append(.cursor)
-                i = content.index(i, offsetBy: 2)
+                appendMacro(.cursor, nextIndex: content.index(i, offsetBy: 2))
                 continue
             }
             if rest.hasPrefix("%clipboard"), !clipboardMatchIsGreedy(in: content, at: i) {
-                flushText()
-                tokens.append(.clipboard)
-                i = content.index(i, offsetBy: "%clipboard".count)
+                appendMacro(.clipboard, nextIndex: content.index(i, offsetBy: "%clipboard".count))
                 continue
             }
             if rest.hasPrefix("%selection"), !selectionMatchIsGreedy(in: content, at: i) {
-                flushText()
-                tokens.append(.selection)
-                i = content.index(i, offsetBy: "%selection".count)
+                appendMacro(.selection, nextIndex: content.index(i, offsetBy: "%selection".count))
                 continue
             }
             if let bare = bareKeywords.first(where: { rest.hasPrefix($0.literal) }) {
-                flushText()
-                tokens.append(bare.token)
-                i = content.index(i, offsetBy: bare.literal.count)
+                appendMacro(bare.token, nextIndex: content.index(i, offsetBy: bare.literal.count))
                 continue
             }
             if let (token, consumed) = parseDelimitedMacro(rest, allowance: &allowance) {
-                flushText()
                 if case .dateOffset = token {
                     sawDateOffset = true
                 }
-                tokens.append(token)
-                i = content.index(i, offsetBy: consumed)
+                appendMacro(token, nextIndex: content.index(i, offsetBy: consumed))
                 continue
             }
             if let matched = matchTextExpanderDateToken(in: content, at: i) {
-                flushText()
-                tokens.append(.textExpanderDateToken(token: matched.token, pattern: matched.pattern))
-                i = content.index(i, offsetBy: matched.consumed)
+                appendMacro(
+                    .textExpanderDateToken(token: matched.token, pattern: matched.pattern),
+                    nextIndex: content.index(i, offsetBy: matched.consumed)
+                )
                 continue
             }
             // Not a recognized macro — keep the literal '%'.
-            text.append(content[i])
+            appendLiteralChar(ch)
             i = content.index(after: i)
         }
         flushText()
@@ -290,12 +328,15 @@ public enum MacroParser {
         if sawDateOffset {
             var hasFollowingTEDateToken = false
             for idx in stride(from: tokens.count - 1, through: 0, by: -1) {
-                switch tokens[idx] {
+                switch tokens[idx].token {
                 case .textExpanderDateToken:
                     hasFollowingTEDateToken = true
                 case .dateOffset(let spec):
                     if !hasFollowingTEDateToken {
-                        tokens[idx] = .date(format: spec)
+                        tokens[idx] = LocatedMacroToken(
+                            token: .date(format: spec),
+                            range: tokens[idx].range
+                        )
                     }
                 default:
                     break
@@ -1214,7 +1255,7 @@ public enum MacroParser {
         )
     }
 
-    private static func canonicalDefaultValue(for field: FillField) -> String {
+    static func canonicalDefaultValue(for field: FillField) -> String {
         switch field.kind {
         case .text, .area, .date, .part:
             return field.defaultValue
@@ -1279,27 +1320,138 @@ public enum MacroParser {
 
     // MARK: - Active-branch script & fill-in extraction
 
-    private enum BlockFrame {
-        case part(fieldID: Int, start: Int, active: Bool)
-        case cond(fieldID: Int, selectedBranch: String, start: Int, parentActive: Bool, branchActive: Bool)
+    /// Shared block-stack state machine for `%fillpart:`, `%fillcond:`, and `%fillbranch:`
+    /// evaluation across plain-text (`renderDocument`, `activeScriptCommands`) and rich-text
+    /// (`RTFDRichTextCompiler`) renderers.
+    struct BlockStack {
+        enum Frame {
+            case part(fieldID: Int, start: Int, active: Bool)
+            case cond(fieldID: Int, selectedBranch: String, start: Int, parentActive: Bool, branchActive: Bool)
 
-        var isEmitting: Bool {
-            switch self {
-            case .part(_, _, let active):
-                return active
-            case .cond(_, _, _, _, let branchActive):
-                return branchActive
+            var isEmitting: Bool {
+                switch self {
+                case .part(_, _, let active):
+                    return active
+                case .cond(_, _, _, _, let branchActive):
+                    return branchActive
+                }
+            }
+
+            var isPart: Bool {
+                if case .part = self { return true }
+                return false
+            }
+
+            var isCond: Bool {
+                if case .cond = self { return true }
+                return false
             }
         }
 
-        var isPart: Bool {
-            if case .part = self { return true }
-            return false
+        private(set) var frames: [Frame] = []
+
+        var isEmitting: Bool {
+            frames.last?.isEmitting ?? true
         }
 
-        var isCond: Bool {
-            if case .cond = self { return true }
-            return false
+        /// Processes a block-control token (`fillPartStart`, `fillPartEnd`, `fillCondStart`,
+        /// `fillBranch`, `fillCondEnd`). Returns `true` when `token` was consumed as a
+        /// block-control token and `false` otherwise.
+        mutating func handle(
+            token: MacroToken,
+            tokenIndex: Int,
+            fieldPlan: FillFieldPlan,
+            fillValues: [Int: String],
+            currentOffset: Int = 0,
+            onCloseFrame: ((Int, Int) -> Void)? = nil
+        ) -> Bool {
+            switch token {
+            case .fillPartEnd:
+                if let idx = frames.lastIndex(where: \.isPart) {
+                    while frames.count > idx {
+                        let frame = frames.removeLast()
+                        emitIfActive(frame, to: onCloseFrame)
+                    }
+                }
+                return true
+            case .fillPartStart:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { return true }
+                let parentActive = isEmitting
+                if !parentActive {
+                    // Inside an already-skipped block: track nesting without re-evaluating fill values.
+                    frames.append(.part(fieldID: canonicalID, start: currentOffset, active: false))
+                } else {
+                    let value = fillValues[canonicalID]
+                        ?? MacroParser.canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    let active = value.lowercased() != "no"
+                    frames.append(.part(fieldID: canonicalID, start: currentOffset, active: active))
+                }
+                return true
+            case .fillCondStart:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { return true }
+                let parentActive = isEmitting
+                if !parentActive {
+                    frames.append(.cond(
+                        fieldID: canonicalID,
+                        selectedBranch: "",
+                        start: currentOffset,
+                        parentActive: false,
+                        branchActive: false
+                    ))
+                } else {
+                    let value = fillValues[canonicalID]
+                        ?? MacroParser.canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    frames.append(.cond(
+                        fieldID: canonicalID,
+                        selectedBranch: value,
+                        start: currentOffset,
+                        parentActive: true,
+                        branchActive: false
+                    ))
+                }
+                return true
+            case .fillBranch(let branchName):
+                if let last = frames.last,
+                   case .cond(let fieldID, let selectedBranch, let start, let parentActive, let wasBranchActive) = last {
+                    if wasBranchActive {
+                        onCloseFrame?(fieldID, start)
+                    }
+                    let nowActive = parentActive && branchName == selectedBranch
+                    frames[frames.count - 1] = .cond(
+                        fieldID: fieldID,
+                        selectedBranch: selectedBranch,
+                        start: currentOffset,
+                        parentActive: parentActive,
+                        branchActive: nowActive
+                    )
+                }
+                return true
+            case .fillCondEnd:
+                if let idx = frames.lastIndex(where: \.isCond) {
+                    while frames.count > idx {
+                        let frame = frames.removeLast()
+                        emitIfActive(frame, to: onCloseFrame)
+                    }
+                }
+                return true
+            default:
+                return false
+            }
+        }
+
+        mutating func closeAll(onCloseFrame: ((Int, Int) -> Void)? = nil) {
+            while let frame = frames.popLast() {
+                emitIfActive(frame, to: onCloseFrame)
+            }
+        }
+
+        private func emitIfActive(_ frame: Frame, to onCloseFrame: ((Int, Int) -> Void)?) {
+            switch frame {
+            case .part(let fieldID, let start, let active):
+                if active { onCloseFrame?(fieldID, start) }
+            case .cond(let fieldID, _, let start, _, let branchActive):
+                if branchActive { onCloseFrame?(fieldID, start) }
+            }
         }
     }
 
@@ -1319,7 +1471,7 @@ public enum MacroParser {
     ) -> [ScriptCommandDescriptor] {
         guard tokens.count <= MacroDocument.maximumOperations else { return [] }
         let fieldPlan = fillFieldPlan(in: tokens)
-        var blockStack: [BlockFrame] = []
+        var blockStack = BlockStack()
         var commands: [ScriptCommandDescriptor] = []
         var textBuffer = ""
 
@@ -1358,59 +1510,20 @@ public enum MacroParser {
 
         for (tokenIndex, token) in tokens.enumerated() {
             switch token {
-            case .fillPartEnd:
+            case .fillPartEnd, .fillPartStart, .fillCondStart, .fillBranch, .fillCondEnd:
                 flushMustacheScripts()
-                if let idx = blockStack.lastIndex(where: \.isPart) {
-                    blockStack.removeSubrange(idx...)
-                }
-                continue
-            case .fillPartStart:
-                flushMustacheScripts()
-                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
-                let parentActive = blockStack.last?.isEmitting ?? true
-                if !parentActive {
-                    blockStack.append(.part(fieldID: canonicalID, start: 0, active: false))
-                } else {
-                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
-                    blockStack.append(.part(fieldID: canonicalID, start: 0, active: value.lowercased() != "no"))
-                }
-                continue
-            case .fillCondStart:
-                flushMustacheScripts()
-                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
-                let parentActive = blockStack.last?.isEmitting ?? true
-                if !parentActive {
-                    blockStack.append(.cond(fieldID: canonicalID, selectedBranch: "", start: 0, parentActive: false, branchActive: false))
-                } else {
-                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
-                    blockStack.append(.cond(fieldID: canonicalID, selectedBranch: value, start: 0, parentActive: true, branchActive: false))
-                }
-                continue
-            case .fillBranch(let branchName):
-                flushMustacheScripts()
-                if let last = blockStack.last,
-                   case .cond(let fieldID, let selectedBranch, _, let parentActive, _) = last {
-                    let nowActive = parentActive && branchName == selectedBranch
-                    blockStack[blockStack.count - 1] = .cond(
-                        fieldID: fieldID,
-                        selectedBranch: selectedBranch,
-                        start: 0,
-                        parentActive: parentActive,
-                        branchActive: nowActive
-                    )
-                }
-                continue
-            case .fillCondEnd:
-                flushMustacheScripts()
-                if let idx = blockStack.lastIndex(where: \.isCond) {
-                    blockStack.removeSubrange(idx...)
-                }
+                _ = blockStack.handle(
+                    token: token,
+                    tokenIndex: tokenIndex,
+                    fieldPlan: fieldPlan,
+                    fillValues: fillValues
+                )
                 continue
             default:
                 break
             }
 
-            guard blockStack.last?.isEmitting ?? true else { continue }
+            guard blockStack.isEmitting else { continue }
 
             switch token {
             case .text(let s):
@@ -1525,96 +1638,27 @@ public enum MacroParser {
         let fieldPlan = fillFieldPlan(in: tokens)
         var sawKey = false
         var hasInlineKey = false
-        var blockStack: [BlockFrame] = []
+        var blockStack = BlockStack()
         var volatileOccurrence = 0
         var effectiveDate = now
         // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
 
-        func closeFrame(_ frame: BlockFrame) {
-            switch frame {
-            case .part(let fieldID, let start, let active):
-                if active {
-                    out.addFieldRange(fieldID: fieldID, from: start)
-                }
-            case .cond(let fieldID, _, let start, _, let branchActive):
-                if branchActive {
-                    out.addFieldRange(fieldID: fieldID, from: start)
-                }
-            }
-        }
-
         for (tokenIndex, token) in tokens.enumerated() {
             guard out.failure == nil else { break }
-            switch token {
-            case .fillPartEnd:
-                if let idx = blockStack.lastIndex(where: \.isPart) {
-                    while blockStack.count > idx {
-                        closeFrame(blockStack.removeLast())
-                    }
+            if blockStack.handle(
+                token: token,
+                tokenIndex: tokenIndex,
+                fieldPlan: fieldPlan,
+                fillValues: fillValues,
+                currentOffset: out.length,
+                onCloseFrame: { fieldID, start in
+                    out.addFieldRange(fieldID: fieldID, from: start)
                 }
+            ) {
                 continue
-            case .fillPartStart:
-                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
-                let parentActive = blockStack.last?.isEmitting ?? true
-                if !parentActive {
-                    // Inside an already-skipped block: track nesting without re-evaluating fill values.
-                    blockStack.append(.part(fieldID: canonicalID, start: out.length, active: false))
-                } else {
-                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
-                    let active = value.lowercased() != "no"
-                    blockStack.append(.part(fieldID: canonicalID, start: out.length, active: active))
-                }
-                continue
-            case .fillCondStart:
-                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
-                let parentActive = blockStack.last?.isEmitting ?? true
-                if !parentActive {
-                    blockStack.append(.cond(
-                        fieldID: canonicalID,
-                        selectedBranch: "",
-                        start: out.length,
-                        parentActive: false,
-                        branchActive: false
-                    ))
-                } else {
-                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
-                    blockStack.append(.cond(
-                        fieldID: canonicalID,
-                        selectedBranch: value,
-                        start: out.length,
-                        parentActive: true,
-                        branchActive: false
-                    ))
-                }
-                continue
-            case .fillBranch(let branchName):
-                if let last = blockStack.last,
-                   case .cond(let fieldID, let selectedBranch, let start, let parentActive, let wasBranchActive) = last {
-                    if wasBranchActive {
-                        out.addFieldRange(fieldID: fieldID, from: start)
-                    }
-                    let nowActive = parentActive && branchName == selectedBranch
-                    blockStack[blockStack.count - 1] = .cond(
-                        fieldID: fieldID,
-                        selectedBranch: selectedBranch,
-                        start: out.length,
-                        parentActive: parentActive,
-                        branchActive: nowActive
-                    )
-                }
-                continue
-            case .fillCondEnd:
-                if let idx = blockStack.lastIndex(where: \.isCond) {
-                    while blockStack.count > idx {
-                        closeFrame(blockStack.removeLast())
-                    }
-                }
-                continue
-            default:
-                break
             }
-            guard blockStack.last?.isEmitting ?? true else {
+            guard blockStack.isEmitting else {
                 continue
             }
             if sawKey, placesContentAfterKey(token) {
@@ -1757,7 +1801,9 @@ public enum MacroParser {
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transforms, from: open.start) }
-        while let openFrame = blockStack.popLast() { closeFrame(openFrame) }
+        blockStack.closeAll { fieldID, start in
+            out.addFieldRange(fieldID: fieldID, from: start)
+        }
         return (out, out.orderedKeyNames(), hasInlineKey)
     }
 

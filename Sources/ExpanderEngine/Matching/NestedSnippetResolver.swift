@@ -71,8 +71,8 @@ public struct NestedSnippetResolver {
         self.frontmostBundleID = frontmostBundleID
     }
 
-    /// Replacement text for a nested reference, or `nil` when no eligible snippet claims that trigger.
-    public func replacement(for trigger: String) -> String? {
+    /// Eligible `SnippetModel` for a nested reference, or `nil` when no eligible snippet claims that trigger.
+    public func snippet(for trigger: String) -> SnippetModel? {
         let bundleID = frontmostBundleID()
         let exactHit = firstEligible(exactIndex[trigger], bundleID: bundleID)
         // Fold even when an exact candidate exists: an earlier case-insensitive snippet must beat
@@ -83,16 +83,26 @@ public struct NestedSnippetResolver {
         case (nil, nil):
             return nil
         case let (hit?, nil), let (nil, hit?):
-            return hit.snippet.replacementText
+            return hit.snippet
         case let (left?, right?):
             let winner = left.position <= right.position ? left : right
-            return winner.snippet.replacementText
+            return winner.snippet
         }
+    }
+
+    /// Replacement text for a nested reference, or `nil` when no eligible snippet claims that trigger.
+    public func replacement(for trigger: String) -> String? {
+        snippet(for: trigger)?.replacementText
     }
 
     /// The closure shape `MacroRenderer.expand` takes. It reads `frontmostBundleID` on each call.
     public var lookup: (String) -> String? {
         { self.replacement(for: $0) }
+    }
+
+    /// Closure returning the eligible `SnippetModel` for rich-text nested snippet resolution.
+    public var snippetLookup: (String) -> SnippetModel? {
+        { self.snippet(for: $0) }
     }
 
     private func firstEligible(_ candidates: [Candidate]?, bundleID: String?) -> Candidate? {

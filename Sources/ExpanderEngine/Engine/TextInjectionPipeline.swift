@@ -411,6 +411,7 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
+        richSnippetLookup: ((String) -> NSAttributedString?)? = nil,
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         caseShape: TriggerCaseShape = .asWritten,
@@ -451,7 +452,8 @@ public final class TextInjectionPipeline {
             preResolvedCursorOffset: preResolvedCursorOffset,
             preResolvedLiteralRanges: preResolvedLiteralRanges,
             preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
-            snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
+            snippetLookup: snippetLookup, richSnippetLookup: richSnippetLookup,
+            fillValues: fillValues, renderContext: renderContext,
             caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
@@ -462,6 +464,12 @@ public final class TextInjectionPipeline {
             onDeliveryBudgetCommitted: onDeliveryBudgetCommitted,
             completion: completion
         )
+    }
+
+    /// Builds a rich-text lookup closure backed by this pipeline's `RichTextDocumentStore`
+    /// for resolving nested RTFD `%snippet:` and `{{snippet:...}}` references.
+    public func richSnippetLookup(using resolver: NestedSnippetResolver) -> (String) -> NSAttributedString? {
+        resolver.richLookup(using: richTextStore)
     }
 
     private func enqueueInjection(
@@ -480,6 +488,7 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
+        richSnippetLookup: ((String) -> NSAttributedString?)? = nil,
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         caseShape: TriggerCaseShape = .asWritten,
@@ -556,6 +565,7 @@ public final class TextInjectionPipeline {
                 preResolvedSegments: preResolvedSegments,
                 trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup,
+                richSnippetLookup: richSnippetLookup,
                 fillValues: fillValues,
                 renderContext: renderContext,
                 caseShape: caseShape,
@@ -1435,6 +1445,7 @@ public final class TextInjectionPipeline {
         let preResolvedSegments: [ExpansionSegment]?
         let trailingKeys: [String]
         let snippetLookup: ((String) -> String?)?
+        let richSnippetLookup: ((String) -> NSAttributedString?)?
         let fillValues: [Int: String]
         let renderContext: MacroRenderContext?
         let caseShape: TriggerCaseShape
@@ -1493,7 +1504,7 @@ public final class TextInjectionPipeline {
                 preResolvedCursorOffset: payload.cursorOffset,
                 preResolvedLiteralRanges: payload.literalRanges,
                 preResolvedSegments: payload.segments, trailingKeys: payload.trailingKeys,
-                snippetLookup: snippetLookup, fillValues: fillValues,
+                snippetLookup: snippetLookup, richSnippetLookup: richSnippetLookup, fillValues: fillValues,
                 renderContext: payload.renderContext ?? renderContext,
                 caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
@@ -1515,7 +1526,7 @@ public final class TextInjectionPipeline {
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 preResolvedLiteralRanges: preResolvedLiteralRanges,
                 preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
-                snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
+                snippetLookup: snippetLookup, richSnippetLookup: richSnippetLookup, fillValues: fillValues, renderContext: renderContext,
                 caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
@@ -1594,6 +1605,7 @@ public final class TextInjectionPipeline {
         var preResolvedSegments: [ExpansionSegment]? { request.preResolvedSegments }
         var trailingKeys: [String] { request.trailingKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
+        var richSnippetLookup: ((String) -> NSAttributedString?)? { request.richSnippetLookup }
         var fillValues: [Int: String] { request.fillValues }
         var renderContext: MacroRenderContext? { request.renderContext }
         var caseShape: TriggerCaseShape { request.caseShape }
@@ -1810,6 +1822,7 @@ public final class TextInjectionPipeline {
                 preResolvedSegments: request.preResolvedSegments,
                 trailingKeys: request.trailingKeys,
                 snippetLookup: request.snippetLookup,
+                richSnippetLookup: request.richSnippetLookup,
                 fillValues: request.fillValues,
                 renderContext: request.renderContext,
                 caseShape: request.caseShape,
@@ -3004,6 +3017,7 @@ public final class TextInjectionPipeline {
                 attributedString: attributed,
                 fillValues: context.fillValues,
                 lookup: context.snippetLookup ?? { _ in nil },
+                richLookup: context.richSnippetLookup ?? { _ in nil },
                 clipboardText: clipboardArg,
                 context: context.renderContext,
                 caseShape: context.caseShape,
@@ -3789,6 +3803,7 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String],
         snippetLookup: ((String) -> String?)?,
+        richSnippetLookup: ((String) -> NSAttributedString?)? = nil,
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         caseShape: TriggerCaseShape = .asWritten,
@@ -3912,6 +3927,7 @@ public final class TextInjectionPipeline {
                 attributedString: attributed,
                 fillValues: fillValues,
                 lookup: snippetLookup ?? { _ in nil },
+                richLookup: richSnippetLookup ?? { _ in nil },
                 clipboardText: clipboardArg,
                 context: operationContext,
                 caseShape: caseShape,

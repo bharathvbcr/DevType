@@ -281,6 +281,7 @@ extension EventTapEngine {
         }
 
         let lookup = matchSnapshot.nestedResolver.lookup
+        let richLookup = pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver)
 
         let nestedResolved = NestedSnippetResolver.resolve(snippet.replacementText, lookup: lookup)
         let selectedText: String
@@ -457,6 +458,7 @@ extension EventTapEngine {
                                             plan: scriptPlan,
                                             fillValues: values,
                                             lookup: lookup,
+                                            richLookup: richLookup,
                                             clipboardSnapshot: clipboardSnapshot,
                                             renderContext: renderContext,
                                             caseShape: caseShape,
@@ -515,6 +517,7 @@ extension EventTapEngine {
                 plan: scriptPlan,
                 fillValues: [:],
                 lookup: lookup,
+                richLookup: richLookup,
                 clipboardSnapshot: clipboardSnapshot,
                 renderContext: renderContext,
                 caseShape: caseShape,
@@ -1167,6 +1170,7 @@ extension EventTapEngine {
             preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
+            richSnippetLookup: pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver),
             fillValues: fillValues,
             renderContext: renderContext,
             caseShape: caseShape,
@@ -1378,6 +1382,7 @@ extension EventTapEngine {
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
             snippetLookup: lookup,
+            richSnippetLookup: pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver),
             caseShape: triggerCaseShape,
             captures: captures,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
@@ -1609,6 +1614,7 @@ extension EventTapEngine {
         plan: ScriptMacroExecutionCoordinator.PreparedPlan,
         fillValues: [Int: String],
         lookup: @escaping (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)? = nil,
         clipboardSnapshot: String?,
         renderContext: MacroRenderContext,
         caseShape: TriggerCaseShape,
@@ -1663,6 +1669,7 @@ extension EventTapEngine {
                         scriptEnvironment: scriptEnvironment,
                         fillValues: fillValues,
                         lookup: lookup,
+                        richLookup: richLookup,
                         clipboardSnapshot: clipboardSnapshot,
                         renderContext: renderContext,
                         caseShape: caseShape,
@@ -1688,6 +1695,7 @@ extension EventTapEngine {
         scriptEnvironment: MacroEnvironment,
         fillValues: [Int: String],
         lookup: @escaping (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)? = nil,
         clipboardSnapshot: String?,
         renderContext: MacroRenderContext,
         caseShape: TriggerCaseShape,
@@ -1881,6 +1889,7 @@ extension EventTapEngine {
             preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
+            richSnippetLookup: richLookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace
