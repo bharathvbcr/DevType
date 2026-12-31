@@ -33,6 +33,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var crashReporterWindowController: CrashReporterWindowController?
     /// Pending crash incident deferred while Setup or Permission Recovery is open.
     var deferredCrashIncident: CrashIncidentRecord?
+    /// Short-lived watcher for late-arriving `.ips` files after an unclean exit. Main-thread only.
+    var lateCrashReportWatcher: CrashReportDirectoryWatcher?
+    /// Incident ID already watched this launch so timeout expiry never restarts a second watcher.
+    var watchedCrashIncidentID: UUID?
+    /// Optional `DiagnosticReports` directory override for Crash Reporter tests.
+    var crashReporterDiagnosticReportsDirectory: URL?
+    /// Injectable seam for starting the late crash report watcher (overridden in tests).
+    var lateCrashReportWatcherFactory: (
+        _ incident: CrashIncidentRecord,
+        _ onComplete: @escaping (CrashIncidentRecord?) -> Void
+    ) -> CrashReportDirectoryWatcher? = { _, onComplete in
+        UncleanExitSentinel.startLateCrashReportWatcher(onComplete: onComplete)
+    }
+
+    /// Optional presenter override used by tests to intercept `openCrashReporter(for:)`.
+    var crashReporterPresenter: ((CrashIncidentRecord) -> Void)?
     var statusToggleMenuItem: NSMenuItem?
     var pauseTemporarilyMenuItem: NSMenuItem?
     var pause5MinutesMenuItem: NSMenuItem?
@@ -606,6 +622,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             AsyncOperationCenter.shared.cancelAll()
         }
+        stopLateCrashReportWatcher()
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
         UpdateInstaller.noteCleanTermination()
         UncleanExitSentinel.noteCleanTermination()
