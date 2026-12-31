@@ -200,6 +200,10 @@
 "voice.hud.openSettings" = "Open Settings";
 "voice.hud.openSettings.ax" = "Open Settings: %@";
 "voice.hud.voicePreferences" = "Voice Preferences";
+"voice.hud.voiceFallback.label" = "%@ (fallback)";
+"voice.hud.voiceFallback.generic" = "Fallback voice";
+"voice.hud.voiceFallback.tooltip.synced" = "Synced voice “%@” is not installed on this Mac. Using %@ instead.";
+"voice.hud.voiceFallback.tooltip.local" = "Local voice “%@” is not installed on this Mac. Using %@ instead.";
 "voice.hud.status.polishingWith" = "Polishing with %@";
 "voice.error.speechRecognitionRestricted" = "Your organization or Screen Time blocks speech recognition. Choose Local Whisper or Gemini in Preferences → Voice.";
 "voice.error.microphoneRestricted" = "Your organization or Screen Time blocks microphone access. Ask your administrator to allow it.";

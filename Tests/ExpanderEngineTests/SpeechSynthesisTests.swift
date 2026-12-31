@@ -27,6 +27,8 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
     var speakShouldSucceed = true
     var pauseShouldSucceed = true
     var resumeShouldSucceed = true
+    var requiresAppleVoiceResolution = true
+    var customVoiceDisplayName: String?
 
     init(voices: [SynthesisVoiceCandidate] = [
         SynthesisVoiceCandidate(
@@ -91,6 +93,13 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
 
     func availableVoices() -> [SynthesisVoiceCandidate] {
         lock.withLock { voices }
+    }
+
+    func activeVoiceDisplayName(explicitVoiceIdentifier: String?) -> String {
+        if let customVoiceDisplayName {
+            return customVoiceDisplayName
+        }
+        return explicitVoiceIdentifier ?? ""
     }
 
     func speak(
@@ -3109,19 +3118,53 @@ final class SpeechSynthesisTests: XCTestCase {
             quality: 3
         )
         let backend = FakeSpeechSynthesizerBackend(voices: [standard, premium])
+        let recorder = makeIsolatedRecorder()
+        let priorTracing = recorder.isEnabled
+        recorder.isEnabled = true
+        defer { recorder.isEnabled = priorTracing }
         let policy = VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil))
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
             audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
-            diagnosticsRecorder: makeIsolatedRecorder(),
+            diagnosticsRecorder: recorder,
             voiceResolutionPolicy: policy,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" },
             autoDetectLanguageProvider: { false }
         )
 
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.localSpeechVoiceOverride = nil
         VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.RemovedVoice"
+
+        struct ObservedUtteranceEvent: Sendable {
+            let state: SpeechSynthesisState
+            let voiceName: String
+            let fallback: SpeechVoiceFallbackInfo?
+        }
+
+        let observedUtteranceStates = LockedSynthesisArray<ObservedUtteranceEvent>()
+        let observedLegacyVoiceNames = LockedSynthesisArray<String>()
+        _ = await coordinator.addUtteranceStateObserver { state, voiceName, _, fallback in
+            observedUtteranceStates.append(
+                ObservedUtteranceEvent(state: state, voiceName: voiceName, fallback: fallback)
+            )
+        }
+        _ = await coordinator.addStateChangeObserver { _, voiceName in
+            observedLegacyVoiceNames.append(voiceName)
+        }
+
+        let expectedFallback = SpeechVoiceFallbackInfo(
+            removedVoiceIdentifier: "com.apple.voice.enhanced.en-US.RemovedVoice",
+            fallbackVoiceName: "Ava",
+            source: .synced
+        )
 
         _ = try await coordinator.speak("Hello fallback world")
 
@@ -3129,6 +3172,25 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, premium.identifier)
         let activeVoice = await coordinator.currentVoiceName
         XCTAssertEqual(activeVoice, "Ava")
+        let activeFallback = await coordinator.currentVoiceFallback
+        XCTAssertEqual(activeFallback, expectedFallback)
+        XCTAssertEqual(activeFallback?.missingVoiceDisplayName, "RemovedVoice")
+
+        XCTAssertTrue(
+            observedUtteranceStates.values.contains { event in
+                if case .speaking = event.state {
+                    return event.voiceName == "Ava" && event.fallback == expectedFallback
+                }
+                return false
+            },
+            "Utterance state observer must receive fallback metadata during speaking"
+        )
+        XCTAssertTrue(observedLegacyVoiceNames.values.contains("Ava"))
+
+        let trace = recorder.read() ?? ""
+        XCTAssertTrue(trace.contains("synthesis.voiceFallback"))
+        XCTAssertTrue(trace.contains("source=synced"))
+
         // The voice identifier is a synced preference (#359). A Mac that lacks the voice falls back
         // for this utterance only; clearing the key would sync the empty value to every Mac.
         XCTAssertEqual(
@@ -3141,7 +3203,74 @@ final class SpeechSynthesisTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: syncDirectory) }
         let snapshot = SyncedPreferencesStore(defaults: .standard, localDirectory: syncDirectory).currentSnapshot()
         XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.RemovedVoice")
-        VoicePreferences.speechSynthesisVoiceIdentifier = nil
+
+        await coordinator.stop()
+        let fallbackAfterStop = await coordinator.currentVoiceFallback
+        XCTAssertNil(fallbackAfterStop)
+        XCTAssertTrue(
+            observedUtteranceStates.values.contains { event in
+                event.state == .idle && event.fallback == nil
+            },
+            "Stopping must clear fallback metadata before broadcasting .idle"
+        )
+    }
+
+    func testCoordinatorOmitsFallbackMetadataForCallerExplicitPreviewAndNonAppleBackend() async throws {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.RemovedVoice"
+
+        // Caller-explicit preview must emit nil fallback metadata even if the requested ID is missing.
+        let appleBackend = FakeSpeechSynthesizerBackend(voices: [standard])
+        let appleCoordinator = SpeechSynthesisCoordinator(
+            backend: appleBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil)),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { false }
+        )
+        _ = try await appleCoordinator.speak(
+            "Explicit preview",
+            voiceIdentifier: "com.apple.voice.enhanced.en-US.RemovedPreview"
+        )
+        let previewFallback = await appleCoordinator.currentVoiceFallback
+        XCTAssertNil(previewFallback)
+        await appleCoordinator.stop()
+
+        // Non-Apple backends bypass Apple voice resolution and must emit nil fallback metadata.
+        let nonAppleBackend = FakeSpeechSynthesizerBackend(voices: [standard])
+        nonAppleBackend.requiresAppleVoiceResolution = false
+        nonAppleBackend.customVoiceDisplayName = "Kokoro"
+        let nonAppleCoordinator = SpeechSynthesisCoordinator(
+            backend: nonAppleBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil)),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { false }
+        )
+        _ = try await nonAppleCoordinator.speak("Neural utterance")
+        let nonAppleVoiceName = await nonAppleCoordinator.currentVoiceName
+        let nonAppleFallback = await nonAppleCoordinator.currentVoiceFallback
+        XCTAssertEqual(nonAppleVoiceName, "Kokoro")
+        XCTAssertNil(nonAppleFallback)
+        await nonAppleCoordinator.stop()
     }
 
     func testCoordinatorAppliesLocalVoiceOverrideAheadOfSyncedVoiceAndRestoresOnClear() async throws {
