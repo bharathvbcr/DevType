@@ -103,7 +103,7 @@ private final class WhisperAbortContext: @unchecked Sendable {
     }
 }
 
-private func whisperAbortCallback(_ userData: UnsafeMutableRawPointer?) -> Bool {
+func whisperAbortCallback(_ userData: UnsafeMutableRawPointer?) -> Bool {
     guard let userData else { return false }
     let box = Unmanaged<WhisperAbortContext>.fromOpaque(userData).takeUnretainedValue()
     return box.isCancelled()
@@ -111,6 +111,17 @@ private func whisperAbortCallback(_ userData: UnsafeMutableRawPointer?) -> Bool 
 
 /// Production backend backed by the pinned `whisper.xcframework` C API.
 struct WhisperCppCBackend: WhisperInferenceBackend {
+    static func withAbortCallbackUserData<Result>(
+        isCancelled: @escaping @Sendable () -> Bool,
+        _ body: (UnsafeMutableRawPointer) throws -> Result
+    ) rethrows -> Result {
+        let abortBox = WhisperAbortContext(isCancelled: isCancelled)
+        return try withExtendedLifetime(abortBox) {
+            let abortPointer = Unmanaged.passUnretained(abortBox).toOpaque()
+            return try body(abortPointer)
+        }
+    }
+
     func loadContext(modelPath: String) throws -> WhisperContextHandle {
         #if canImport(whisper)
         var contextParams = whisper_context_default_params()
@@ -145,9 +156,6 @@ struct WhisperCppCBackend: WhisperInferenceBackend {
             throw WhisperRuntimeError.cancelled
         }
 
-        let abortBox = WhisperAbortContext(isCancelled: isCancelled)
-        let abortPointer = Unmanaged.passUnretained(abortBox).toOpaque()
-
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.n_threads = max(1, parameters.threadCount)
         params.translate = false
@@ -161,22 +169,24 @@ struct WhisperCppCBackend: WhisperInferenceBackend {
         params.detect_language = false
         params.temperature = 0.0
         params.abort_callback = whisperAbortCallback
-        params.abort_callback_user_data = abortPointer
 
-        let status: Int32 = parameters.language.withCString { cLanguage in
-            params.language = cLanguage
-            if let prompt = parameters.initialPrompt, !prompt.isEmpty {
-                return prompt.withCString { cPrompt in
-                    params.initial_prompt = cPrompt
-                    return samples.withUnsafeBufferPointer { buffer in
-                        guard let base = buffer.baseAddress else { return Int32(0) }
-                        return whisper_full(ctx, params, base, Int32(buffer.count))
+        let status: Int32 = Self.withAbortCallbackUserData(isCancelled: isCancelled) { abortPointer in
+            params.abort_callback_user_data = abortPointer
+            return parameters.language.withCString { cLanguage in
+                params.language = cLanguage
+                if let prompt = parameters.initialPrompt, !prompt.isEmpty {
+                    return prompt.withCString { cPrompt in
+                        params.initial_prompt = cPrompt
+                        return samples.withUnsafeBufferPointer { buffer in
+                            guard let base = buffer.baseAddress else { return Int32(0) }
+                            return whisper_full(ctx, params, base, Int32(buffer.count))
+                        }
                     }
                 }
-            }
-            return samples.withUnsafeBufferPointer { buffer in
-                guard let base = buffer.baseAddress else { return Int32(0) }
-                return whisper_full(ctx, params, base, Int32(buffer.count))
+                return samples.withUnsafeBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else { return Int32(0) }
+                    return whisper_full(ctx, params, base, Int32(buffer.count))
+                }
             }
         }
 
@@ -402,13 +412,13 @@ public actor WhisperRuntimeActor {
             throw WhisperRuntimeError.cancelled
         }
 
+        activeInferenceCount += 1
+        defer { endInference() }
+
         let handle = try await ensureLoadedContext(
             modelID: modelID,
             cancellationFlag: cancellationFlag
         )
-
-        activeInferenceCount += 1
-        defer { endInference() }
 
         if Task.isCancelled || cancellationFlag.isCancelled {
             throw WhisperRuntimeError.cancelled
@@ -442,9 +452,7 @@ public actor WhisperRuntimeActor {
         if activeInferenceCount > 0 || inFlightLoad != nil {
             // Honoured when the last inference holding the context (or the load about to be
             // used) finishes; see `endInference()`.
-            if loadedHandle != nil || inFlightLoad != nil {
-                pendingEvictionAfterInference = true
-            }
+            pendingEvictionAfterInference = true
             return
         }
         guard loadedHandle != nil else { return }
@@ -488,34 +496,39 @@ public actor WhisperRuntimeActor {
                WhisperModelDownloadPolicy.isStillCurrent(verified) {
                 return handle
             }
-            guard let inFlight = inFlightLoad else { break }
-            // Another caller is loading. Wait for it, then re-evaluate: the same model is then
-            // resident, or this caller starts its own load once the other one has installed.
-            do {
-                _ = try await inFlight.task.value
-            } catch {
-                if inFlight.modelID == modelID, (error as? WhisperRuntimeError) != .cancelled {
-                    throw error
+            if let inFlight = inFlightLoad {
+                // Another caller is loading. Wait for it, then re-evaluate: the same model is then
+                // resident, or this caller starts its own load once the other one has installed.
+                do {
+                    _ = try await inFlight.task.value
+                } catch {
+                    if inFlight.modelID == modelID, (error as? WhisperRuntimeError) != .cancelled {
+                        throw error
+                    }
                 }
+                if Task.isCancelled || cancellationFlag.isCancelled {
+                    throw WhisperRuntimeError.cancelled
+                }
+                continue
             }
+
+            loadSequence &+= 1
+            let sequence = loadSequence
+            // The load clears its own slot, on this actor, before its task completes. Clearing it from
+            // the caller after `task.value` returned was not enough: awaiting an already-completed task
+            // does not suspend, so a waiter for another model that resumed first found the finished
+            // load still in flight, looped above without ever yielding the actor, and the caller whose
+            // cleanup would have broken the loop could never run (a spinning, permanent hang).
+            let task = Task<WhisperContextHandle, Error> {
+                defer { self.finishInFlightLoad(sequence: sequence) }
+                return try await self.loadContext(modelID: modelID, artifact: artifact, cancellationFlag: cancellationFlag)
+            }
+            inFlightLoad = (modelID, sequence, task)
+            _ = try await task.value
             if Task.isCancelled || cancellationFlag.isCancelled {
                 throw WhisperRuntimeError.cancelled
             }
         }
-
-        loadSequence &+= 1
-        let sequence = loadSequence
-        // The load clears its own slot, on this actor, before its task completes. Clearing it from
-        // the caller after `task.value` returned was not enough: awaiting an already-completed task
-        // does not suspend, so a waiter for another model that resumed first found the finished
-        // load still in flight, looped above without ever yielding the actor, and the caller whose
-        // cleanup would have broken the loop could never run (a spinning, permanent hang).
-        let task = Task<WhisperContextHandle, Error> {
-            defer { self.finishInFlightLoad(sequence: sequence) }
-            return try await self.loadContext(modelID: modelID, artifact: artifact, cancellationFlag: cancellationFlag)
-        }
-        inFlightLoad = (modelID, sequence, task)
-        return try await task.value
     }
 
     private func finishInFlightLoad(sequence: UInt64) {
