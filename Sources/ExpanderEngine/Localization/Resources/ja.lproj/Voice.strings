@@ -200,6 +200,10 @@
 "voice.hud.openSettings" = "設定を開く";
 "voice.hud.openSettings.ax" = "設定を開く: %@";
 "voice.hud.voicePreferences" = "音声の環境設定";
+"voice.hud.voiceFallback.label" = "%@（代替）";
+"voice.hud.voiceFallback.generic" = "代替音声";
+"voice.hud.voiceFallback.tooltip.synced" = "同期された音声「%@」はこの Mac にインストールされていません。代わりに %@ を使用しています。";
+"voice.hud.voiceFallback.tooltip.local" = "ローカル音声「%@」はこの Mac にインストールされていません。代わりに %@ を使用しています。";
 "voice.hud.status.polishingWith" = "%@で整形中";
 "voice.error.speechRecognitionRestricted" = "組織またはスクリーンタイムによって音声認識がブロックされています。環境設定 → 音声でローカルWhisperまたはGeminiを選択してください。";
 "voice.error.microphoneRestricted" = "組織またはスクリーンタイムによってマイクへのアクセスがブロックされています。管理者に許可を依頼してください。";

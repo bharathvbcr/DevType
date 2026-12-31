@@ -267,6 +267,149 @@ final class PassiveCaretHUDAndInlineBarTests: XCTestCase {
         XCTAssertFalse(InlineRewriteBarPanel.isOpen)
     }
 
+    func testInlineBarKeepsReplaceAndCopyDisabledUntilTheResultCompletes() throws {
+        let run = BarRun()
+        presentBar(run)
+        let partial = "The quick brown"
+        run.partial?(partial)
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == partial }
+        XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, partial)
+        XCTAssertFalse(try barButton("handleReplaceAction").isEnabled)
+        XCTAssertFalse(try barButton("handleCopyAction").isEnabled)
+        InlineRewriteBarPanel.triggerReplaceForTesting()
+        InlineRewriteBarPanel.triggerCopyForTesting()
+        XCTAssertEqual(run.replaced, [], "A cut-off result must not be inserted")
+        XCTAssertEqual(run.copied, [], "A cut-off result must not be copied")
+        XCTAssertTrue(InlineRewriteBarPanel.isOpen)
+
+        let finished = "The quick brown fox"
+        run.completion?(.success(finished))
+        waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == finished }
+        XCTAssertTrue(try barButton("handleReplaceAction").isEnabled)
+        XCTAssertTrue(try barButton("handleCopyAction").isEnabled)
+
+        // A straggling partial must not cut the finished text short again.
+        run.partial?(partial)
+        runMainLoop(for: 0.05)
+        InlineRewriteBarPanel.triggerCopyForTesting()
+        InlineRewriteBarPanel.triggerReplaceForTesting()
+        XCTAssertEqual(run.copied, [finished])
+        XCTAssertEqual(run.replaced, [finished])
+    }
+
+    func testInlineBarClearsOutputAGuardRejectedAndIgnoresLatePartials() throws {
+        let partial = "The quick brown"
+        let rejections: [AITransformError] = [.refusal, .promptEcho, .languageDrift, .unexpectedRewrite]
+        for rejection in rejections {
+            let run = BarRun()
+            presentBar(run)
+            run.partial?(partial)
+            waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == partial }
+            run.completion?(.failure(rejection))
+            waitUntil { InlineRewriteBarPanel.activeResultTextForTesting?.isEmpty == true }
+            run.partial?(partial)
+            runMainLoop(for: 0.05)
+
+            XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "", "\(rejection)")
+            XCTAssertEqual(InlineRewriteBarPanel.activeDiffAttributedStringForTesting?.string, "", "\(rejection)")
+            XCTAssertFalse(try barButton("handleReplaceAction").isEnabled, "\(rejection)")
+            XCTAssertFalse(try barButton("handleCopyAction").isEnabled, "\(rejection)")
+            InlineRewriteBarPanel.triggerReplaceForTesting()
+            InlineRewriteBarPanel.triggerCopyForTesting()
+            XCTAssertEqual(run.replaced, [], "\(rejection)")
+            XCTAssertEqual(run.copied, [], "\(rejection)")
+        }
+    }
+
+    func testInlineBarKeepsAUsefulPartialAfterATransportFailure() throws {
+        let run = BarRun()
+        presentBar(run)
+        // Queued together, so the completion can overtake the coalesced partial.
+        run.partial?("The quick brown")
+        run.completion?(.failure(.decodingFailure))
+        runMainLoop(for: 0.1)
+        XCTAssertEqual(InlineRewriteBarPanel.activeResultTextForTesting, "The quick brown")
+        XCTAssertTrue(try barButton("handleReplaceAction").isEnabled)
+        InlineRewriteBarPanel.triggerReplaceForTesting()
+        XCTAssertEqual(run.replaced, ["The quick brown"])
+    }
+
+    /// Only a finished result may seed the full panel; anything else has to run again there,
+    /// queued behind the request the bar abandoned.
+    func testExpandingAnUnfinishedOrFailedBarRerunsInsteadOfShowingThePartial() {
+        let partial = "The quick brown"
+        for failure in [nil, AITransformError.decodingFailure] {
+            let run = BarRun()
+            presentBar(run)
+            run.partial?(partial)
+            waitUntil { InlineRewriteBarPanel.activeResultTextForTesting == partial }
+            if let failure {
+                run.completion?(.failure(failure))
+                runMainLoop(for: 0.05)
+            }
+            InlineRewriteBarPanel.triggerExpandForTesting()
+            runMainLoop(for: 0.05)
+
+            XCTAssertFalse(InlineRewriteBarPanel.isOpen)
+            XCTAssertTrue(AIPreviewPanel.isOpen)
+            XCTAssertEqual(run.superseded.count, 2, "Expanding without a finished result must rerun")
+            XCTAssertEqual(AIPreviewPanel.activeResultTextForTesting, "")
+            if failure == nil {
+                XCTAssertTrue(
+                    run.superseded.last.flatMap { $0 } === run.handles.first,
+                    "The rerun must wait for the abandoned request or it is refused as busy"
+                )
+            }
+            AIPreviewPanel.close()
+        }
+    }
+
+    /// Callbacks and side effects of one bar whose generation the test drives by hand.
+    private final class BarRun {
+        var partial: (@Sendable (String?) -> Void)?
+        var completion: (@Sendable (Result<String, AITransformError>) -> Void)?
+        /// One entry per generation started: the request it was told to wait for.
+        var superseded: [AITransformDiscardHandle?] = []
+        var handles: [AITransformDiscardHandle] = []
+        var replaced: [String] = []
+        var copied: [String] = []
+    }
+
+    private func presentBar(_ run: BarRun) {
+        InlineRewriteBarPanel.present(
+            input: "The slow brown fox",
+            kind: .rewrite,
+            sourceApp: nil,
+            clipboardWriter: { text in
+                run.copied.append(text)
+                return true
+            },
+            anchorResolver: { _, completion in completion(.unavailable(.axError(.cannotComplete))) },
+            screensProvider: { [self.primaryScreen] },
+            onReplace: { text, _ in run.replaced.append(text) },
+            generationRunner: { _, _, _, superseded, onPartial, _, completion in
+                let handle = AITransformDiscardHandle.unattached()
+                run.partial = onPartial
+                run.completion = completion
+                run.superseded.append(superseded)
+                run.handles.append(handle)
+                return handle
+            },
+            installDismissWatchers: false
+        )
+    }
+
+    private func barButton(_ selector: String) throws -> NSButton {
+        func descendants(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants(of: $0) }
+        }
+        let content = try XCTUnwrap(InlineRewriteBarPanel.activePanelForTesting?.contentView)
+        let views = descendants(of: content)
+        return try XCTUnwrap(
+            views.compactMap { $0 as? NSButton }.first { $0.action == NSSelectorFromString(selector) }
+        )
+    }
+
     /// The per-app AI policy belongs to the app the text was captured from. The bar used to drop
     /// that bundle ID, so the router checked whatever app happened to be frontmost.
     func testInlineBarAppliesThePerAppAIPolicyOfTheCapturedSourceApp() {

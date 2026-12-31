@@ -53,6 +53,7 @@ public enum LocalLLMWorkerErrorCode {
     public static let loadFailed = "loadFailed"
     public static let notLoaded = "notLoaded"
     public static let generationFailed = "generationFailed"
+    public static let truncated = "truncated"
     public static let cancelled = "cancelled"
 
     public static func wireCode(for error: Error) -> String {
@@ -73,6 +74,8 @@ public enum LocalLLMWorkerErrorCode {
             return notLoaded
         case .generationFailed:
             return generationFailed
+        case .truncated:
+            return truncated
         case .cancelled:
             return cancelled
         }
@@ -88,6 +91,8 @@ public enum LocalLLMWorkerErrorCode {
             return .loadFailed
         case notLoaded:
             return .notLoaded
+        case truncated:
+            return .truncated
         case cancelled:
             return .cancelled
         default:

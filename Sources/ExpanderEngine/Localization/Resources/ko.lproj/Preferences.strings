@@ -52,6 +52,16 @@
 "prefs.general.typing" = "입력";
 "prefs.general.undo" = "백스페이스로 확장 실행 취소";
 "prefs.general.undo.hint" = "켜면 확장 후 %.1f초 안에 백스페이스를 눌렀을 때 안전한 경우 트리거를 복원합니다. 끄면 백스페이스가 일반 삭제로 동작합니다. 즉시 적용되며 앱 자체의 실행 취소에는 영향을 주지 않습니다. 시간은 손쉬운 사용 탭에서 바꿀 수 있습니다.";
+"prefs.general.expansionSound" = "확장 사운드";
+"prefs.general.expansionSound.hint" = "스니펫이 확장될 때 은은한 시스템 사운드를 재생합니다. 사운드를 선택하면 즉시 미리 들을 수 있으며 음성 받아쓰기와 겹치지 않습니다.";
+"prefs.general.expansionSound.off" = "끔";
+"prefs.general.expansionSound.tink" = "Tink";
+"prefs.general.expansionSound.pop" = "Pop";
+"prefs.general.expansionSound.purr" = "Purr";
+"prefs.general.expansionSound.glass" = "Glass";
+"prefs.general.expansionSound.systemBeep" = "시스템 경고음";
+"prefs.general.expansionToast" = "확장 확인 토스트 표시";
+"prefs.general.expansionToast.hint" = "포커스를 빼앗지 않는 플로팅 배너로 확장을 짧게 알립니다. 비밀 스니펫은 일반적인 확인 메시지만 표시합니다.";
 "prefs.general.voiceOverFeedback" = "확장 음성 안내";
 "prefs.general.voiceOverFeedback.hint" = "스니펫이 확장되거나, 차단되거나, 실행 취소되거나, 일시 중지될 때 VoiceOver가 말할 내용입니다.";
 "prefs.general.voiceOverFeedback.all" = "모든 이벤트";

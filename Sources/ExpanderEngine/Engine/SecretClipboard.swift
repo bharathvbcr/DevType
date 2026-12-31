@@ -71,6 +71,8 @@ public final class SecretClipboard {
         /// User clipboard an expansion had parked, kept until this secret leaves the board.
         /// Nil when there was nothing adoptable. Never the secret itself.
         let userSnapshot: PasteboardBroker.PasteboardSnapshot?
+        /// Broker owning the pasteboard where `userSnapshot` was parked, notified when restored.
+        weak var broker: PasteboardBroker?
     }
 
     /// Serializes this class's pasteboard I/O as well as ownership publication. External writers
@@ -196,7 +198,7 @@ public final class SecretClipboard {
             // leaving the board empty. A concealed snapshot is not a user clipboard.
             if let userSnapshot {
                 switch Self.restoreParkedUserSnapshot(
-                    userSnapshot, ownedChangeCount: owned, writer: writer
+                    userSnapshot, ownedChangeCount: owned, writer: writer, broker: broker
                 ) {
                 case .restored, .ownershipLost:
                     break
@@ -234,7 +236,11 @@ public final class SecretClipboard {
 
         lock.lock()
         activeOwnership = Ownership(
-            ticket: ticket, changeCount: ownedChangeCount, clearAt: clearAt, userSnapshot: userSnapshot
+            ticket: ticket,
+            changeCount: ownedChangeCount,
+            clearAt: clearAt,
+            userSnapshot: userSnapshot,
+            broker: broker
         )
         clearWorkItem = work
         lock.unlock()
@@ -333,7 +339,8 @@ public final class SecretClipboard {
                 switch Self.restoreParkedUserSnapshot(
                     snapshot,
                     ownedChangeCount: ownership.changeCount,
-                    writer: pasteboardWriter
+                    writer: pasteboardWriter,
+                    broker: ownership.broker
                 ) {
                 case .restored:
                     outcome = .cleared
@@ -411,14 +418,23 @@ public final class SecretClipboard {
     private static func restoreParkedUserSnapshot(
         _ snapshot: PasteboardBroker.PasteboardSnapshot,
         ownedChangeCount: Int,
-        writer: SecretPasteboardWriting
+        writer: SecretPasteboardWriting,
+        broker: PasteboardBroker? = nil
     ) -> PasteboardBroker.UserClipboardRestoreOutcome {
         PasteboardBroker.restoreUserClipboardSnapshot(
             snapshot,
             ownedChangeCount: ownedChangeCount,
             prepareForNewContents: { writer.prepareForNewContents(with: $0) },
             currentChangeCount: { writer.changeCount },
-            writeObjects: { publishRestoredItems($0, to: writer) }
+            writeObjects: { publishRestoredItems($0, to: writer) },
+            onRestored: { restoredChangeCount in
+                guard let pasteboard = writer as? NSPasteboard else { return }
+                broker?.recordRestoredClipboard(
+                    snapshot: snapshot,
+                    changeCount: restoredChangeCount,
+                    on: pasteboard
+                )
+            }
         )
     }
 

@@ -118,6 +118,7 @@
 "ai.error.assets" = "On-device model assets are unavailable. Check Apple Intelligence in System Settings.";
 "ai.error.language" = "The on-device model does not support this language.";
 "ai.error.decoding" = "Could not decode the model’s response.";
+"ai.error.responseTruncated" = "The answer was cut off before it was finished, so nothing was changed. Try a shorter selection.";
 "ai.error.refusal" = "The model declined to transform this text.";
 "ai.error.languageDrift" = "The model answered in a different script, so nothing was changed. Try again.";
 "ai.error.unexpectedRewrite" = "The model rewrote the text instead of correcting it, so nothing was changed. Try again.";

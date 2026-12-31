@@ -357,7 +357,8 @@ extension EventTapEngine {
                 trace: trace,
                 triggerCaseShape: caseShape,
                 captures: captures,
-                contextSnapshot: contextSnapshot
+                contextSnapshot: contextSnapshot,
+                expansionPolicyOverride: expansionPolicyOverride
             )
             return
         }
@@ -856,6 +857,23 @@ extension EventTapEngine {
                     self.presentAITransformHint?(Self.aiSelectionHintTitleKey, hintKey)
                     return
                 }
+                guard SelectionReplacementGuard.triggerReplacedSelection(
+                    selection.range,
+                    caret: focus.element.flatMap { DeliveryVerifier.selectedRange(for: $0) },
+                    triggerUTF16Count: erasePlan.utf16Count
+                ) else {
+                    self.refuseAfterSwallow(
+                        reason: "AI selection was already replaced before the trigger",
+                        drop: .aiTransformRefused,
+                        erasePlan: erasePlan,
+                        swallowed: swallowed
+                    )
+                    self.presentAITransformHint?(
+                        Self.aiSelectionHintTitleKey,
+                        Self.aiSelectionUnavailableHintKey
+                    )
+                    return
+                }
 
                 guard self.presentAITransform != nil else {
                     self.refuseAfterSwallow(
@@ -1048,6 +1066,12 @@ extension EventTapEngine {
         return true
     }
 
+    /// Whether text meant for the app `sourcePID` may go to whatever has focus now. A caller that
+    /// named no app asked for the focused one.
+    public static func isInsertTargetFrontmost(sourcePID: pid_t?, frontmostPID: pid_t?) -> Bool {
+        sourcePID == nil || sourcePID == frontmostPID
+    }
+
     /// Inject an AI transform result without erasing again (trigger erase already happened, or
     /// hotkey path replaces the live selection via paste). Always passes `erasePlan: .empty`
     /// and `secureClipboardPaste: true` — do not rely on `eraseCountOverride: 0` alone.
@@ -1087,6 +1111,14 @@ extension EventTapEngine {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                 guard let self else {
+                    completion?()
+                    return
+                }
+                guard Self.isInsertTargetFrontmost(
+                    sourcePID: sourceApp?.processIdentifier,
+                    frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+                ) else {
+                    DevTypeLog.eventTap.notice("[EventTap] insert dropped — its app is no longer frontmost")
                     completion?()
                     return
                 }
@@ -1392,7 +1424,8 @@ extension EventTapEngine {
         trace: ExpansionTraceRecorder? = nil,
         triggerCaseShape: TriggerCaseShape = .asWritten,
         captures: [String: String] = [:],
-        contextSnapshot: ExpansionContextSnapshot = .empty
+        contextSnapshot: ExpansionContextSnapshot = .empty,
+        expansionPolicyOverride: ExpansionPolicy? = nil
     ) {
         let env = expansionEnvironment
         if case .abort = inputClock.decide(quiescence) {
@@ -1468,7 +1501,7 @@ extension EventTapEngine {
                 return .refuse(reason: reason, path: "plannerRefused")
             }
             let keptDelimiterAction = TextInjectionPipeline.KeptDelimiterAction.plan(
-                mode: snippet.resolvedDelimiterMode,
+                mode: expansionPolicyOverride?.delimiterMode ?? snippet.resolvedDelimiterMode,
                 terminator: terminator,
                 swallowed: swallowed,
                 cursorOffset: resolved.cursorOffset,

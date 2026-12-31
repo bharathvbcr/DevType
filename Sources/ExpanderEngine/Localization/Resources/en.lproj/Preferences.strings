@@ -54,6 +54,16 @@
 "prefs.general.typing" = "Typing";
 "prefs.general.undo" = "Undo expansion with Backspace";
 "prefs.general.undo.hint" = "When on, Backspace within %.1f seconds of an expansion restores its trigger when safe. Turn off to keep normal Backspace behavior. Takes effect immediately; app-native Undo is unchanged. Change the time in Accessibility.";
+"prefs.general.expansionSound" = "Expansion sound";
+"prefs.general.expansionSound.hint" = "Play a subtle system sound when a snippet expands. Selecting a sound previews it immediately and never overlaps active voice dictation.";
+"prefs.general.expansionSound.off" = "Off";
+"prefs.general.expansionSound.tink" = "Tink";
+"prefs.general.expansionSound.pop" = "Pop";
+"prefs.general.expansionSound.purr" = "Purr";
+"prefs.general.expansionSound.glass" = "Glass";
+"prefs.general.expansionSound.systemBeep" = "System Beep";
+"prefs.general.expansionToast" = "Show expansion confirmation toast";
+"prefs.general.expansionToast.hint" = "Briefly confirm each expansion in a non-focusing floating banner. Secret snippets show only a generic confirmation.";
 "prefs.general.voiceOverFeedback" = "Expansion announcements";
 "prefs.general.voiceOverFeedback.hint" = "What VoiceOver says when snippets expand, are refused, are undone, or are paused.";
 "prefs.general.voiceOverFeedback.all" = "All events";

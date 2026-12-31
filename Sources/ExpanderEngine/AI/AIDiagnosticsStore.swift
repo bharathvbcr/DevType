@@ -324,6 +324,7 @@ public final class AIDiagnosticsStore: @unchecked Sendable {
         "rateLimited",
         "refusal",
         "refusalProse",
+        "responseTruncated",
         "unexpectedRewrite",
         "unknown",
         "unsupportedGuide",

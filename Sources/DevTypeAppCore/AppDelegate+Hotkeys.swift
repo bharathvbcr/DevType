@@ -106,6 +106,7 @@ extension AppDelegate {
                 inSetup: self?.isOnboardingVisible == true
             )
             self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
+            self?.feedbackCoordinator.notifyExpansionSucceeded(snippet)
         }
         EventTapEngine.shared.onExpansionRefused = { [weak self] reason in
             self?.expansionAnnouncer.announceExpansionRefused(reason)
