@@ -2149,11 +2149,25 @@ final class SecretManagementTests: XCTestCase {
             defaults: defaults
         )
 
+        let clipboard = SecretClipboard(clock: { now })
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let ledger = RecentSecretFingerprintLedger(ttl: 900)
+        let lockdownCoordinator = SecretSessionLockdownCoordinator(
+            biometricGate: gate,
+            secretClipboard: clipboard,
+            pasteboardBroker: PasteboardBroker(),
+            fingerprintLedger: ledger,
+            pasteboard: pasteboard
+        )
+
         let delegate = AppDelegate()
         let submenu = NSMenu()
         delegate.secretsSubmenu = submenu
+        delegate.secretClipboard = clipboard
         delegate.secretAccessCoordinator = accessCoordinator
         delegate.secretVaultOperationCoordinator = vaultCoordinator
+        delegate.secretSessionLockdownCoordinator = lockdownCoordinator
         delegate.bindBiometricLockMenuObserver()
         defer {
             delegate.cancelBiometricLockMenuObservers?()
@@ -2168,12 +2182,18 @@ final class SecretManagementTests: XCTestCase {
         gate.authorize(reason: "copy") { _ in }
         XCTAssertTrue(submenu.items.contains { $0.title == lockTitle })
 
-        // Selecting Lock Secrets Now invalidates immediately, locks the sync vault, and removes the item.
+        // Selecting Lock Secrets Now invalidates immediately, locks the sync vault, clears
+        // SecretClipboard and RecentSecretFingerprintLedger, and removes the menu item.
+        _ = clipboard.copy("manual-lock-secret", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+        ledger.record(secret: "manual-lock-secret")
         let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
         defer { SecretSyncVault.lock(packageURL: syncPackage) }
         delegate.lockSecretsNow(nil)
         XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
         XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage), "Lock Secrets Now must also lock secrets.syncvault")
+        XCTAssertFalse(clipboard.hasOutstandingSecret, "Lock Secrets Now must clear SecretClipboard")
+        XCTAssertNil(pasteboard.string(forType: .string), "Lock Secrets Now must remove copied secret from pasteboard")
+        XCTAssertEqual(ledger.activeCount, 0, "Lock Secrets Now must clear RecentSecretFingerprintLedger")
         XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
 
         // Reuse-window expiry also refreshes the submenu automatically.
@@ -2183,6 +2203,61 @@ final class SecretManagementTests: XCTestCase {
         fireExpiry?()
         XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
         XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
+    }
+
+    func testProtectionPopoverLockNowClearsSecretClipboardAndLedger() throws {
+        let suite = "devtype.tests.popover-lock-now.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let stub = StubBiometricAuthenticator(
+            availability: .biometry("Touch ID"),
+            outcomes: [.authorized]
+        )
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+        let clipboard = SecretClipboard(clock: { now })
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let ledger = RecentSecretFingerprintLedger(ttl: 900)
+        let lockdownCoordinator = SecretSessionLockdownCoordinator(
+            biometricGate: gate,
+            secretClipboard: clipboard,
+            pasteboardBroker: PasteboardBroker(),
+            fingerprintLedger: ledger,
+            pasteboard: pasteboard
+        )
+        let vaultCoordinator = SecretVaultOperationCoordinator(
+            store: try store(),
+            biometricGate: gate,
+            defaults: defaults
+        )
+
+        var dismissed = false
+        let popover = SecretProtectionPopoverController(
+            coordinator: vaultCoordinator,
+            biometricGate: gate,
+            defaults: defaults,
+            lockdownCoordinator: lockdownCoordinator,
+            onOpenPreferences: {},
+            onDismiss: { _ in dismissed = true }
+        )
+        _ = popover.view
+
+        gate.authorize(reason: "copy secret") { _ in }
+        _ = clipboard.copy("popover-lock-secret", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+        ledger.record(secret: "popover-lock-secret")
+        let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
+        defer { SecretSyncVault.lock(packageURL: syncPackage) }
+
+        popover.lockNowButtonForTesting.performClick(nil)
+
+        XCTAssertTrue(dismissed)
+        XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage))
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertEqual(ledger.activeCount, 0)
     }
 
     func testSecretManagerBottomActionBarWrapsWithoutClippingAtMinimumWidthAndLargeTextScale() throws {

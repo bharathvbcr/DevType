@@ -1,4 +1,5 @@
 import AppKit
+import SourceTreeTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -329,6 +330,49 @@ final class SecretSnippetTests: XCTestCase {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("devtype.tests.secret.\(UUID())"))
         defer { pasteboard.releaseGlobally() }
         XCTAssertEqual(SecretClipboard().clearIfStillOurs(pasteboard: pasteboard), .nothingToClear)
+    }
+
+    func testClearIfExpiredRespectsWallClockAndOwnership() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("devtype.tests.secret.\(UUID())"))
+        defer { pasteboard.releaseGlobally() }
+
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clipboard = SecretClipboard(clock: { now })
+        var events: [SecretClipboard.Event] = []
+        let token = clipboard.addObserver { events.append($0) }
+        defer { clipboard.removeObserver(token) }
+
+        let clearAt = clipboard.copy("hunter2", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+        XCTAssertEqual(clearAt, now.addingTimeInterval(90))
+
+        // Before deadline: stays on the board without notifying observers.
+        now = now.addingTimeInterval(89)
+        XCTAssertEqual(clipboard.clearIfExpired(pasteboard: pasteboard), .nothingToClear)
+        XCTAssertTrue(clipboard.hasOutstandingSecret)
+        XCTAssertEqual(pasteboard.string(forType: .string), "hunter2")
+
+        // At/after deadline: clears with automatic: false.
+        now = now.addingTimeInterval(1)
+        XCTAssertEqual(clipboard.clearIfExpired(pasteboard: pasteboard), .cleared)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertNil(pasteboard.string(forType: .string))
+        XCTAssertTrue(events.contains(.cleared(.cleared, automatic: false)))
+        XCTAssertFalse(events.contains(.cleared(.cleared, automatic: true)))
+
+        // Superseded by user before wake: never overwrites user content.
+        _ = clipboard.copy("hunter3", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+        pasteboard.clearContents()
+        pasteboard.setString("user-replacement", forType: .string)
+        now = now.addingTimeInterval(95)
+        XCTAssertEqual(clipboard.clearIfExpired(pasteboard: pasteboard), .supersededByUser)
+        XCTAssertEqual(pasteboard.string(forType: .string), "user-replacement")
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+
+        let source = try SourceTree.text("Sources/ExpanderEngine/Engine/SecretClipboard.swift")
+        XCTAssertTrue(
+            source.contains("DispatchQueue.main.asyncAfter(wallDeadline: .now() + clearAfter, execute: work)"),
+            "SecretClipboard must schedule auto-clear with wallDeadline so sleep does not pause the countdown."
+        )
     }
     // MARK: - Searching a large secret library
 

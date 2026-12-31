@@ -22,6 +22,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretSyncCoordinator: SecretSyncCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
+    var secretSessionLockdownCoordinator: SecretSessionLockdownCoordinator?
     var onboardingReadinessCoordinator: OnboardingReadinessCoordinator = .shared
     var proactiveCompletionCoordinator: ProactiveCompletionCoordinator?
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
@@ -487,8 +488,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 PreferencesWindowController.shared.stopSpeechPreview()
             }
         }
-        biometricLifecycleObserver = BiometricSystemLifecycleObserver {
-            BiometricGate.shared.invalidate()
+        biometricLifecycleObserver = BiometricSystemLifecycleObserver { [weak self] event in
+            let coordinator = self?.resolvedSecretSessionLockdownCoordinator() ?? .shared
+            switch event {
+            case .appSwitch:
+                coordinator.handle(.appSwitch)
+            case .systemSecurityBoundary:
+                coordinator.handle(.systemSecurityBoundary)
+            case .systemWake:
+                coordinator.handle(.systemWake)
+            }
         }
 
         PermissionCoordinator.shared.start(
@@ -550,7 +559,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // Drop any standing Touch ID authorization when DevType goes to the background. The reuse
         // window exists so copying two secrets in a row is one prompt, not so that walking away
         // and coming back is still covered by a check made before you left.
-        BiometricGate.shared.invalidate()
+        resolvedSecretSessionLockdownCoordinator().handle(.appSwitch)
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -561,7 +570,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ProcessIdentity.markReopenSetupOnLaunch(defaults: onboardingDefaults)
             (onboardingWindowController?.contentViewController as? PermissionOnboardingController)?.noteTermination()
         }
-        RecentSecretFingerprintLedger.shared.clear()
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
@@ -605,10 +613,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelBiometricLockMenuObservers?()
         cancelBiometricLockMenuObservers = nil
         secretVaultAccessibilityCoordinator.reset()
-        secretClipboard.clearIfStillOurs()
-        // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
-        // and leave the snippet there in place of the user's clipboard.
-        PasteboardBroker.shared.restorePendingClipboardForTermination()
+        resolvedSecretSessionLockdownCoordinator().handle(.termination)
         secretSyncCoordinator.flushAndShutdownForTermination()
         SnippetStore.shared.flushUsageStats()
         LastExternalAppTracker.shared.stop()
