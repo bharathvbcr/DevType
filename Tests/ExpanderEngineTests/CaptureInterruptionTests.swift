@@ -316,6 +316,184 @@ final class CaptureInterruptionTests: StallTolerantTestCase {
         }
     }
 
+    func testCancelDuringRebuildBlocksUntilPriorSessionClosesForImmediateRestart() async throws {
+        let first = try FakeCaptureInput()
+        let failingRebuild = try FakeCaptureInput()
+        failingRebuild.failStart = true
+        let replacement = try FakeCaptureInput()
+        let queue = OrderedInputQueue([first, failingRebuild, replacement])
+
+        let rebuildSuspended = expectation(description: "rebuild suspended in input retry")
+        let reportedSuspension = LockedFlag()
+        let retryGate = SuspensionGate()
+        let interruptions = ReasonRecorder()
+        let capture = DurableVoiceCapture(
+            makeInput: { try queue.next() },
+            hasInputDevice: { true },
+            waitBeforeInputRetry: { _ in
+                if reportedSuspension.markIfUnset() {
+                    rebuildSuspended.fulfill()
+                }
+                await retryGate.wait()
+            }
+        )
+        await capture.setOnInterruption { interruptions.append($0) }
+
+        let dir1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancel-rebuild-1-\(UUID().uuidString)", isDirectory: true)
+        let dir2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancel-rebuild-2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        try await capture.startCapture(sessionDirectory: dir1)
+        try first.deliver(chunks: 2)
+        first.simulateDeviceChange()
+        await fulfillment(of: [rebuildSuspended], timeout: 10)
+
+        let cancelFinished = LockedFlag()
+        let cancelTask = Task {
+            await capture.cancelCapture()
+            cancelFinished.set()
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(
+            cancelFinished.read(),
+            "cancelCapture must wait until in-flight rebuild teardown completes"
+        )
+
+        await retryGate.open()
+        await cancelTask.value
+
+        XCTAssertEqual(
+            interruptions.values,
+            [],
+            "cancelling during a rebuild must not trip a device-change interruption"
+        )
+
+        // Immediately start the next session without waitUntilQuiescent().
+        try await capture.startCapture(sessionDirectory: dir2)
+        XCTAssertTrue(replacement.wasStarted, "replacement session must open a fresh input")
+        try replacement.deliver(chunks: 3)
+        let artifact = try await capture.stopCapture()
+        XCTAssertEqual(artifact.frameCount, 3 * 1_600)
+    }
+
+    func testCancelDuringStartRetryBlocksUntilStartExitsForImmediateRestart() async throws {
+        let settling = try FakeCaptureInput()
+        settling.failStart = true
+        let replacement = try FakeCaptureInput()
+        let queue = OrderedInputQueue([settling, replacement])
+
+        let retrySuspended = expectation(description: "start suspended in input retry")
+        let reportedSuspension = LockedFlag()
+        let retryGate = SuspensionGate()
+        let capture = DurableVoiceCapture(
+            makeInput: { try queue.next() },
+            hasInputDevice: { true },
+            waitBeforeInputRetry: { _ in
+                if reportedSuspension.markIfUnset() {
+                    retrySuspended.fulfill()
+                }
+                await retryGate.wait()
+            }
+        )
+
+        let dir1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancel-start-retry-1-\(UUID().uuidString)", isDirectory: true)
+        let dir2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancel-start-retry-2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        let firstStart = Task { try await capture.startCapture(sessionDirectory: dir1) }
+        await fulfillment(of: [retrySuspended], timeout: 10)
+
+        let cancelFinished = LockedFlag()
+        let cancelTask = Task {
+            await capture.cancelCapture()
+            cancelFinished.set()
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(
+            cancelFinished.read(),
+            "cancelCapture must wait until in-flight startCapture exits"
+        )
+
+        await retryGate.open()
+        await cancelTask.value
+
+        do {
+            try await firstStart.value
+            XCTFail("cancelled startCapture must not report success")
+        } catch is CancellationError {
+            // Expected cooperative cancellation during start retry.
+        }
+
+        try await capture.startCapture(sessionDirectory: dir2)
+        XCTAssertTrue(replacement.wasStarted, "second startCapture must open the replacement input")
+        try replacement.deliver(chunks: 2)
+        let artifact = try await capture.stopCapture()
+        XCTAssertEqual(artifact.frameCount, 2 * 1_600)
+    }
+
+    func testStartDuringActiveRebuildThrowsProtocolViolationInsteadOfSilentReturn() async throws {
+        let first = try FakeCaptureInput()
+        let failingRebuild = try FakeCaptureInput()
+        failingRebuild.failStart = true
+        let queue = OrderedInputQueue([first, failingRebuild])
+
+        let rebuildSuspended = expectation(description: "rebuild suspended in input retry")
+        let reportedSuspension = LockedFlag()
+        let retryGate = SuspensionGate()
+        let capture = DurableVoiceCapture(
+            makeInput: { try queue.next() },
+            hasInputDevice: { true },
+            waitBeforeInputRetry: { _ in
+                if reportedSuspension.markIfUnset() {
+                    rebuildSuspended.fulfill()
+                }
+                await retryGate.wait()
+            }
+        )
+
+        let dir1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("start-during-rebuild-1-\(UUID().uuidString)", isDirectory: true)
+        let dir2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("start-during-rebuild-2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        try await capture.startCapture(sessionDirectory: dir1)
+        first.simulateDeviceChange()
+        await fulfillment(of: [rebuildSuspended], timeout: 10)
+
+        do {
+            try await capture.startCapture(sessionDirectory: dir2)
+            XCTFail("startCapture during an active rebuild must throw captureProtocolViolation instead of returning silently")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.code, .captureProtocolViolation)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        let cancelTask = Task { await capture.cancelCapture() }
+        await retryGate.open()
+        await cancelTask.value
+    }
+
     // MARK: - Real microphone (opt-in)
 
     /// The real microphone, end to end through each tap API. Opt-in because it needs an input
@@ -734,6 +912,60 @@ final class CaptureInterruptionTests: StallTolerantTestCase {
 
         func increment() { lock.withLock { count += 1 } }
         var value: Int { lock.withLock { count } }
+    }
+
+    private final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+
+        func set() { lock.withLock { flag = true } }
+        func read() -> Bool { lock.withLock { flag } }
+
+        func markIfUnset() -> Bool {
+            lock.withLock {
+                guard !flag else { return false }
+                flag = true
+                return true
+            }
+        }
+    }
+
+    private final class OrderedInputQueue: @unchecked Sendable {
+        private let lock = NSLock()
+        private var remaining: [FakeCaptureInput]
+
+        init(_ inputs: [FakeCaptureInput]) {
+            remaining = inputs
+        }
+
+        func next() throws -> any CaptureInput {
+            try lock.withLock {
+                guard !remaining.isEmpty else {
+                    throw VoiceFailure(
+                        stage: .audioCapture,
+                        code: .noMicrophone,
+                        redactedDetail: "fake: no more inputs"
+                    )
+                }
+                return remaining.removeFirst()
+            }
+        }
+    }
+
+    private actor SuspensionGate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var isOpen = false
+
+        func wait() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func open() {
+            isOpen = true
+            continuation?.resume()
+            continuation = nil
+        }
     }
 
     private struct DrainFixture {

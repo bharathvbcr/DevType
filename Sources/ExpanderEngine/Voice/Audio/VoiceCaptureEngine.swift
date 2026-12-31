@@ -23,7 +23,7 @@ public protocol VoiceCaptureEngine: Actor {
     /// Async because opening an input waits out a device that is still settling after a switch.
     func startCapture(sessionDirectory: URL) async throws
     func stopCapture() async throws -> AudioArtifact
-    func cancelCapture()
+    func cancelCapture() async
 }
 
 /// Why a capture stopped producing audio while the user was still speaking.
