@@ -129,6 +129,7 @@
 "secrets.syncVault.passphrase.unlock.message" = "동기화 암호구문을 입력하여 이 .devtype 패키지의 비밀을 로컬 보관함과 조정합니다.";
 "secrets.syncVault.enabled.toast" = "암호화된 비밀 동기화가 활성화되었습니다 (%@개 항목)";
 "secrets.syncVault.unlocked.toast" = "비밀이 동기화되었습니다 (%@개 항목)";
+"secrets.syncVault.unreadable.note" = "읽을 수 없어 동기화되지 않음: %@개";
 "secrets.syncVault.synced.toast" = "비밀을 동기화했습니다 (%@개 항목)";
 "secrets.syncVault.disable.title" = "암호화된 비밀 동기화를 끌까요?";
 "secrets.syncVault.disable.message" = ".devtype 패키지에서 secrets.syncvault가 제거됩니다. 이 Mac의 로컬 비밀은 삭제되지 않습니다.";

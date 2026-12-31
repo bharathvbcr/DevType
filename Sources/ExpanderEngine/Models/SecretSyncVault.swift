@@ -134,14 +134,24 @@ public enum SecretSyncVault {
         public let updated: Int
         public let deleted: Int
         public let totalRecords: Int
+        /// Local secrets whose value could not be read and that this sync could not repair from the
+        /// synced copy. They are neither uploaded nor deleted.
+        public let unreadable: Int
 
         public var totalChanged: Int { inserted + updated + deleted }
 
-        public init(inserted: Int = 0, updated: Int = 0, deleted: Int = 0, totalRecords: Int = 0) {
+        public init(
+            inserted: Int = 0,
+            updated: Int = 0,
+            deleted: Int = 0,
+            totalRecords: Int = 0,
+            unreadable: Int = 0
+        ) {
             self.inserted = inserted
             self.updated = updated
             self.deleted = deleted
             self.totalRecords = totalRecords
+            self.unreadable = unreadable
         }
     }
 
@@ -182,6 +192,8 @@ public enum SecretSyncVault {
     private static let reconciliationLock = NSRecursiveLock()
     /// Test seam: called with `true` when a vault reconciliation starts and `false` when it ends.
     static var reconciliationProbe: ((_ entering: Bool) -> Void)?
+    /// Test seam: overrides `writeEncryptedVault(_:in:)` to deterministically simulate remote write failures.
+    static var writeEncryptedVaultOverride: ((Data, URL) throws -> Void)?
 
     private static func serializedReconciliation<T>(_ body: () throws -> T) rethrows -> T {
         reconciliationLock.lock()
@@ -504,6 +516,7 @@ public enum SecretSyncVault {
         unlockedPassphrasesByPackagePath.removeAll()
         lastKnownVaultDigestByPackagePath.removeAll()
         localTombstonesByPackagePath.removeAll()
+        writeEncryptedVaultOverride = nil
         sessionLock.unlock()
     }
 
@@ -740,6 +753,10 @@ public enum SecretSyncVault {
     /// Writes `secrets.syncvault` atomically inside `packageURL` with `0600` permissions via
     /// `NSFileCoordinator`.
     public static func writeEncryptedVault(_ data: Data, in packageURL: URL) throws {
+        if let override = writeEncryptedVaultOverride {
+            try override(data, packageURL)
+            return
+        }
         guard data.count <= maximumVaultBytes else { throw SyncError.vaultTooLarge }
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -819,7 +836,8 @@ public enum SecretSyncVault {
         remote: SyncPayload?,
         localSecrets: [SecretModel],
         localValues: [UUID: String],
-        localTombstones: [UUID: Date] = [:]
+        localTombstones: [UUID: Date] = [:],
+        unreadableIDs: Set<UUID> = []
     ) -> ReconciliationPlan {
         let remoteByID = Dictionary(
             uniqueKeysWithValues: (remote?.records ?? []).map { ($0.id, $0) }
@@ -843,6 +861,20 @@ public enum SecretSyncVault {
             let localSecret = localSecretByID[id]
             let localValue = localValues[id]
             let localTombstone = localTombstones[id]
+
+            // A listed secret whose value cannot be read is not a deletion and has nothing to
+            // upload. Repair it from the synced copy, unless this Mac's record is newer: the
+            // failure may be a locked keychain, and an older copy must not replace that edit.
+            if let localSecret, unreadableIDs.contains(id),
+               localTombstone.map({ $0 <= localSecret.updatedAt }) ?? true {
+                if let remoteRecord {
+                    mergedRecords.append(remoteRecord)
+                    if !remoteRecord.isDeleted, remoteRecord.modifiedAt >= localSecret.updatedAt {
+                        updates.append(remoteRecord)
+                    }
+                }
+                continue
+            }
 
             let localRecord: SyncRecord?
             if let localSecret, let localValue, !localValue.isEmpty {
@@ -1130,6 +1162,22 @@ public enum SecretSyncVault {
 
     // MARK: - Private Apply & Publish
 
+    fileprivate struct StagedWrite {
+        let id: UUID
+        let value: String
+        let wasUpdate: Bool
+    }
+
+    struct LocalApplyRollbackState {
+        /// The library's secrets as the apply mutation found them.
+        fileprivate let previousSecrets: [SecretModel]
+        /// The same list as that mutation committed it.
+        fileprivate let committedSecrets: [SecretModel]
+        fileprivate let previousSnapshot: SecretStore.ValueSnapshot
+        fileprivate let appliedWrites: [StagedWrite]
+        let deferredDeletes: [UUID]
+    }
+
     private static func applyAndPublish(
         remotePayload: SyncPayload?,
         remoteVaultDigest: Data?,
@@ -1146,7 +1194,7 @@ public enum SecretSyncVault {
         probe?(true)
         defer { probe?(false) }
         let localSecrets = snippetStore.loadSecrets()
-        let localValues = secretStore.exportVaultValues(for: localSecrets.map(\.id))
+        let localSnapshot = secretStore.snapshotVaultValues(for: localSecrets.map(\.id))
         // Only this package's deletions: another package's tombstones wait for that package.
         var mergedTombstones = localTombstones(for: packageURL, secretStore: secretStore)
         for (id, date) in additionalTombstones {
@@ -1160,12 +1208,28 @@ public enum SecretSyncVault {
         let plan = planReconciliation(
             remote: remotePayload,
             localSecrets: localSecrets,
-            localValues: localValues,
-            localTombstones: mergedTombstones
+            localValues: localSnapshot.values,
+            localTombstones: mergedTombstones,
+            unreadableIDs: localSnapshot.unreadableIDs
         )
+        let stillUnreadable = localSnapshot.unreadableIDs
+            .subtracting(plan.updates.map(\.id))
+            .subtracting(plan.deletes)
+        if !stillUnreadable.isEmpty {
+            DevTypeLog.store.error(
+                "[SecretSync] \(stillUnreadable.count, privacy: .public) local secrets are unreadable and were left out of the sync"
+            )
+        }
 
+        let protectedIDs = Set(plan.inserts.map(\.id))
+            .union(plan.updates.map(\.id))
+            .union(plan.deletes)
+        let lease = protectedIDs.isEmpty ? nil : secretStore.protectFromOrphanPurge(protectedIDs)
+        defer { lease?.end() }
+
+        var stagedLocalState: LocalApplyRollbackState?
         if !plan.inserts.isEmpty || !plan.updates.isEmpty || !plan.deletes.isEmpty {
-            try applyLocalChanges(
+            stagedLocalState = try applyLocalChanges(
                 plan: plan,
                 snippetStore: snippetStore,
                 secretStore: secretStore
@@ -1173,16 +1237,36 @@ public enum SecretSyncVault {
         }
 
         if forceWrite || plan.needsRemoteWrite {
-            let sealed = try encrypt(
-                records: plan.mergedRecords,
-                passphrase: passphrase,
-                iterations: iterations,
-                now: now
-            )
-            try writeEncryptedVault(sealed, in: packageURL)
+            do {
+                let sealed = try encrypt(
+                    records: plan.mergedRecords,
+                    passphrase: passphrase,
+                    iterations: iterations,
+                    now: now
+                )
+                try writeEncryptedVault(sealed, in: packageURL)
+            } catch {
+                if let stagedLocalState {
+                    compensateLocalChanges(
+                        stagedLocalState,
+                        snippetStore: snippetStore,
+                        secretStore: secretStore
+                    )
+                }
+                throw error
+            }
         } else if let remoteVaultDigest {
             rememberVaultDigest(remoteVaultDigest, for: packageURL)
         }
+
+        if let stagedLocalState {
+            // Publishing takes long enough for a deleted secret to be restored from a backup.
+            let liveIDs = Set(snippetStore.loadSecrets().map(\.id))
+            for deletedID in stagedLocalState.deferredDeletes where !liveIDs.contains(deletedID) {
+                _ = secretStore.remove(for: deletedID)
+            }
+        }
+
         SecretBackupPreferences(defaults: snippetStore.deviceDefaults).recordSyncedCopy(
             SecretVersions(plan.mergedRecords.compactMap(\.secret)),
             in: packageURL
@@ -1199,55 +1283,60 @@ public enum SecretSyncVault {
             inserted: plan.inserts.count,
             updated: plan.updates.count,
             deleted: plan.deletes.count,
-            totalRecords: plan.mergedRecords.count
+            totalRecords: plan.mergedRecords.count,
+            unreadable: stillUnreadable.count
         )
     }
 
-    private static func applyLocalChanges(
+    @discardableResult
+    static func applyLocalChanges(
         plan: ReconciliationPlan,
         snippetStore: SnippetStore,
         secretStore: SecretStore
-    ) throws {
+    ) throws -> LocalApplyRollbackState {
         let writeRecords = plan.inserts + plan.updates
-        let stagedIDs = Set(writeRecords.map(\.id))
-        let lease = secretStore.protectFromOrphanPurge(stagedIDs)
-        defer { lease.end() }
+        let stagedIDs = Set(writeRecords.map(\.id)).union(plan.deletes)
+        let lease = stagedIDs.isEmpty ? nil : secretStore.protectFromOrphanPurge(stagedIDs)
+        defer { lease?.end() }
 
         let updatedIDs = plan.updates.map(\.id)
-        let previousValues = secretStore.exportVaultValues(for: updatedIDs)
+        let preflightIDs = writeRecords.map(\.id) + plan.deletes
+        let previousSnapshot = secretStore.snapshotVaultValues(for: preflightIDs)
 
-        var appliedWrites: [(id: UUID, wasUpdate: Bool)] = []
-        func rollbackValues() {
-            for item in appliedWrites.reversed() {
-                if item.wasUpdate, let previous = previousValues[item.id] {
-                    _ = secretStore.store(previous, for: item.id)
-                } else {
-                    _ = secretStore.remove(for: item.id)
-                }
-            }
-        }
-
+        var appliedWrites: [StagedWrite] = []
         let updateIDSet = Set(updatedIDs)
         for record in writeRecords {
             guard let value = record.value, !value.isEmpty else {
-                rollbackValues()
+                rollbackSecretStoreWrites(
+                    appliedWrites,
+                    previousSnapshot: previousSnapshot,
+                    secretStore: secretStore
+                )
                 throw SyncError.invalidPayload
             }
             switch secretStore.store(value, for: record.id) {
             case .success:
-                appliedWrites.append((id: record.id, wasUpdate: updateIDSet.contains(record.id)))
+                appliedWrites.append(
+                    StagedWrite(id: record.id, value: value, wasUpdate: updateIDSet.contains(record.id))
+                )
             case .failure:
-                rollbackValues()
+                rollbackSecretStoreWrites(
+                    appliedWrites,
+                    previousSnapshot: previousSnapshot,
+                    secretStore: secretStore
+                )
                 throw SyncError.secretStoreWriteFailed
             }
         }
 
+        var previousSecrets: [SecretModel] = []
         let deleteIDSet = Set(plan.deletes)
         let mutationResult = snippetStore.mutateGroups(
             safetyKind: nil,
             origin: .remoteSyncApply
         ) { groups in
             var document = SnippetDocument(groups: groups)
+            previousSecrets = document.secrets
             if !deleteIDSet.isEmpty {
                 document.secrets.removeAll { deleteIDSet.contains($0.id) }
             }
@@ -1264,13 +1353,103 @@ public enum SecretSyncVault {
         }
 
         switch mutationResult {
-        case .saved, .unchanged:
-            for deletedID in plan.deletes {
-                _ = secretStore.remove(for: deletedID)
-            }
+        case .saved(_, let committed), .unchanged(let committed):
+            return LocalApplyRollbackState(
+                previousSecrets: previousSecrets,
+                committedSecrets: SnippetDocument(groups: committed).secrets,
+                previousSnapshot: previousSnapshot,
+                appliedWrites: appliedWrites,
+                deferredDeletes: plan.deletes
+            )
         case .rejected, .refused:
-            rollbackValues()
+            rollbackSecretStoreWrites(
+                appliedWrites,
+                previousSnapshot: previousSnapshot,
+                secretStore: secretStore
+            )
             throw SyncError.libraryCommitFailed
+        }
+    }
+
+    private static func rollbackSecretStoreWrites(
+        _ appliedWrites: [StagedWrite],
+        previousSnapshot: SecretStore.ValueSnapshot,
+        secretStore: SecretStore
+    ) {
+        for item in appliedWrites.reversed() {
+            if let previous = previousSnapshot.values[item.id] {
+                secretStore.revertStagedValue(item.value, to: previous, for: item.id)
+            } else if !item.wasUpdate, previousSnapshot.absentIDs.contains(item.id) {
+                secretStore.revertStagedValue(item.value, to: nil, for: item.id)
+            }
+        }
+    }
+
+    /// Undoes a committed local apply after the shared vault could not be written.
+    ///
+    /// The library and the store stay editable while the vault is encrypted and written, so only
+    /// records that still hold exactly what this sync wrote are reverted. A record edited, removed
+    /// or re-added since then belongs to the user. A record whose prior value was unreadable keeps
+    /// the synced copy: its old title must not end up beside a value it never had.
+    private static func compensateLocalChanges(
+        _ state: LocalApplyRollbackState,
+        snippetStore: SnippetStore,
+        secretStore: SecretStore
+    ) {
+        let revertibleWrites = state.appliedWrites.filter { item in
+            !state.previousSnapshot.unreadableIDs.contains(item.id)
+                && secretStore.holdsValue(item.value, for: item.id)
+        }
+        let previousByID = Dictionary(state.previousSecrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let committedByID = Dictionary(state.committedSecrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let deletedIDs = Set(state.deferredDeletes)
+
+        var revertedIDs: Set<UUID> = []
+        var reinsertedIDs: Set<UUID> = []
+        let result = snippetStore.mutateGroups(
+            safetyKind: nil,
+            origin: .remoteSyncApply
+        ) { groups in
+            var document = SnippetDocument(groups: groups)
+            for item in revertibleWrites {
+                guard let index = document.secrets.firstIndex(where: { $0.id == item.id }),
+                      document.secrets[index] == committedByID[item.id] else { continue }
+                if let previous = previousByID[item.id] {
+                    document.secrets[index] = previous
+                } else {
+                    document.secrets.remove(at: index)
+                }
+                revertedIDs.insert(item.id)
+            }
+            for (index, secret) in state.previousSecrets.enumerated()
+                where deletedIDs.contains(secret.id)
+                && !document.secrets.contains(where: { $0.id == secret.id }) {
+                document.secrets.insert(secret, at: min(index, document.secrets.count))
+                reinsertedIDs.insert(secret.id)
+            }
+            groups = document.transactionGroups
+            return true
+        }
+
+        switch result {
+        case .saved, .unchanged:
+            break
+        case .rejected, .refused:
+            // The library still lists the synced records, so their synced values stay with them.
+            DevTypeLog.store.error("[SecretSync] Could not undo local changes after a failed vault write")
+            return
+        }
+
+        rollbackSecretStoreWrites(
+            state.appliedWrites.filter { revertedIDs.contains($0.id) },
+            previousSnapshot: state.previousSnapshot,
+            secretStore: secretStore
+        )
+        for deletedID in reinsertedIDs {
+            if let previous = state.previousSnapshot.values[deletedID],
+               !secretStore.hasSecret(for: deletedID) {
+                _ = secretStore.store(previous, for: deletedID)
+            }
         }
     }
 

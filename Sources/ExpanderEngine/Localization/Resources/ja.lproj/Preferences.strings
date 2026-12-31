@@ -129,6 +129,7 @@
 "secrets.syncVault.passphrase.unlock.message" = "同期パスフレーズを入力して、この .devtype パッケージのシークレットをローカルボールトに調整します。";
 "secrets.syncVault.enabled.toast" = "暗号化シークレット同期を有効にしました（%@ 件）";
 "secrets.syncVault.unlocked.toast" = "シークレットを調整しました（%@ 件）";
+"secrets.syncVault.unreadable.note" = "読み取り不可のため未同期: %@ 件";
 "secrets.syncVault.synced.toast" = "シークレットを同期しました（%@ 件）";
 "secrets.syncVault.disable.title" = "暗号化シークレット同期を無効にしますか？";
 "secrets.syncVault.disable.message" = ".devtype パッケージから secrets.syncvault が削除されます。この Mac のローカルシークレットは削除されません。";
