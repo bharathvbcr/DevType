@@ -33,6 +33,8 @@ public enum LappiNotAskedReason: String, Sendable, Equatable, CaseIterable {
     case overBound = "over_bound"
     /// Secure Event Input is on, or the focused element is a secure field.
     case secureInput = "secure_input"
+    /// The source app's App Rule policy is `.blockAI`.
+    case appPolicyBlocked = "app_policy_blocked"
 }
 
 /// One slot of an `ok` reply. `value` is nil exactly when `noul` is true; the parser refuses

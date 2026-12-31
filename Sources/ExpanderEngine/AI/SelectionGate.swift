@@ -58,6 +58,19 @@ public extension SelectionReader {
             }
         }
 
+        /// True when the failure indicates active Secure Event Input, a secure text field,
+        /// or a concealed secret on the pasteboard.
+        public var isSecureSourceContext: Bool {
+            switch self {
+            case .secureInputActive, .concealedSelection:
+                return true
+            case .accessibilityUntrusted, .appMuted, .noFocusedElement,
+                 .selectionAttributeUnsupported, .noSourceSelection,
+                 .emptySelection, .selectionTooLarge:
+                return false
+            }
+        }
+
         public var titleKey: String {
             switch self {
             case .emptySelection: return "ai.alert.noSelection.title"
@@ -190,6 +203,11 @@ public extension SelectionReader {
         public var failure: Failure? {
             if case .failure(let failure) = self { return failure }
             return nil
+        }
+
+        /// True when the selection read observed Secure Event Input, a secure field, or concealed data.
+        public var isSecureSourceContext: Bool {
+            failure?.isSecureSourceContext == true
         }
     }
 

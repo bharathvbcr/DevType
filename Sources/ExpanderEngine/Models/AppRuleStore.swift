@@ -209,7 +209,7 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
 /// Unified store for global app filtering mode, global delivery defaults, per-app enablement,
 /// per-app trigger (`ExpansionPolicy`) overrides, and per-app delivery (`AppInjectionPolicy`)
 /// overrides, persisted as `app-rules.json`.
-public final class AppRuleStore {
+public final class AppRuleStore: @unchecked Sendable {
     public static let shared = AppRuleStore()
     public static let persistenceFileName = LibraryPackage.appRulesFileName
     public static let persistenceSchemaVersion = 1
