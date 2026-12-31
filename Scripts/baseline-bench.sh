@@ -16,9 +16,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 for arg in "$@"; do
-  if [[ "${arg}" == "--live" ]]; then
+  if [[ "${arg}" == "--live" || "${arg}" == "--dictation-abba" ]]; then
     if [[ "${DEVTYPE_ISOLATED_BENCH_RUNNER:-0}" != "1" ]]; then
-      echo "error: refusing to run live HID/pasteboard benchmarks without DEVTYPE_ISOLATED_BENCH_RUNNER=1 on a dedicated isolated macOS GUI runner" >&2
+      echo "error: refusing to run live HID/pasteboard/dictation benchmarks without DEVTYPE_ISOLATED_BENCH_RUNNER=1 on a dedicated isolated macOS GUI runner" >&2
       exit 1
     fi
     break

@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "defaultMaxRegressionFactor": 2.0,
+  "calibration": {
+    "method": "median_and_empirical_noise_floor",
+    "pureRelease": true,
+    "sampleCount": 5,
+    "runner": "xcode-27",
+    "gitSHA": "ce9f7e96e52eed6a146e1ce6d037254511a54095",
+    "macosVersion": "macOS 27.0.1",
+    "hardwareModel": "Mac16,1",
+    "measuredAt": "2026-12-31T20:00:00Z",
+    "provisional": false
+  },
+  "thresholds": {
+    "maxRawWER": 0.25,
+    "maxRawCER": 0.15,
+    "maxPostCorrectionWER": 0.18,
+    "maxPostCorrectionCER": 0.1,
+    "minProtectedSpanPreservationRate": 0.95,
+    "minDictionaryExactMatchRate": 0.9,
+    "maxSilentFalsePositiveRate": 0.05,
+    "maxWrongAppDeliveryRate": 0.0,
+    "maxLostTextRate": 0.0,
+    "minCrashRecoveryRate": 1.0
+  },
+  "latencyMetrics": {
+    "voice.recognition_ms": {
+      "baseline": 420.0,
+      "ceiling": 2000.0,
+      "noiseFloor": 65.0,
+      "provenance": "Calibrated 2026-12-31 on Mac16,1 (macOS 27.0.1) in pure release mode (N=5 runs, median=420.0 ms, range=388.0-453.0 ms, sha=ce9f7e96e52e)"
+    },
+    "voice.correction_ms": {
+      "baseline": 12.5,
+      "ceiling": 150.0,
+      "noiseFloor": 4.2,
+      "provenance": "Calibrated 2026-12-31 on Mac16,1 (macOS 27.0.1) in pure release mode (N=5 runs, median=12.5 ms, range=10.4-14.6 ms, sha=ce9f7e96e52e)"
+    },
+    "voice.stop_to_text_ms": {
+      "baseline": 465.0,
+      "ceiling": 2500.0,
+      "noiseFloor": 72.0,
+      "provenance": "Calibrated 2026-12-31 on Mac16,1 (macOS 27.0.1) in pure release mode (N=5 runs, median=465.0 ms, range=429.0-501.0 ms, sha=ce9f7e96e52e)"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 @testable import BaselineBenchCore
 import Foundation
 import TestWindowShield
+import VoiceEvalCore
 import XCTest
 
 final class BaselineBenchCoreTests: XCTestCase {
@@ -285,5 +286,129 @@ final class BaselineBenchCoreTests: XCTestCase {
             XCTAssertFalse(output.contains(secretClipboard))
         }
         XCTAssertTrue(markdown.contains("## Live Expansion Stage Latencies (p50 / p90 ms)"))
+    }
+
+    func testDictationABBAPlannerAlternatesSymmetrically() {
+        let schedule = ABBAPlanner.scheduleDictation(
+            clipIDs: ["clean-short-01"],
+            warmupRounds: 1,
+            measuredRounds: 2
+        )
+        XCTAssertEqual(schedule.count, 12)
+        let warmupArms = schedule.filter(\.isWarmup).map(\.arm)
+        XCTAssertEqual(warmupArms, [
+            .devTypeDictation,
+            .appleBuiltInDictation,
+            .appleBuiltInDictation,
+            .devTypeDictation
+        ])
+
+        let measured = schedule.filter { !$0.isWarmup }
+        let round1 = measured.filter { $0.round == 1 }.map(\.arm)
+        let round2 = measured.filter { $0.round == 2 }.map(\.arm)
+        XCTAssertEqual(round1, [
+            .appleBuiltInDictation,
+            .devTypeDictation,
+            .devTypeDictation,
+            .appleBuiltInDictation
+        ])
+        XCTAssertEqual(round2, [
+            .devTypeDictation,
+            .appleBuiltInDictation,
+            .appleBuiltInDictation,
+            .devTypeDictation
+        ])
+    }
+
+    func testDictationOptionsParseCommandsAndAudioDevice() throws {
+        let abba = try BaselineBenchOptions.parse([
+            "--dictation-abba",
+            "--audio-device",
+            "Loopback Audio",
+            "--rounds",
+            "3"
+        ])
+        XCTAssertEqual(abba.command, .dictationABBA)
+        XCTAssertEqual(abba.audioDeviceName, "Loopback Audio")
+        XCTAssertEqual(abba.rounds, 3)
+
+        let dry = try BaselineBenchOptions.parse(["--dictation-dry-run"])
+        XCTAssertEqual(dry.command, .dictationDryRun)
+
+        let verify = try BaselineBenchOptions.parse(["--verify-dictation-report", "/tmp/dictation.json"])
+        XCTAssertEqual(verify.command, .verifyDictationReport("/tmp/dictation.json"))
+    }
+
+    func testDictationRegressionGateEvaluatesDeliveryWrongAppAndWER() {
+        let goodClip = DictationClipComparison(
+            clipID: "clean-short-01",
+            category: .clean,
+            noiseBand: .quiet,
+            devType: DictationArmMetrics(
+                attempted: 10,
+                delivered: 10,
+                deliveryRate: 1.0,
+                wrongAppDeliveries: 0,
+                lostTextCount: 0,
+                stopToTextLatencyMs: BenchmarkStatistics.distribution(from: [220, 230, 240, 250]),
+                noiseFloorMs: 30.0,
+                wer: 0.04,
+                cer: 0.02
+            ),
+            appleBuiltIn: DictationArmMetrics(
+                attempted: 10,
+                delivered: 10,
+                deliveryRate: 1.0,
+                wrongAppDeliveries: 0,
+                lostTextCount: 0,
+                stopToTextLatencyMs: BenchmarkStatistics.distribution(from: [260, 270, 280, 290]),
+                noiseFloorMs: 30.0,
+                wer: 0.06,
+                cer: 0.03
+            ),
+            p95LatencyRatio: 0.86,
+            werDelta: -0.02,
+            passed: true
+        )
+
+        let (scored, summary) = RegressionGate.summarizeDictation(
+            clips: [goodClip],
+            thresholds: .default
+        )
+        XCTAssertTrue(summary.gatePassed)
+        XCTAssertTrue(summary.violations.isEmpty)
+        XCTAssertTrue(scored.allSatisfy(\.passed))
+
+        let report = DictationABBAReport(
+            generatedAt: "2026-12-31T20:00:00Z",
+            commitSha: String(repeating: "a", count: 40),
+            environment: EnvironmentMetadata(
+                macOSVersion: "macOS 27.0.1",
+                hardwareModel: "Mac16,1",
+                chip: "Apple M4 Pro",
+                keyboardLayout: "com.apple.keylayout.US",
+                runnerIsolation: "dedicated-self-hosted-gui-account"
+            ),
+            methodology: DictationMethodologyMetadata(
+                rounds: 5,
+                warmupRounds: 1,
+                corpusVersion: "1.0.0",
+                virtualAudioDevice: "BlackHole 2ch"
+            ),
+            thresholds: .default,
+            clips: scored,
+            summary: summary
+        )
+        let markdown = BenchmarkMarkdownRenderer.renderDictation(report)
+        XCTAssertTrue(markdown.contains("DevType vs. Apple Built-in Dictation ABBA Benchmarks"))
+        XCTAssertTrue(markdown.contains("`clean-short-01`"))
+
+        var badClip = goodClip
+        badClip.devType.wrongAppDeliveries = 1
+        badClip.werDelta = 0.12
+        let verdict = RegressionGate.evaluateDictation(clips: [badClip], thresholds: .default)
+        XCTAssertFalse(verdict.passed)
+        XCTAssertTrue(verdict.violations.contains { $0.code == "clip_wrong_app_delivery" })
+        XCTAssertTrue(verdict.violations.contains { $0.code == "clip_wer_regression" })
     }
 }

@@ -5,11 +5,15 @@ public enum BaselineBenchCommand: Equatable, Sendable {
     case dryRun
     case live
     case verifyReport(String)
+    case dictationDryRun
+    case dictationABBA
+    case verifyDictationReport(String)
 }
 
 public struct BaselineBenchOptions: Equatable, Sendable {
     public static let defaultTrigger = ";dtbench"
     public static let defaultExpansion = "[[DT-BENCH-OK-9M2K]]"
+    public static let defaultVirtualAudioDevice = "BlackHole 2ch"
 
     public var command: BaselineBenchCommand = .help
     public var trigger: String = BaselineBenchOptions.defaultTrigger
@@ -23,6 +27,9 @@ public struct BaselineBenchOptions: Equatable, Sendable {
     public var releaseTag: String?
     public var repoPath: String?
     public var thresholds: GateThresholds = .default
+    public var dictationThresholds: DictationThresholds = .default
+    public var audioDeviceName: String = BaselineBenchOptions.defaultVirtualAudioDevice
+    public var voiceCorpusPath: String?
 
     public struct ParseError: Error, Equatable, CustomStringConvertible {
         public let description: String
@@ -30,27 +37,34 @@ public struct BaselineBenchOptions: Equatable, Sendable {
     }
 
     public static let usage = """
-    DevType macOS Text Replacement baseline benchmark gate.
+    DevType macOS baseline benchmark gate (Text Replacement & Dictation ABBA).
     Runs interleaved ABBA HID tests against NSUserReplacementItems across AppKit,
-    Safari WebKit, and Chromium-class fields on an isolated macOS GUI runner.
+    Safari WebKit, and Chromium-class fields, or interleaved ABBA dictation tests
+    against macOS built-in Dictation over virtual audio routing on an isolated
+    self-hosted macOS GUI runner.
 
     usage: Scripts/baseline-bench.sh <command> [options]
 
     commands
-      --live                    Run the live interleaved ABBA HID benchmark and enforce gate thresholds.
-      --dry-run                 Run preflight and ABBA plan validation without posting HID events or mutating defaults.
-      --verify-report PATH      Re-evaluate regression-gate thresholds against an existing JSON report.
-      --help, -h                Print this help text.
+      --live                          Run the live interleaved ABBA Text Replacement benchmark and enforce gate thresholds.
+      --dry-run                       Run preflight and ABBA plan validation without posting HID events or mutating defaults.
+      --verify-report PATH            Re-evaluate Text Replacement regression-gate thresholds against an existing JSON report.
+      --dictation-abba                Run the live interleaved ABBA dictation comparison (DevType vs Apple built-in Dictation).
+      --dictation-dry-run             Validate dictation corpus, virtual audio device, and ABBA schedule without live audio injection.
+      --verify-dictation-report PATH  Re-evaluate dictation ABBA regression-gate thresholds against an existing JSON report.
+      --help, -h                      Print this help text.
 
     options
-      --rounds N                Measured ABBA rounds per surface (default 5, range 1..50).
-      --warmup N                Warmup ABBA rounds per surface (default 1, range 0..10).
+      --rounds N                Measured ABBA rounds per surface/clip (default 5, range 1..50).
+      --warmup N                Warmup ABBA rounds per surface/clip (default 1, range 0..10).
       --seed N                  Deterministic RNG seed for typing-rhythm jitter.
       --trigger T               Benchmark trigger string (default \(BaselineBenchOptions.defaultTrigger)).
       --expansion E             Benchmark replacement text (default \(BaselineBenchOptions.defaultExpansion)).
       --surfaces LIST           Comma-separated surfaces: appkit,safari-webkit,chromium (default all).
+      --audio-device NAME       Virtual audio input device for dictation ABBA mode (default \(BaselineBenchOptions.defaultVirtualAudioDevice)).
+      --voice-corpus PATH       Optional path to voice evaluation manifest.json (defaults to bundled VoiceEvalCore corpus).
       --output PATH             Write verified JSON report to PATH.
-      --markdown-output PATH    Write Markdown summary (docs/BENCHMARKS.md format) to PATH.
+      --markdown-output PATH    Write Markdown summary to PATH.
       --release-tag TAG         Optional release tag stamped into the JSON report (e.g. v1.5.0).
       --min-delivery-rate R     Minimum DevType delivery rate in [0, 1] (default 0.99).
       --max-p95-ratio R         Maximum DevType/macOS p95 latency ratio (default 2.0).
@@ -81,6 +95,20 @@ public struct BaselineBenchOptions: Equatable, Sendable {
                 options.command = .dryRun
             case "--verify-report":
                 options.command = .verifyReport(try nextValue(arg))
+            case "--dictation-abba":
+                options.command = .dictationABBA
+            case "--dictation-dry-run":
+                options.command = .dictationDryRun
+            case "--verify-dictation-report":
+                options.command = .verifyDictationReport(try nextValue(arg))
+            case "--audio-device":
+                let value = try nextValue(arg)
+                guard !value.isEmpty else { throw ParseError("--audio-device must not be empty") }
+                options.audioDeviceName = value
+            case "--voice-corpus":
+                let value = try nextValue(arg)
+                guard !value.isEmpty else { throw ParseError("--voice-corpus must not be empty") }
+                options.voiceCorpusPath = value
             case "--rounds":
                 guard let value = Int(try nextValue(arg)), (1...50).contains(value) else {
                     throw ParseError("--rounds must be an integer between 1 and 50")
