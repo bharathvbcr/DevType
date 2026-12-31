@@ -192,7 +192,11 @@ final class PreferencesWindowController: NSWindowController {
     /// its own — and the refresh uses the manager kept. A non-nil argument still
     /// replaces it, so a later real manager is not stuck behind an earlier nil.
     /// The first open with a truly nil manager stores nil.
-    func show(tab: PreferencesTab? = nil, hotkeyManager: HotkeyManager?) {
+    func show(
+        tab: PreferencesTab? = nil,
+        voiceSection: VoicePreferencesSection? = nil,
+        hotkeyManager: HotkeyManager?
+    ) {
         let manager = hotkeyManager ?? self.hotkeyManager
         self.hotkeyManager = manager
         if window == nil {
@@ -212,7 +216,11 @@ final class PreferencesWindowController: NSWindowController {
             performLocalizationRefresh(reloadingReplacement: false)
         }
         preferences?.refreshHotkeyManager(manager)
-        if let tab { preferences?.select(tab) }
+        if let tab {
+            preferences?.select(tab, voiceSection: tab == .voice ? voiceSection : nil)
+        } else if let voiceSection {
+            preferences?.select(.voice, voiceSection: voiceSection)
+        }
         // The single full reload per open. `viewDidLoad`/`viewWillAppear` deliberately do not
         // reload: they ran in addition to this call and tripled the work of opening the window.
         preferences?.reloadAll()

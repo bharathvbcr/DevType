@@ -35,6 +35,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     private var paneSubtitleLabel: NSTextField?
     private var paneIconBadge: IconBadgeView?
     private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.home]
+    private var paneScrollGenerations: [PreferencesTab: Int] = [:]
     /// Glanceable engine state pinned to the bottom of the sidebar.
     private var engineStatusButton: SidebarStatusPillButton?
     private var sidebarView: NSView?
@@ -399,6 +400,7 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     var engineStatusPillForTesting: PillBadgeView? { engineStatusButton?.pill }
     var engineStatusButtonForTesting: SidebarStatusPillButton? { engineStatusButton }
     var permissionsPaneForTesting: PermissionsPreferencesViewController { permissions }
+    var voicePaneForTesting: VoicePreferencesViewController { voice }
 
     override func viewWillAppear() {
         super.viewWillAppear()
@@ -416,9 +418,10 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         }
     }
 
-    func select(_ tab: PreferencesTab) {
+    func select(_ tab: PreferencesTab, voiceSection: VoicePreferencesSection? = nil) {
         let resolved = PreferencesTab.visibleCases.contains(tab) ? tab : .general
-        applyTabSelection(resolved, animated: false)
+        let targetVoiceSection = resolved == .voice ? voiceSection : nil
+        applyTabSelection(resolved, animated: false, voiceSection: targetVoiceSection)
     }
 
     @objc private func navRowTapped(_ sender: SidebarNavRow) {
@@ -535,7 +538,11 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         }
     }
 
-    private func applyTabSelection(_ tab: PreferencesTab, animated: Bool) {
+    private func applyTabSelection(
+        _ tab: PreferencesTab,
+        animated: Bool,
+        voiceSection: VoicePreferencesSection? = nil
+    ) {
         let previousTab = selectedTab
         if previousTab == .voice, tab != .voice {
             voice.stopSpeechPreview()
@@ -581,8 +588,11 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         rebuildKeyViewLoop()
         // Reloading controls (especially popups) can make AppKit reveal their
         // row. Reset after all pane work so first presentation still starts at
-        // the page header rather than at the last selected action.
-        if isFirstPresentation {
+        // the page header rather than at the last selected action, unless the
+        // caller asked to jump directly to a Voice card.
+        if tab == .voice, let voiceSection {
+            scrollVoicePane(to: voiceSection)
+        } else if isFirstPresentation {
             resetScrollPosition(for: tab)
         }
     }
@@ -593,8 +603,9 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
     /// visits preserve the user's own scroll position.
     private func resetScrollPosition(for tab: PreferencesTab) {
         guard let scroll = panes[tab] as? NSScrollView else { return }
-        let scrollToTop = { [weak scroll] in
-            guard let scroll else { return }
+        let generation = nextScrollGeneration(for: tab)
+        let scrollToTop = { [weak self, weak scroll] in
+            guard let self, self.paneScrollGenerations[tab] == generation, let scroll else { return }
             scroll.documentView?.layoutSubtreeIfNeeded()
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
@@ -602,6 +613,25 @@ final class PreferencesViewController: NSViewController, ThemeReactive {
         view.layoutSubtreeIfNeeded()
         scrollToTop()
         DispatchQueue.main.async(execute: scrollToTop)
+    }
+
+    private func scrollVoicePane(to section: VoicePreferencesSection) {
+        let generation = nextScrollGeneration(for: .voice)
+        let scrollToSection = { [weak self] in
+            guard let self,
+                  self.paneScrollGenerations[.voice] == generation,
+                  self.selectedTab == .voice else { return }
+            self.view.layoutSubtreeIfNeeded()
+            self.voice.scrollToSection(section)
+        }
+        scrollToSection()
+        DispatchQueue.main.async(execute: scrollToSection)
+    }
+
+    private func nextScrollGeneration(for tab: PreferencesTab) -> Int {
+        let next = (paneScrollGenerations[tab] ?? 0) + 1
+        paneScrollGenerations[tab] = next
+        return next
     }
 
     /// Sidebar footer: one glance answers "is it on?" without opening the menu.

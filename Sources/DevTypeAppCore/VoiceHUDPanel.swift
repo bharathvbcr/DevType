@@ -1185,7 +1185,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
                 "voice.hud.openSettings.ax",
                 PermissionCopy.localized(using: loc).settingsToggleDisplayName(for: kind)
             )
-        case .setup(.voicePreferences):
+        case .setup(.voicePreferences), .setup(.voicePreferencesSection):
             title = loc.s("voice.hud.voicePreferences")
         case .setup(.soundSettings):
             title = loc.s("prefs.voice.mic.openSound")

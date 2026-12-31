@@ -21,8 +21,16 @@ extension AppDelegate {
         openPreferences(sender, tab: nil)
     }
 
-    func openPreferences(_ sender: Any?, tab: PreferencesTab?) {
-        PreferencesWindowController.shared.show(tab: tab, hotkeyManager: hotkeyManager)
+    func openPreferences(
+        _ sender: Any?,
+        tab: PreferencesTab?,
+        voiceSection: VoicePreferencesSection? = nil
+    ) {
+        PreferencesWindowController.shared.show(
+            tab: tab,
+            voiceSection: voiceSection,
+            hotkeyManager: hotkeyManager
+        )
     }
 
     func warnIfCompetitorExpandersRunning() {

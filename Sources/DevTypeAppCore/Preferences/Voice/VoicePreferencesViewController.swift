@@ -12,6 +12,8 @@ import ExpanderEngine
 final class VoicePreferencesViewController: PreferencesPaneViewController, NSTextFieldDelegate {
 
     weak var hotkeyManager: HotkeyManager?
+    weak var speechOutputCard: NSView?
+    weak var localTTSCard: NSView?
 
     // Dictation Setup card
     let setupEnvironment: VoiceSetupEnvironment
@@ -370,6 +372,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let triggersCard = makeVoiceTriggersCard()
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
+        self.speechOutputCard = speechOutputCard
+        self.localTTSCard = localTTSCard
         let cards = [
             setupCard,
             modelsCard,
@@ -386,6 +390,29 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
             stack.addArrangedSubview(card)
         }
         pinWidth(of: cards, to: stack)
+    }
+
+    func card(for section: VoicePreferencesSection) -> NSView? {
+        switch section {
+        case .speechOutput:
+            return speechOutputCard
+        case .localTTS:
+            return localTTSCard
+        }
+    }
+
+    func scrollToSection(_ section: VoicePreferencesSection) {
+        guard isViewLoaded,
+              let scroll = view as? NSScrollView,
+              let document = scroll.documentView,
+              let targetCard = card(for: section) else { return }
+        scroll.layoutSubtreeIfNeeded()
+        document.layoutSubtreeIfNeeded()
+        let cardRect = targetCard.convert(targetCard.bounds, to: document)
+        let maxY = max(0, document.bounds.height - scroll.contentView.bounds.height)
+        let targetY = min(max(0, cardRect.minY - 12), maxY)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     override func reload() {
