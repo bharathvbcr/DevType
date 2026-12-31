@@ -20,7 +20,8 @@ typedef enum local_llm_status {
     LOCAL_LLM_STATUS_NOT_LOADED = 5,
     LOCAL_LLM_STATUS_GENERATION_FAILED = 6,
     LOCAL_LLM_STATUS_CANCELLED = 7,
-    LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE = 8
+    LOCAL_LLM_STATUS_TEMPLATE_UNAVAILABLE = 8,
+    LOCAL_LLM_STATUS_TRUNCATED = 9
 } local_llm_status;
 
 typedef struct local_llm_gguf_info {
@@ -52,7 +53,8 @@ typedef struct local_llm_chat_message {
     const char *content;
 } local_llm_chat_message;
 
-/// Callback invoked for each decoded UTF-8 token piece.
+/// Callback invoked with the raw bytes of each decoded token. A piece may end inside a
+/// multi-byte UTF-8 sequence, so callers must reassemble bytes before decoding text.
 /// Return `true` to continue generation, or `false` to cancel cooperatively.
 typedef bool (*local_llm_token_callback)(const char *piece, size_t piece_length, void *user_data);
 
@@ -105,9 +107,11 @@ local_llm_status local_llm_format_chat(
     size_t *out_length
 );
 
-/// Runs in-process token generation for the formatted prompt, streaming UTF-8 pieces
+/// Runs in-process token generation for the formatted prompt, streaming token bytes
 /// to `callback`. Clears the KV cache before each generation and stops cleanly when
-/// `callback` returns false or EOS is reached.
+/// `callback` returns false or an end-of-generation or other control token is reached.
+/// Returns `LOCAL_LLM_STATUS_TRUNCATED` when `max_tokens` or the context window runs out
+/// before the model finishes, so callers never mistake a cut-off answer for a complete one.
 local_llm_status local_llm_generate(
     local_llm_handle *handle,
     const char *prompt,

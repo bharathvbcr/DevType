@@ -455,33 +455,45 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
                 metricsBox.store(metrics)
             },
             generateRaw: { request, onCumulative in
+                // Escaped before templating, so only the template's own markers are control tokens.
+                let escaping = ChatMarkerEscaping(avoiding: [request.systemInstructions, request.userPrompt])
+                let systemInstructions = escaping.escaped(request.systemInstructions)
+                let userPrompt = escaping.escaped(request.userPrompt)
+                let restoresMarkers = systemInstructions != request.systemInstructions
+                    || userPrompt != request.userPrompt
                 let prompt: String
                 if let nativePrompt = await runtimeEngine.formatChatPrompt(
-                    systemInstructions: request.systemInstructions,
-                    userPrompt: request.userPrompt
+                    systemInstructions: systemInstructions,
+                    userPrompt: userPrompt
                 ) {
                     prompt = nativePrompt
                 } else {
                     prompt = model.fallbackChatTemplate.format(
-                        systemInstructions: request.systemInstructions,
-                        userPrompt: request.userPrompt
+                        systemInstructions: systemInstructions,
+                        userPrompt: userPrompt
                     )
                 }
                 let config = LocalLLMGenerationConfig(
                     temperature: request.temperature,
-                    maxTokens: request.maxResponseTokens,
+                    maxTokens: Self.responseTokenLimit(
+                        requested: request.maxResponseTokens,
+                        prompt: prompt,
+                        userPrompt: userPrompt,
+                        contextSize: contextSize
+                    ),
                     seed: seed &+ UInt32(request.attempt)
                 )
 
                 let accumulator = TokenAccumulator()
                 do {
-                    return try await runtimeEngine.generate(
+                    let output = try await runtimeEngine.generate(
                         prompt: prompt,
                         config: config
                     ) { piece in
                         let cumulative = accumulator.append(piece)
-                        onCumulative(cumulative)
+                        onCumulative(restoresMarkers ? escaping.restored(cumulative) : cumulative)
                     }
+                    return restoresMarkers ? escaping.restored(output) : output
                 } catch let runtimeError as LocalLLMRuntimeError {
                     throw Self.mapRuntimeError(runtimeError)
                 }
@@ -623,6 +635,22 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         diagnostics.recordTransformRun(run)
     }
 
+    /// Response tokens to allow the engine. The pipeline's budget scales with the input, which is
+    /// too small for open-ended kinds given a short input and for scripts that take several
+    /// tokens per character, and running out fails the transform. So the budget is raised to the
+    /// room left in the context, capped to keep a looping model from filling the whole window.
+    /// The prompt's size is an estimate; the runtime clamps to the real room.
+    static func responseTokenLimit(
+        requested: Int,
+        prompt: String,
+        userPrompt: String,
+        contextSize: Int
+    ) -> Int {
+        let room = contextSize - AITokenBudget.conservativeTokenEstimate(prompt)
+        let runawayCap = max(2_048, userPrompt.utf8.count * 2)
+        return max(requested, min(room, runawayCap))
+    }
+
     private static func mapRuntimeError(_ error: LocalLLMRuntimeError) -> AITransformError {
         switch error {
         case .libraryUnavailable, .notLoaded:
@@ -633,6 +661,8 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
             return .discarded
         case .generationFailed:
             return .decodingFailure
+        case .truncated:
+            return .responseTruncated
         }
     }
 
@@ -649,6 +679,7 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
         case .assetsUnavailable: return "assetsUnavailable"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusal"
         case .concurrentRequests: return "concurrentRequests"
         case .unsupportedGuide: return "unsupportedGuide"
@@ -671,6 +702,32 @@ public actor EmbeddedLocalLLMBackend: AITransformBackend {
         case .discarded: return "discarded"
         case .unknown: return "unknown"
         }
+    }
+}
+
+/// Keeps chat markers in user text, such as `<|im_end|>`, from being tokenized as control tokens
+/// by separating `<` and `|` with word joiners that are removed again from the answer.
+private struct ChatMarkerEscaping {
+    private static let marker = "<|"
+    private let escapedMarker: String
+
+    /// Uses more joiners than any `<`…`|` already in `texts`, so restoring the answer never
+    /// touches a joiner the user wrote.
+    init(avoiding texts: [String]) {
+        var joiners = "\u{2060}"
+        while texts.contains(where: { $0.range(of: "<\(joiners)|", options: .literal) != nil }) {
+            joiners += "\u{2060}"
+        }
+        escapedMarker = "<\(joiners)|"
+    }
+
+    // `.literal`, because the default comparison may ignore the zero-width joiner.
+    func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: Self.marker, with: escapedMarker, options: .literal)
+    }
+
+    func restored(_ text: String) -> String {
+        text.replacingOccurrences(of: escapedMarker, with: Self.marker, options: .literal)
     }
 }
 

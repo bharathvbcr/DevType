@@ -114,10 +114,19 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                 break
             }
 
+            // Naming another chunk's terms here would ask for text this chunk does not contain.
+            let spans = chunks.count == 1
+                ? request.protectedSpans
+                : CorrectionPromptBuilder.spans(request.protectedSpans, mentionedIn: chunk)
             let result = await router.transform(
                 kind: kind,
                 input: chunk,
-                customInstructions: instructions,
+                customInstructions: CorrectionPromptBuilder.systemPrompt(
+                    policy: request.policy,
+                    protectedSpans: spans,
+                    locale: request.locale,
+                    dictationLanguage: request.dictationLanguage
+                ),
                 bundleID: request.targetBundleID,
                 // The descriptor promises `.onDeviceOnly`, and that is what lets this corrector
                 // into a session. The router enforces it at dispatch, so changing the provider
@@ -137,7 +146,10 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                     markdown: .preserve
                 )
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                corrected.append(cleaned.isEmpty ? chunk : cleaned)
+                let isUsable = !cleaned.isEmpty && !CorrectionPromptBuilder.introducesForeignSpan(
+                    output: cleaned, chunk: chunk, spans: request.protectedSpans
+                )
+                corrected.append(isUsable ? cleaned : chunk)
             case .failure(.egressBlocked(let reason)):
                 DevTypeLog.voice.info("[Voice] \(self.kind.rawValue) pass blocked by policy: \(reason.rawValue)")
                 return nil
@@ -150,7 +162,8 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
             }
         }
 
-        let joined = corrected.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = FoundationLanguageModelCorrector.joined(corrected)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
     }
 }

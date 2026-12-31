@@ -1693,7 +1693,7 @@ public final class VoiceDictationController: @unchecked Sendable {
             return false
         }
 
-        let rolledBack: (spokenText: String, erasedFromDocument: String)? = await MainActor.run {
+        let erasedFromDocument: String? = await MainActor.run {
             // Checked before the rollback: a command that cannot run must leave everything
             // already typed where it is.
             guard AIPreferences.isEnabled else {
@@ -1704,37 +1704,44 @@ public final class VoiceDictationController: @unchecked Sendable {
             }
 
             // Whatever progressive typing put on screen was the spoken command, not content
-            // the user wants kept — except when the command acts on it, which is captured
-            // before the rollback.
-            //
-            // Two different values, which coincided only while typing as you speak. What the
-            // command operates on is what the session *recognized*; what a failed transform
-            // must put back is only what rollback actually *removed from the document*. In
-            // the modes that do not type while speaking the second is empty, and restoring
-            // the first would insert text the user never had on screen.
+            // the user wants kept — except for a `.spoken` payload, where a failed transform
+            // must put back what rollback actually *removed from the document*. In modes that
+            // do not type while speaking `ownedText` is empty, and restoring when nothing was
+            // erased would insert text the user never had on screen.
             let insertion = self.insertionServiceForTesting ?? VoiceInsertionService.shared
-            let spokenText = insertion.recognizedText
             let ownedText = insertion.ownedText
             // Rollback can decline to erase (the app changed, or a write is still pending).
             // Nothing left the document then, so there is nothing to put back.
             let didErase = insertion.rollback() > 0
-            return (spokenText, didErase ? ownedText : "")
+            return didErase ? ownedText : ""
         }
-        guard let rolledBack else { return true }
-        let erasedFromDocument = rolledBack.erasedFromDocument
+        guard let erasedFromDocument else { return true }
 
         let input: String
-        // Only a selection target overwrites anything; the others insert at the caret.
+        // Selection and last-insertion results overwrite their source; spoken text inserts at the
+        // caret.
         var replacing: SelectionReplacement?
         switch command.target {
         case .spoken(let text):
             input = text
 
         case .lastInsertion:
-            // "proofread final insertion" — the text this session just typed. It is not
-            // selected, and asking the user to select it first would defeat the point of
-            // asking by voice.
-            input = rolledBack.spokenText
+            // "proofread final insertion" — what the previous dictation typed. This session's
+            // own transcript is the command itself, so with no record there is nothing to act on.
+            let record = await MainActor.run { VoiceInsertionService.shared.lastInsertion }
+            replacing = Self.lastInsertionReplacement(
+                record: record,
+                destinationPID: lock.withLock { sessionSourceApp?.processIdentifier }
+            )
+            input = replacing?.original ?? ""
+            if replacing != nil, let field = record?.field {
+                let wasLeft = await MainActor.run { () -> Bool in
+                    guard VoiceInsertionField.wasLeft(field) else { return false }
+                    self.showLastInsertionFieldLeft()
+                    return true
+                }
+                if wasLeft { return true }
+            }
 
         case .selection:
             // Awaited, not read inside `MainActor.run`: the read runs off main and can spend its
@@ -1762,20 +1769,46 @@ public final class VoiceDictationController: @unchecked Sendable {
                 return true
             }
 
-            // The user's dictated text has already been rolled back off screen, so a failed
-            // transform would destroy it. Hand it over as the thing to put back — an AI that
-            // declines must cost the user nothing. A `.selection` command is only the command
-            // phrase; the text it works on is still selected in the document.
+            // For `.spoken` commands the user's dictated payload was rolled back off screen, so
+            // a failed transform would destroy it. Hand it over as the thing to put back — an AI
+            // that declines must cost the user nothing. `.selection` and `.lastInsertion` commands
+            // only rolled back the bare command phrase; their target text is still in the document.
+            let fallback: String?
+            if case .spoken = command.target, !erasedFromDocument.isEmpty {
+                fallback = erasedFromDocument
+            } else {
+                fallback = nil
+            }
             self.runAITransform(
                 command,
                 input: input,
                 replacing: replacing,
-                restoringOnFailure: command.target != .selection && !erasedFromDocument.isEmpty
-                    ? erasedFromDocument
-                    : nil
+                restoringOnFailure: fallback
             )
             return true
         }
+    }
+
+    /// The previous insertion as a verified replacement, or `nil` when there is none in the app
+    /// this command was spoken to.
+    ///
+    /// The text is not selected, so the pipeline has to find it and select it before writing.
+    /// `SelectionReplacementGuard` refuses when it was edited, is ambiguous, or cannot be read,
+    /// which is why evidence is required here: inserting a corrected second copy is wrong too.
+    static func lastInsertionReplacement(
+        record: VoiceInsertionService.LastInsertion?,
+        destinationPID: pid_t?
+    ) -> SelectionReplacement? {
+        guard let record, let destinationPID, destinationPID > 0,
+              record.processIdentifier == destinationPID else { return nil }
+        return SelectionReplacement(original: record.text, capturedElement: record.field?.element)
+    }
+
+    @MainActor
+    private func showLastInsertionFieldLeft() {
+        VoiceHUDPanel.shared.updateState(
+            .error(message: LocalizationManager.shared.s("recovery.refuse.selectionSource"))
+        )
     }
 
     /// Names what was missing, so "nothing happened" is never the whole story.
@@ -1826,7 +1859,10 @@ public final class VoiceDictationController: @unchecked Sendable {
                         output,
                         to: destination,
                         replacing: replacing,
-                        undoOriginal: input
+                        undoOriginal: input,
+                        insertionField: command.target == .lastInsertion
+                            ? replacing?.capturedElement.map(AXElementHandle.init)
+                            : nil
                     )
                 case .success:
                     self.lock.withLock { self.lastRetryableAICommand = nil }
@@ -1906,8 +1942,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         runAITransform(
             retryable.command,
             input: retryable.input,
-            replacing: retryable.replacing,
-            restoringOnFailure: nil
+            replacing: retryable.replacing
         )
     }
 
@@ -1985,20 +2020,23 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// The pipeline's legacy entry point captures whatever is frontmost when the work is
     /// enqueued and cannot be given a continuation predicate, so a completion that lands after
     /// the user switched apps delivers there instead. That output is the user's own selected or
-    /// dictated text — and so is the rollback text a failed transform puts back. Going through
-    /// `SourceAppDelivery` reactivates the original process, refuses to deliver if a third app
-    /// has taken over, and carries a predicate that keeps the pipeline's own later stages — the
-    /// clipboard wait, the paste, the restore — bound to that same process.
+    /// dictated text. Going through `SourceAppDelivery` reactivates the original process, refuses
+    /// to deliver if a third app has taken over, and carries a predicate that keeps the pipeline's
+    /// own later stages — the clipboard wait, the paste, the restore — bound to that same process.
     ///
-    /// `replacing` is the selection a `.selection` command's result must overwrite; the pipeline
-    /// confirms it is still selected (or puts it back) before writing, and refuses rather than
-    /// landing the result beside it. Rollback restores and the other targets insert, so `nil`.
+    /// `replacing` is the text a `.selection` or `.lastInsertion` result must overwrite; the
+    /// pipeline confirms it is selected (or selects it) before writing, and refuses rather than
+    /// landing the result beside it. Spoken text inserts, so `nil`.
+    ///
+    /// `insertionField` is where a `.lastInsertion` text was typed. The user can change documents
+    /// while the model works, and the text check alone would accept the same words there.
     @MainActor
     private func deliverAIText(
         _ text: String,
         to destination: NSRunningApplication?,
         replacing: SelectionReplacement? = nil,
-        undoOriginal: String? = nil
+        undoOriginal: String? = nil,
+        insertionField: AXElementHandle? = nil
     ) {
         guard !text.isEmpty else { return }
         let onUnavailable: (SelectionReader.SourceUnavailability) -> Void = { _ in
@@ -2007,6 +2045,10 @@ public final class VoiceDictationController: @unchecked Sendable {
             ))
         }
         let operation: (@escaping @Sendable () -> Bool) -> Void = { shouldContinue in
+            if let insertionField, VoiceInsertionField.wasLeft(insertionField) {
+                self.showLastInsertionFieldLeft()
+                return
+            }
             if let undoOriginal {
                 AIUndoStore.stash(
                     undoOriginal,
@@ -2018,6 +2060,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                 injectAITextForTesting(text, replacing)
                 return
             }
+            let processIdentifier = destination?.processIdentifier ?? 0
             TextInjectionPipeline.shared.inject(
                 snippet: SnippetModel(title: "Voice AI", triggerKeyword: "", replacementText: text),
                 triggerLength: 0,
@@ -2026,7 +2069,19 @@ public final class VoiceDictationController: @unchecked Sendable {
                 preResolvedText: text,
                 secureClipboardPaste: false,
                 shouldContinue: shouldContinue,
-                replacingSelection: replacing
+                replacingSelection: replacing,
+                completion: { outcome in
+                    switch outcome {
+                    case .succeeded, .degradedAXOnly, .postedUnverified:
+                        Task { @MainActor in
+                            VoiceInsertionService.shared.recordInsertion(
+                                text, processIdentifier: processIdentifier
+                            )
+                        }
+                    case .refused, .failedSilent:
+                        break
+                    }
+                }
             )
         }
         if let deliverAITextGateForTesting {

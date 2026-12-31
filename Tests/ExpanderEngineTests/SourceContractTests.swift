@@ -266,9 +266,8 @@ final class SourceContractTests: XCTestCase {
     /// The transform is asynchronous — the user waits on a model — and the pipeline's legacy
     /// entry point captures whatever is frontmost when the work is *enqueued* and cannot be
     /// handed a continuation predicate. So a completion arriving after a focus change delivered
-    /// the user's own selected or dictated text into whatever app had taken over, and the same
-    /// route put back the rollback text when a transform failed. The guarantee lives in
-    /// `SourceAppDelivery` (tested directly in `SourceAppDeliveryTests`); what this pins is that
+    /// the user's own selected or dictated text into whatever app had taken over. The guarantee
+    /// lives in `SourceAppDelivery` (tested directly in `SourceAppDeliveryTests`); what this pins is that
     /// the voice path actually goes through it, which is not expressible as a runtime assertion.
     func testVoiceAIOutputIsDeliveredOnlyToTheAppItWasDictatedIn() throws {
         let controller = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")
@@ -298,10 +297,11 @@ final class SourceContractTests: XCTestCase {
             "Reading the destination after the transform completes reads a focus that may have moved"
         )
 
-        // Failure rollback is the same private text and must take the same route.
-        XCTAssertTrue(
-            controller.contains("private func restore(_ text: String?, to destination: NSRunningApplication?)"),
-            "Restoring text after a failed transform must be destination-bound too"
+        // One delivery site, so nothing can reach a field around that gate. A failed transform
+        // writes nothing: what was rolled back is the spoken command itself.
+        XCTAssertEqual(
+            controller.components(separatedBy: "TextInjectionPipeline.shared.inject(").count - 1, 1,
+            "Every write by the voice controller must go through the destination-bound delivery"
         )
     }
 
@@ -983,6 +983,11 @@ final class SourceContractTests: XCTestCase {
         XCTAssertFalse(
             region.contains("readSelectedText()"),
             "readSelectedText() throws the failure reason away."
+        )
+        XCTAssertFalse(
+            region.contains("readCaretContext"),
+            "Text around the caret is not a selection: nothing marks it for replacement, so its "
+                + "transformed copy lands beside the original."
         )
     }
 

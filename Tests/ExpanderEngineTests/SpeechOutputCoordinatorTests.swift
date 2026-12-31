@@ -241,6 +241,54 @@ final class SpeechOutputCoordinatorTests: XCTestCase {
         await arbitrator.releaseCaptureLease(captureLease)
     }
 
+    func testFinishOutputSessionWithStaleExpectedGenerationPreservesNewerSameEngineClaimAndLease() async throws {
+        let arbitrator = VoiceAudioArbitrator.makeTestingInstance()
+        let outputCoordinator = SpeechOutputCoordinator(audioArbitrator: arbitrator)
+        let engine = StubSpeechOutputEngine()
+
+        let firstClaim = await outputCoordinator.claimGeneration(for: engine)
+        let firstLease = try await outputCoordinator.acquireOutputLease(
+            for: firstClaim.generation,
+            engine: engine
+        )
+
+        // The same engine claims a newer generation and acquires its own OutputLease.
+        let secondClaim = await outputCoordinator.claimGeneration(for: engine)
+        XCTAssertEqual(secondClaim.previousLease, firstLease)
+        await outputCoordinator.releaseOutputLease(firstLease)
+        let secondLease = try await outputCoordinator.acquireOutputLease(
+            for: secondClaim.generation,
+            engine: engine
+        )
+
+        // A stale cleanup for the older session (even with a higher minimumGeneration) must not
+        // advance generation, release the newer OutputLease, or clear activeEngine ownership.
+        let staleMinimum = SessionGeneration(rawValue: secondClaim.generation.rawValue + 5)
+        await outputCoordinator.finishOutputSession(
+            for: engine,
+            expectedGeneration: firstClaim.generation,
+            minimumGeneration: staleMinimum
+        )
+
+        let generationAfterStaleFinish = await outputCoordinator.currentGeneration
+        let isCurrentAfterStaleFinish = await outputCoordinator.isCurrentGeneration(secondClaim.generation)
+        let hasActiveLeaseAfterStaleFinish = await outputCoordinator.hasActiveLease(for: engine)
+        let arbitratorLeaseActive = await arbitrator.isOutputLeaseActive
+        let activeLeaseGen = await outputCoordinator.activeLeaseGeneration
+
+        XCTAssertEqual(generationAfterStaleFinish, secondClaim.generation)
+        XCTAssertTrue(isCurrentAfterStaleFinish)
+        XCTAssertTrue(hasActiveLeaseAfterStaleFinish)
+        XCTAssertTrue(arbitratorLeaseActive)
+        XCTAssertEqual(activeLeaseGen, secondLease.generation)
+
+        // Dictation preemption must still find the active engine and release its OutputLease.
+        await outputCoordinator.preemptForDictation()
+        let leaseAfterPreempt = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(engine.preemptedReasons, [.dictation])
+        XCTAssertFalse(leaseAfterPreempt)
+    }
+
     private static func makeDummyAudio() -> SynthesizedAudio {
         SynthesizedAudio(
             data: Data([0, 0, 0, 0]),
@@ -442,5 +490,26 @@ private final class UnifiedLockedCounter: @unchecked Sendable {
         defer { lock.unlock() }
         count += 1
         return count
+    }
+}
+
+private final class StubSpeechOutputEngine: SpeechOutputEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var reasons: [SpeechOutputPreemptionReason] = []
+
+    var preemptedReasons: [SpeechOutputPreemptionReason] {
+        lock.lock()
+        defer { lock.unlock() }
+        return reasons
+    }
+
+    func preemptSpeechOutput(
+        upTo maxGeneration: SessionGeneration?,
+        reason: SpeechOutputPreemptionReason
+    ) async {
+        _ = maxGeneration
+        lock.lock()
+        reasons.append(reason)
+        lock.unlock()
     }
 }

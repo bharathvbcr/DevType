@@ -216,6 +216,7 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
 
     private func makeEventTapDriver(
         snippets: [SnippetModel],
+        expansionPolicyOverride: ExpansionPolicy? = nil,
         clipboardReader: @escaping () -> String?
     ) throws -> (harness: InjectionHarness, engine: EventTapEngine) {
         let harness = try InjectionHarness()
@@ -280,7 +281,8 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
             bundleID: harness.frontmostBundleID,
             processID: harness.frontmostPID,
             isMuted: false,
-            isTerminal: false
+            isTerminal: false,
+            expansionPolicyOverride: expansionPolicyOverride
         ))
 
         return (harness, engine)
@@ -409,6 +411,52 @@ final class GuardedClipboardAndDeferredMacroTests: XCTestCase {
 
         XCTAssertEqual(clipboardReads, 0, "Waived BoardHoldOff must never invoke clipboardString")
         XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "W=[]")
+    }
+
+    func testEventTapEngineDeferredClipboardRespectsAbandonDelimiterPolicyOverride() throws {
+        let snippet = SnippetModel(
+            title: "Keep Delimiter Clip",
+            triggerKeyword: ";kd",
+            replacementText: "K={{clipboard}}",
+            delimiterModeOverride: .keepDelimiter
+        )
+
+        let driver = try makeEventTapDriver(
+            snippets: [snippet],
+            expansionPolicyOverride: ExpansionPolicy(delimiterMode: .abandonDelimiter),
+            clipboardReader: { "clip-value" }
+        )
+        defer {
+            driver.engine.heldCoordinator.cancelAll(reason: .bufferReset)
+            driver.harness.pipeline.cancelCurrentInjection()
+        }
+
+        typeTrigger(";kd ", into: driver.engine, harness: driver.harness)
+
+        XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "K=clip-value")
+    }
+
+    func testEventTapEngineDeferredClipboardRespectsKeepDelimiterPolicyOverride() throws {
+        let snippet = SnippetModel(
+            title: "Abandon Delimiter Clip",
+            triggerKeyword: ";ad",
+            replacementText: "A={{clipboard}}",
+            delimiterModeOverride: .abandonDelimiter
+        )
+
+        let driver = try makeEventTapDriver(
+            snippets: [snippet],
+            expansionPolicyOverride: ExpansionPolicy(delimiterMode: .keepDelimiter),
+            clipboardReader: { "clip-value" }
+        )
+        defer {
+            driver.engine.heldCoordinator.cancelAll(reason: .bufferReset)
+            driver.harness.pipeline.cancelCurrentInjection()
+        }
+
+        typeTrigger(";ad ", into: driver.engine, harness: driver.harness)
+
+        XCTAssertEqual(driver.harness.page.value(of: driver.harness.field), "A=clip-value ")
     }
 
     // MARK: - Source contracts

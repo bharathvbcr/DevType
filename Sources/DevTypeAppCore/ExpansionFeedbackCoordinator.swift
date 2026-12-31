@@ -1,6 +1,109 @@
 import AppKit
 import ExpanderEngine
 
+/// Opt-in audible confirmation cue played after a confirmed snippet expansion.
+enum ExpansionSoundCue: String, CaseIterable, Sendable, Equatable {
+    case off
+    case tink
+    case pop
+    case purr
+    case glass
+    case systemBeep
+
+    var localizationKey: String {
+        switch self {
+        case .off:
+            return "prefs.general.expansionSound.off"
+        case .tink:
+            return "prefs.general.expansionSound.tink"
+        case .pop:
+            return "prefs.general.expansionSound.pop"
+        case .purr:
+            return "prefs.general.expansionSound.purr"
+        case .glass:
+            return "prefs.general.expansionSound.glass"
+        case .systemBeep:
+            return "prefs.general.expansionSound.systemBeep"
+        }
+    }
+
+    var systemSoundName: String? {
+        switch self {
+        case .off, .systemBeep:
+            return nil
+        case .tink:
+            return "Tink"
+        case .pop:
+            return "Pop"
+        case .purr:
+            return "Purr"
+        case .glass:
+            return "Glass"
+        }
+    }
+}
+
+/// Persists opt-in expansion sound and visual confirmation preferences in `UserDefaults`.
+enum ExpansionFeedbackPreferences {
+    static let soundCueDefaultsKey = "devtype.expansion.soundCue"
+    static let confirmationToastDefaultsKey = "devtype.expansion.confirmationToast"
+
+    static var soundCue: ExpansionSoundCue {
+        get { soundCue(defaults: .standard) }
+        set { setSoundCue(newValue, defaults: .standard) }
+    }
+
+    static func soundCue(defaults: UserDefaults = .standard) -> ExpansionSoundCue {
+        guard let raw = defaults.string(forKey: soundCueDefaultsKey),
+              let parsed = ExpansionSoundCue(rawValue: raw) else {
+            return .off
+        }
+        return parsed
+    }
+
+    static func setSoundCue(_ value: ExpansionSoundCue, defaults: UserDefaults = .standard) {
+        defaults.set(value.rawValue, forKey: soundCueDefaultsKey)
+    }
+
+    static var confirmationToastEnabled: Bool {
+        get { confirmationToastEnabled(defaults: .standard) }
+        set { setConfirmationToastEnabled(newValue, defaults: .standard) }
+    }
+
+    static func confirmationToastEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: confirmationToastDefaultsKey)
+    }
+
+    static func setConfirmationToastEnabled(_ enabled: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: confirmationToastDefaultsKey)
+    }
+}
+
+@MainActor
+private enum ExpansionSystemSound {
+    /// Retain the active `NSSound` instance so AppKit does not silence it upon release.
+    private static var playing: NSSound?
+
+    static func play(_ cue: ExpansionSoundCue) {
+        switch cue {
+        case .off:
+            return
+        case .systemBeep:
+            NSSound.beep()
+        case .tink, .pop, .purr, .glass:
+            if let name = cue.systemSoundName,
+               let sound = NSSound(named: NSSound.Name(name)) {
+                playing?.stop()
+                playing = sound
+                if sound.play() {
+                    return
+                }
+            }
+            NSSound.beep()
+        }
+    }
+}
+
 /// Central coordinator for transient expansion feedback, toast presentation speech,
 /// HUD task cancellation triggers, and delivery outcome announcements.
 ///
@@ -8,6 +111,9 @@ import ExpanderEngine
 /// and `AppDelegate+Delivery` without replacing `VoiceHUDPanel`'s independent coordinator.
 final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     static let shared = ExpansionFeedbackCoordinator()
+
+    /// Brief display duration for opt-in expansion confirmation toasts.
+    static let expansionConfirmationToastDuration: TimeInterval = 1.6
 
     typealias ToastPresenter = (
         _ message: String,
@@ -20,6 +126,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     ) -> Void
 
     typealias SpeechPoster = (_ message: String, _ priority: NSAccessibilityPriorityLevel) -> Void
+    typealias SoundCuePlayer = (_ cue: ExpansionSoundCue) -> Void
 
     private struct TimedAnnouncement {
         let message: String
@@ -30,6 +137,10 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
     private let announcer: ExpansionAccessibilityAnnouncer
     private let toastPresenter: ToastPresenter
     private let speechPoster: SpeechPoster
+    private let soundPlayer: SoundCuePlayer
+    private let soundCueProvider: () -> ExpansionSoundCue
+    private let confirmationToastEnabledProvider: () -> Bool
+    private let localization: LocalizationManager
     private let messageSpeech: () -> MessageSpeechPreference
     private let speaksShortcutHints: () -> Bool
     private let clock: () -> Date
@@ -53,6 +164,25 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         speechPoster: @escaping SpeechPoster = { message, priority in
             DevTypeAccessibility.announce(message, priority: priority)
         },
+        soundPlayer: @escaping SoundCuePlayer = { cue in
+            guard cue != .off else { return }
+            Task {
+                await VoiceAudioArbitrator.shared.requestAudioOutput(
+                    label: "expansion.\(cue.rawValue)"
+                ) {
+                    await MainActor.run {
+                        ExpansionSystemSound.play(cue)
+                    }
+                }
+            }
+        },
+        soundCueProvider: @escaping () -> ExpansionSoundCue = {
+            ExpansionFeedbackPreferences.soundCue
+        },
+        confirmationToastEnabledProvider: @escaping () -> Bool = {
+            ExpansionFeedbackPreferences.confirmationToastEnabled
+        },
+        localization: LocalizationManager = .shared,
         messageSpeech: @escaping () -> MessageSpeechPreference = {
             AccessibilityDisplayPreferences.messageSpeech
         },
@@ -65,10 +195,50 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         self.announcer = announcer
         self.toastPresenter = toastPresenter
         self.speechPoster = speechPoster
+        self.soundPlayer = soundPlayer
+        self.soundCueProvider = soundCueProvider
+        self.confirmationToastEnabledProvider = confirmationToastEnabledProvider
+        self.localization = localization
         self.messageSpeech = messageSpeech
         self.speaksShortcutHints = speaksShortcutHints
         self.clock = clock
         self.hudToastCollisionWindow = hudToastCollisionWindow
+    }
+
+    // MARK: - Opt-In Expansion Sound & Visual Cues
+
+    /// Triggers optional opt-in sound and visual confirmation cues after a confirmed expansion.
+    ///
+    /// Audio playback routes through `VoiceAudioArbitrator` so cues never overlap active voice
+    /// dictation capture. Visual confirmation uses `ExpansionAccessibilityAnnouncer.expansionSucceededMessage(for:)`
+    /// with `preempt: false` and `announce: false` so secret snippets remain redacted, higher-priority
+    /// error toasts are never overwritten, and VoiceOver never double-speaks.
+    func notifyExpansionSucceeded(_ snippet: SnippetModel) {
+        let cue = soundCueProvider()
+        if cue != .off {
+            soundPlayer(cue)
+        }
+        if confirmationToastEnabledProvider() {
+            let message = ExpansionAccessibilityAnnouncer.expansionSucceededMessage(
+                for: snippet,
+                localization: localization
+            )
+            toastPresenter(
+                message,
+                nil,
+                "checkmark.circle.fill",
+                .success,
+                Self.expansionConfirmationToastDuration,
+                false,
+                false
+            )
+        }
+    }
+
+    /// Plays a sound cue on demand (for example, when previewing a selection in Preferences).
+    func playSoundCue(_ cue: ExpansionSoundCue) {
+        guard cue != .off else { return }
+        soundPlayer(cue)
     }
 
     // MARK: - Toast Presentation & Error Toasts
@@ -257,6 +427,7 @@ final class ExpansionFeedbackCoordinator: @unchecked Sendable {
         if outcome.isConfirmedSuccess {
             recordUsage?()
             targetAnnouncer.announceExpansionSucceeded(snippet)
+            notifyExpansionSucceeded(snippet)
         } else if outcome == .postedUnverified {
             targetAnnouncer.announceExpansionPostedUnverified(snippet)
         } else if let refusalReason = outcome.expansionRefusalReason {
