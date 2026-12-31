@@ -1,13 +1,21 @@
 import AppKit
 import ExpanderEngine
 
-/// The one place a blocked dictation sends the user to fix it.
+/// A card section inside DevType's Voice preferences pane that a setup action can scroll into view.
+public enum VoicePreferencesSection: Equatable, Sendable {
+    case speechOutput
+    case localTTS
+}
+
+/// The one place a blocked dictation or speech failure sends the user to fix it.
 public enum VoiceSetupDestination: Equatable, Sendable {
     /// A Privacy & Security pane in System Settings.
     case systemSettings(PermissionKind)
     /// DevType's own Voice pane: keys, models, consent and engine choice.
     case voicePreferences
-    /// The Sound pane in System Settings, where the input device is chosen.
+    /// A specific card inside DevType's Voice pane (e.g. Speech Output or Local Neural Speech).
+    case voicePreferencesSection(VoicePreferencesSection)
+    /// The Sound pane in System Settings, where the input or output device is chosen.
     case soundSettings
 
     @MainActor
@@ -25,6 +33,8 @@ public enum VoiceSetupDestination: Equatable, Sendable {
             }
         case .voicePreferences:
             (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .voice)
+        case .voicePreferencesSection(let section):
+            (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .voice, voiceSection: section)
         case .soundSettings:
             SystemSettingsPaneOpener.shared.open(.sound)
         }

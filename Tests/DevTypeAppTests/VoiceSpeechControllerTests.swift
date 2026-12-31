@@ -2660,4 +2660,107 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         await speechController.stopForDictationHandoff()
     }
+
+    func testSetupDestinationMatchesRecoverabilityForEverySpeechSynthesisFailure() {
+        let cases: [(SpeechSynthesisFailure, VoiceSetupDestination?)] = [
+            (.disabled, .voicePreferencesSection(.speechOutput)),
+            (.noPermittedVoice, .voicePreferencesSection(.speechOutput)),
+            (.voiceNotPermitted, .voicePreferencesSection(.speechOutput)),
+            (.localTTSUnavailable, .voicePreferencesSection(.localTTS)),
+            (.outputDeviceUnavailable, .soundSettings),
+            (.accessibilityUntrusted, .systemSettings(.accessibility)),
+            (.emptyText, nil),
+            (.exceedsByteLimit(byteCount: 100, limit: 50), nil),
+            (.secretRefused, nil),
+            (.secureInputActive, nil),
+            (.privacyRouteDenied, nil),
+            (.synthesizerUnavailable, nil),
+            (.routeRecoveryExhausted, nil),
+            (.invalidState, nil)
+        ]
+
+        for (failure, expectedDestination) in cases {
+            XCTAssertEqual(
+                VoiceSpeechController.setupDestination(for: failure),
+                expectedDestination,
+                failure.diagnosticLabel
+            )
+            XCTAssertEqual(
+                VoiceSpeechController.setupAction(for: failure),
+                expectedDestination.map { .setup($0) },
+                failure.diagnosticLabel
+            )
+            XCTAssertEqual(
+                VoiceSpeechController.setupAction(for: failure) != nil,
+                failure.recoverability == .userActionRequired,
+                "HUD action presence must match recoverability for \(failure.diagnosticLabel)"
+            )
+        }
+    }
+
+    func testSpeechFailureSurfacesRecoverableHUDActionAndHidesButtonForNonRecoverableFailure() async {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        var opened: [VoiceSetupDestination] = []
+        hud.openSetupDestination = { opened.append($0) }
+
+        // Start-time recoverable failure (.disabled) routes to Voice -> Speech Output.
+        let disabledCoordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { false },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let disabledController = VoiceSpeechController(
+            coordinator: disabledCoordinator,
+            hudProvider: { hud },
+            localization: loc,
+            isEnabledProvider: { false }
+        )
+        await disabledController.speak("Disabled read aloud").value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+        XCTAssertEqual(hud.recoverButtonForTesting.title, loc.s("voice.hud.voicePreferences"))
+        hud.recoverButtonForTesting.performClick(nil)
+        XCTAssertEqual(opened, [.voicePreferencesSection(.speechOutput)])
+
+        // Mid-utterance recoverable failure (.outputDeviceUnavailable) routes to Sound settings.
+        let activeCoordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let activeController = VoiceSpeechController(
+            coordinator: activeCoordinator,
+            hudProvider: { hud },
+            localization: loc
+        )
+        await activeController.speak("Mid-utterance route loss").value
+        await yieldMainActor(for: 0.08)
+
+        let firstGeneration = await activeCoordinator.currentGeneration
+        await activeCoordinator.handleDelegateEvent(.didFail(.outputDeviceUnavailable), generation: firstGeneration)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+        XCTAssertEqual(hud.recoverButtonForTesting.title, loc.s("prefs.voice.mic.openSound"))
+        hud.recoverButtonForTesting.performClick(nil)
+        XCTAssertEqual(opened, [.voicePreferencesSection(.speechOutput), .soundSettings])
+
+        // Mid-utterance non-recoverable failure (.routeRecoveryExhausted) keeps recoverBtn hidden.
+        await activeController.speak("Exhausted route recovery").value
+        await yieldMainActor(for: 0.08)
+
+        let secondGeneration = await activeCoordinator.currentGeneration
+        await activeCoordinator.handleDelegateEvent(.didFail(.routeRecoveryExhausted), generation: secondGeneration)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.recoverButtonForTesting.isHidden)
+    }
 }
