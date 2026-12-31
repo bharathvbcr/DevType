@@ -248,7 +248,7 @@ final class SubgroupScopeInheritanceUITests: XCTestCase {
             parentID: root.id,
             scopeInheritanceMode: .overrideParentScope
         )
-        XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .devTypeJSON, groups: [root, child]))
+        XCTAssertNil(LibraryExporter.lossyFormatNotice(for: .json, groups: [root, child]))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: [root, child]))
     }
 
