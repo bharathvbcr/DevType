@@ -63,6 +63,12 @@ public enum SupportDirectory {
         devType.appendingPathComponent("UpdateRollback", isDirectory: true)
     }
 
+    /// `~/Library/Application Support/DevType/RemoteSubscriptions`: isolated normalized
+    /// read-only snapshots and temporary staging directories for HTTPS snippet subscriptions.
+    public static var remoteSubscriptions: URL {
+        devType.appendingPathComponent("RemoteSubscriptions", isDirectory: true)
+    }
+
     /// A file directly inside `devType`.
     public static func file(_ name: String) -> URL {
         devType.appendingPathComponent(name)

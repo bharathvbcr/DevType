@@ -14,6 +14,8 @@ public enum DevTypeURLCommand: Equatable, Sendable {
     case toggleDictation
     /// Exact trigger match. Empty is not representable; the parser rejects it.
     case copy(trigger: String)
+    /// Subscribe to a read-only remote HTTPS snippet set after explicit user confirmation.
+    case subscribe(url: String, name: String?)
 
     /// Editor seed for `new`. Nothing is saved. A blank new snippet is case-sensitive,
     /// and this draft is never a secret: the editor would send a secret to the secret manager.
@@ -132,6 +134,31 @@ public enum DevTypeURLParser {
                 return .failure(.oversized)
             }
             return .command(.copy(trigger: trigger))
+        case "subscribe":
+            guard normalizedPath(components.path).isEmpty else { return .failure(.malformed) }
+            let rawURL = first(items, named: "url")
+            if rawURL.isEmpty { return .failure(.malformed) }
+            if rawURL.count > RemoteSubscriptionURLValidator.maxURLCharacters {
+                return .failure(.oversized)
+            }
+            let validatedURL: URL
+            switch RemoteSubscriptionURLValidator.validate(rawURL) {
+            case .success(let url):
+                validatedURL = url
+            case .failure(.oversizedURL):
+                return .failure(.oversized)
+            case .failure:
+                return .failure(.malformed)
+            }
+            let rawName = first(items, named: "name")
+            if rawName.count > SnippetImporter.SnippetImportLimits.maxTriggerCharacters {
+                return .failure(.oversized)
+            }
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .command(.subscribe(
+                url: validatedURL.absoluteString,
+                name: trimmedName.isEmpty ? nil : trimmedName
+            ))
         default:
             return .failure(.unknownAction)
         }
