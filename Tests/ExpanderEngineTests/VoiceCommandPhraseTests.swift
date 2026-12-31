@@ -157,16 +157,14 @@ final class VoiceCommandPhraseTests: XCTestCase {
 
     // MARK: - Contract with the delivery layer
 
-    /// `.lastInsertion` is the one target whose text is destroyed before the transform runs
-    /// — the dictated text is rolled back off screen first. The controller therefore has to
-    /// hold it and put it back if the AI declines, so a refusal costs the user nothing.
+    /// The dictated text is rolled back off screen before the transform runs. The controller
+    /// therefore has to put it back if the AI declines, so a refusal costs the user nothing.
+    /// Only `.selection` is exempt: what was typed then is the bare command phrase.
     ///
-    /// This pins the distinction the controller branches on; the restore itself needs a live
-    /// text field.
-    func testOnlyLastInsertionConsumesTextThatMustBeRestorable() {
+    /// This pins the distinction the controller branches on.
+    func testTargetsDistinguishTextThatMustBeRestorable() {
         XCTAssertEqual(parse("dev proofread final insertion")?.target, .lastInsertion)
 
-        // These read their input from somewhere the rollback did not touch.
         XCTAssertEqual(parse("dev proofread this")?.target, .selection)
         XCTAssertEqual(parse("dev proofread their going tommorow")?.target,
                        .spoken("their going tommorow"))

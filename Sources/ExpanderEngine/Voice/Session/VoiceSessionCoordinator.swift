@@ -545,7 +545,8 @@ public actor VoiceSessionCoordinator {
                 deadline: Date().addingTimeInterval(effectiveTimeout),
                 privacyRoute: plan.privacyRoute,
                 sessionID: session.id,
-                generation: replayGeneration
+                generation: replayGeneration,
+                targetBundleID: session.snapshot.targetLease.bundleIdentifier
             )
             if let candidateID = finalTranscript.correctionCandidate?.providerID,
                candidateID != corrector.descriptor.id,
@@ -1633,7 +1634,8 @@ public actor VoiceSessionCoordinator {
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,
-                        generation: generation
+                        generation: generation,
+                        targetBundleID: snapshot.targetLease.bundleIdentifier
                     )
                     let resolvedCorrectionID = final.correctionCandidate?.providerID ?? corrector.descriptor.id
                     await self.recordCorrectionLatency(

@@ -1,5 +1,5 @@
 import AppKit
-import ExpanderEngine
+@testable import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
@@ -798,5 +798,321 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         controller.deliverAIText("after mute", to: nil)
         XCTAssertEqual(delivered, ["allowed", "allowlisted"])
         XCTAssertEqual(mutedNotices.value, 5)
+    }
+
+    // MARK: - Spoken AI router delegation & undo stashing
+
+    @MainActor
+    func testSpokenAIRoutesThroughRouterAndStashesUndoOnDelivery() {
+        AIUndoStore.clear()
+        defer { AIUndoStore.clear() }
+
+        let backend = SpokenAIMockBackend { input in
+            "Rewritten: \(input)"
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true }
+        )
+
+        let deliveredExp = expectation(description: "spoken AI text delivered")
+        var deliveredTexts: [String] = []
+        let hudProbe = LockedHUDProbe()
+
+        let controller = VoiceDictationController.makeForTesting(
+            aiTransformRouter: router,
+            sourceBundleIDOverride: "com.apple.Notes",
+            onUpdateVoiceAIHUD: { state in
+                hudProbe.record(state)
+            },
+            onDeliverAITextGate: { _, operation in
+                operation { true }
+            },
+            onInjectAIText: { text, _ in
+                deliveredTexts.append(text)
+                deliveredExp.fulfill()
+            }
+        )
+
+        let command = VoiceAICommand(
+            kind: .rewrite,
+            triggerPhrase: "rewrite this",
+            target: .spoken("hello world")
+        )
+        controller.runAITransformForTesting(command, input: "hello world")
+
+        wait(for: [deliveredExp], timeout: 2.0)
+        XCTAssertEqual(backend.recordedInputs(), ["hello world"])
+        XCTAssertEqual(deliveredTexts, ["Rewritten: hello world"])
+        XCTAssertTrue(hudProbe.states.contains(.success(text: "Rewritten: hello world")))
+
+        let entry = AIUndoStore.peekEntry()?.entry
+        guard case .externalApp(let originalText, let transformedText, _) = entry else {
+            XCTFail("Expected externalApp AIUndoStore entry after spoken AI delivery")
+            return
+        }
+        XCTAssertEqual(originalText, "hello world")
+        XCTAssertEqual(transformedText, "Rewritten: hello world")
+    }
+
+    @MainActor
+    func testSpokenAIBlockedByAppPolicySurfacesErrorAndRestoresWithoutStashingUndo() throws {
+        AIUndoStore.clear()
+        defer { AIUndoStore.clear() }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceDictationBlockAI-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        rules.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.blocked")
+
+        let backend = SpokenAIMockBackend { input in
+            "Should never run: \(input)"
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true },
+            appRuleStore: rules
+        )
+
+        let restoredExp = expectation(description: "rollback text restored on policy block")
+        var restoredTexts: [String] = []
+        let hudProbe = LockedHUDProbe()
+
+        let controller = VoiceDictationController.makeForTesting(
+            aiTransformRouter: router,
+            sourceBundleIDOverride: "com.example.blocked",
+            onUpdateVoiceAIHUD: { state in
+                hudProbe.record(state)
+            },
+            onDeliverAITextGate: { _, operation in
+                operation { true }
+            },
+            onInjectAIText: { text, _ in
+                restoredTexts.append(text)
+                restoredExp.fulfill()
+            }
+        )
+
+        let command = VoiceAICommand(
+            kind: .proofread,
+            triggerPhrase: "proofread that",
+            target: .lastInsertion
+        )
+        controller.runAITransformForTesting(
+            command,
+            input: "my dictated sentence",
+            restoringOnFailure: "my dictated sentence"
+        )
+
+        wait(for: [restoredExp], timeout: 2.0)
+        XCTAssertTrue(backend.recordedInputs().isEmpty, "Blocked app must not reach any backend")
+        XCTAssertEqual(restoredTexts, ["my dictated sentence"])
+        XCTAssertNil(
+            AIUndoStore.stashedOriginal(),
+            "Failure rollback must not stash restored text in AIUndoStore"
+        )
+
+        let expectedMessage = VoiceDictationController.aiFailureMessage(
+            .egressBlocked(.appPolicyBlocked),
+            loc: .shared
+        )
+        let sawExpectedError = hudProbe.states.contains { state in
+            if case .error(let message, _) = state {
+                return message == expectedMessage
+            }
+            return false
+        }
+        XCTAssertTrue(sawExpectedError, "Expected localized appPolicyBlocked HUD error message")
+    }
+
+    /// Live typing has already put the utterance in the document. With AI switched off the
+    /// command cannot run, so nothing may be erased.
+    @MainActor
+    func testSpokenAICommandLeavesTypedTextInPlaceWhenAIIsDisabled() async {
+        setAIEnabledForTest(false)
+
+        var edits: [VoiceReconciledEdit] = []
+        let insertion = await makeTypedInsertion("rewrite: hello world") { edits.append($0) }
+        let hudProbe = LockedHUDProbe()
+        let controller = VoiceDictationController.makeForTesting(
+            insertionService: insertion,
+            onUpdateVoiceAIHUD: { hudProbe.record($0) }
+        )
+
+        let handled = await controller.interceptVoiceCommandForTesting("rewrite: hello world")
+
+        XCTAssertTrue(handled)
+        XCTAssertEqual(edits.count, 1, "Only the live write may reach the document")
+        XCTAssertEqual(insertion.ownedText, "rewrite: hello world")
+        XCTAssertEqual(
+            hudProbe.states,
+            [.error(message: LocalizationManager.shared.s("ai.alert.disabled.message"))]
+        )
+    }
+
+    /// The payload of a spoken command was typed live and rolled back; a transform that is
+    /// refused must put it back, just as it does for `.lastInsertion`.
+    @MainActor
+    func testRefusedSpokenPayloadIsRestoredAfterRollback() async throws {
+        setAIEnabledForTest(true)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceDictationRestore-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        rules.setRule(AppRule(aiEgressPolicy: .blockAI), for: "com.example.blocked")
+        let router = AITransformRouter(
+            appleBackend: nil,
+            embeddedBackend: nil,
+            localBackend: SpokenAIMockBackend { $0 },
+            providerModeProvider: { .localLLM },
+            isEnabledProvider: { true },
+            appRuleStore: rules
+        )
+
+        var edits: [VoiceReconciledEdit] = []
+        let insertion = await makeTypedInsertion("rewrite: hello world") { edits.append($0) }
+        let restored = expectation(description: "erased text put back")
+        var restoredTexts: [String] = []
+        let controller = VoiceDictationController.makeForTesting(
+            aiTransformRouter: router,
+            sourceBundleIDOverride: "com.example.blocked",
+            insertionService: insertion,
+            onUpdateVoiceAIHUD: { _ in },
+            onDeliverAITextGate: { _, operation in operation { true } },
+            onInjectAIText: { text, _ in
+                restoredTexts.append(text)
+                restored.fulfill()
+            }
+        )
+
+        let handled = await controller.interceptVoiceCommandForTesting("rewrite: hello world")
+        await fulfillment(of: [restored], timeout: 2.0)
+
+        XCTAssertTrue(handled)
+        XCTAssertEqual(edits.last?.eraseCount, "rewrite: hello world".count)
+        XCTAssertEqual(restoredTexts, ["rewrite: hello world"])
+    }
+
+    /// Sets the AI master switch for one test and puts the stored preference back afterwards.
+    private func setAIEnabledForTest(_ enabled: Bool) {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: AIPreferences.enabledKey) as? Bool
+        defaults.set(enabled, forKey: AIPreferences.enabledKey)
+        addTeardownBlock {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: AIPreferences.enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AIPreferences.enabledKey)
+            }
+        }
+    }
+
+    /// An insertion service that has already live-typed `text`, recording every edit it submits.
+    @MainActor
+    private func makeTypedInsertion(
+        _ text: String,
+        onEdit: @escaping (VoiceReconciledEdit) -> Void
+    ) async -> VoiceInsertionService {
+        let insertion = VoiceInsertionService(submit: { edit, completion in
+            onEdit(edit)
+            completion(.succeeded)
+        }, liveMode: .typeAsYouSpeak)
+        insertion.beginSession()
+        insertion.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: text, finality: .final))
+        // The service clears its in-flight write in a main-actor task; rollback declines before that.
+        await Task { @MainActor in }.value
+        return insertion
+    }
+
+    @MainActor
+    func testRestoreDoesNotOverwriteExistingAIUndoStash() {
+        AIUndoStore.clear()
+        defer { AIUndoStore.clear() }
+
+        AIUndoStore.stash("previous original", transformedText: "previous transformed")
+
+        var injectedTexts: [String] = []
+        let controller = VoiceDictationController.makeForTesting(
+            onDeliverAITextGate: { _, operation in
+                operation { true }
+            },
+            onInjectAIText: { text, _ in
+                injectedTexts.append(text)
+            }
+        )
+
+        controller.restoreForTesting("rolled back dictation")
+
+        XCTAssertEqual(injectedTexts, ["rolled back dictation"])
+        XCTAssertEqual(
+            AIUndoStore.stashedOriginal(),
+            "previous original",
+            "restore(_:to:) must not overwrite the existing AIUndoStore slot"
+        )
+    }
+}
+
+private final class LockedHUDProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [VoiceHUDState] = []
+
+    var states: [VoiceHUDState] {
+        lock.withLock { recorded }
+    }
+
+    func record(_ state: VoiceHUDState) {
+        lock.withLock { recorded.append(state) }
+    }
+}
+
+private final class SpokenAIMockBackend: AITransformBackend, @unchecked Sendable {
+    let backendID = "mock.spokenAI"
+    private let lock = NSLock()
+    private var inputs: [String] = []
+    private let transformHandler: @Sendable (String) -> String
+
+    init(transformHandler: @escaping @Sendable (String) -> String) {
+        self.transformHandler = transformHandler
+    }
+
+    func availability() async -> AIModelAvailability { .available }
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        lock.withLock { inputs.append(input) }
+        return .success(transformHandler(input))
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after _: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        lock.withLock { inputs.append(input) }
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        once.complete(.success(transformHandler(input)))
+        return AITransformDiscardHandle(once: once)
+    }
+
+    func recordedInputs() -> [String] {
+        lock.withLock { inputs }
     }
 }

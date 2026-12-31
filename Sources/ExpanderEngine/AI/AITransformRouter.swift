@@ -365,6 +365,15 @@ public actor AITransformRouter: AITransformBackend {
         await resolveAvailability(honorUnavailableCache: true)
     }
 
+    /// Whether a request made with `requiresOnDevice` can run: the configured provider when it is
+    /// on this Mac, or the on-device backend that would stand in for a cloud provider.
+    public func onDeviceAvailability() async -> AIModelAvailability {
+        guard providerModeProvider() == .cloudProvider else {
+            return await availability()
+        }
+        return await resolveOnDeviceFallbackBackend() == nil ? .unavailable(.modelNotReady) : .available
+    }
+
     /// Availability for an explicit user action (such as Preferences explicit Refresh): always
     /// probes the local server (joining any in-flight probe) with the full readiness timeout, so a
     /// server the user just started is seen at once instead of after the `.unavailable` TTL.
@@ -1052,6 +1061,9 @@ public actor AITransformRouter: AITransformBackend {
         )
     }
 
+    /// `requiresOnDevice` keeps this one request off every cloud backend, whatever the provider
+    /// mode or the app's own rule allows. The request then runs on a ready on-device backend, or
+    /// fails with `.egressBlocked` when there is none.
     public nonisolated func transformStreaming(
         kind: AITransformKind,
         input: String,
@@ -1064,6 +1076,7 @@ public actor AITransformRouter: AITransformBackend {
         sourcePageHost: String? = nil,
         after previous: AITransformDiscardHandle? = nil,
         priority: AIRequestPriority = .explicit,
+        requiresOnDevice: Bool = false,
         onMetadata: (@Sendable (AITransformRouteMetadata) -> Void)? = nil,
         onPartial: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue = .main,
@@ -1156,10 +1169,11 @@ public actor AITransformRouter: AITransformBackend {
             if pageHost == nil, mode == .cloudProvider, kind.requiresModel {
                 pageHost = await self.pageHostResolver.liveHost(for: effectiveBundleID)
             }
-            let egressPolicy = self.appRuleStore.resolvedAIEgressPolicy(
+            let appPolicy = self.appRuleStore.resolvedAIEgressPolicy(
                 for: effectiveBundleID,
                 pageHost: pageHost
             )
+            let egressPolicy = requiresOnDevice && appPolicy != .blockAI ? .localOnly : appPolicy
             if egressPolicy == .blockAI {
                 DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyBlocked")
                 once.complete(.failure(.egressBlocked(.appPolicyBlocked)))
@@ -1303,7 +1317,8 @@ public actor AITransformRouter: AITransformBackend {
         intentContext: AppIntentContext? = nil,
         styleContext: String? = nil,
         bundleID: String? = nil,
-        priority: AIRequestPriority = .explicit
+        priority: AIRequestPriority = .explicit,
+        requiresOnDevice: Bool = false
     ) async -> Result<String, AITransformError> {
         await withCheckedContinuation { continuation in
             _ = transformStreaming(
@@ -1316,6 +1331,7 @@ public actor AITransformRouter: AITransformBackend {
                 bundleID: bundleID,
                 after: nil,
                 priority: priority,
+                requiresOnDevice: requiresOnDevice,
                 onPartial: nil,
                 completionQueue: .global(qos: .userInitiated)
             ) { result in

@@ -11,6 +11,7 @@ public enum CorrectionPipeline {
         privacyRoute: PrivacyRoute,
         sessionID: VoiceSessionID,
         generation: SessionGeneration,
+        targetBundleID: String? = nil,
         validator: ((CorrectionCandidate, RawTranscript, CorrectionPolicy, [ProtectedSpan]) -> ValidationOutcome)? = nil
     ) async -> FinalTranscript {
         // A transcript past the span ceiling is not scanned and not sent to a model.
@@ -36,7 +37,8 @@ public enum CorrectionPipeline {
             protectedSpans: spans,
             vocabulary: vocabulary,
             deadline: deadline,
-            privacyRoute: privacyRoute
+            privacyRoute: privacyRoute,
+            targetBundleID: targetBundleID
         )
 
         do {
