@@ -291,14 +291,22 @@ enum BenchmarkRunner {
     }
 
     private static func makeDriver(for surface: BenchmarkSurfaceID) -> SurfaceDriver {
+        let env = ProcessInfo.processInfo.environment
         switch surface {
         case .appkit:
             return AppKitSurfaceDriver()
         case .safariWebKit:
             return BrowserSurfaceDriver(surfaceID: .safariWebKit, appName: "Safari", domID: "dth-plain")
         case .chromium:
-            let appName = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_CHROMIUM_APP"] ?? "Google Chrome"
+            let appName = env["DEVTYPE_BENCH_CHROMIUM_APP"] ?? "Google Chrome"
             return BrowserSurfaceDriver(surfaceID: .chromium, appName: appName, domID: "dth-plain")
+        case .terminal:
+            let appName = env["DEVTYPE_BENCH_TERMINAL_APP"] ?? "Terminal"
+            return TerminalSurfaceDriver(appName: appName)
+        case .ideElectron:
+            let appName = env["DEVTYPE_BENCH_IDE_APP"] ?? "Visual Studio Code"
+            let bundleID = env["DEVTYPE_BENCH_IDE_BUNDLE_ID"] ?? "com.microsoft.VSCode"
+            return ElectronIDESurfaceDriver(appName: appName, bundleID: bundleID)
         }
     }
 

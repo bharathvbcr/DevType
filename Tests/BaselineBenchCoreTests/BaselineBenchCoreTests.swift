@@ -53,7 +53,9 @@ final class BaselineBenchCoreTests: XCTestCase {
         let surfaces = [
             makeSurface(id: .appkit),
             makeSurface(id: .safariWebKit),
-            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: [])
+            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .terminal, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .ideElectron, macDelivered: 0, macAttempted: 10, macSamples: [])
         ]
         let memory = MemoryMetrics(devTypeRssMB: 54.0, macOSBaselineDaemonRssMB: 19.0)
         let (updated, summary) = RegressionGate.summarize(
@@ -65,7 +67,34 @@ final class BaselineBenchCoreTests: XCTestCase {
         XCTAssertTrue(summary.gatePassed)
         XCTAssertTrue(summary.violations.isEmpty)
         XCTAssertTrue(updated.allSatisfy(\.passed))
+        XCTAssertEqual(updated.count, 5)
         XCTAssertEqual(summary.devTypeDeliveryRate, 1.0, accuracy: 0.0_001)
+    }
+
+    func testRegressionGateFailsOnTerminalAndIDEDeliveryDrop() {
+        for surfaceID in [BenchmarkSurfaceID.terminal, BenchmarkSurfaceID.ideElectron] {
+            let surfaces = [
+                makeSurface(
+                    id: surfaceID,
+                    devDelivered: 8,
+                    devAttempted: 10,
+                    macDelivered: 0,
+                    macAttempted: 10,
+                    macSamples: []
+                )
+            ]
+            let memory = MemoryMetrics(devTypeRssMB: 50.0, macOSBaselineDaemonRssMB: 20.0)
+            let verdict = RegressionGate.evaluate(
+                surfaces: surfaces,
+                memory: memory,
+                thresholds: .default
+            )
+            XCTAssertFalse(verdict.passed, "\(surfaceID.rawValue) delivery drop must fail gate")
+            XCTAssertTrue(
+                verdict.violations.contains { $0.code == "surface_delivery_rate" && $0.message.contains(surfaceID.rawValue) },
+                "expected surface_delivery_rate violation for \(surfaceID.rawValue)"
+            )
+        }
     }
 
     func testRegressionGateFailsOnDeliberateDeliveryDrop() {
@@ -127,23 +156,61 @@ final class BaselineBenchCoreTests: XCTestCase {
         XCTAssertEqual(restored?.first?["replace"] as? String, "omw")
     }
 
+    func testOptionsParseAllFiveSurfacesAndRejectUnknown() throws {
+        let defaults = try BaselineBenchOptions.parse(["--dry-run"])
+        XCTAssertEqual(defaults.command, .dryRun)
+        XCTAssertEqual(
+            defaults.surfaces,
+            [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron]
+        )
+
+        let explicit = try BaselineBenchOptions.parse([
+            "--live",
+            "--surfaces", "appkit,safari-webkit,chromium,terminal,ide-electron"
+        ])
+        XCTAssertEqual(
+            explicit.surfaces,
+            [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron]
+        )
+
+        let devOnly = try BaselineBenchOptions.parse([
+            "--dry-run",
+            "--surfaces", "terminal,ide-electron"
+        ])
+        XCTAssertEqual(devOnly.surfaces, [.terminal, .ideElectron])
+
+        XCTAssertThrowsError(
+            try BaselineBenchOptions.parse(["--dry-run", "--surfaces", "unknown-surface"])
+        ) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("terminal"))
+            XCTAssertTrue(message.contains("ide-electron"))
+        }
+    }
+
     func testOptionsParseAndMarkdownRender() throws {
         let options = try BaselineBenchOptions.parse([
             "--live",
             "--rounds", "6",
             "--warmup", "2",
-            "--surfaces", "appkit,safari-webkit",
+            "--surfaces", "appkit,safari-webkit,terminal,ide-electron",
             "--max-p95-ratio", "1.8",
             "--output", "/tmp/out.json"
         ])
         XCTAssertEqual(options.command, .live)
         XCTAssertEqual(options.rounds, 6)
         XCTAssertEqual(options.warmupRounds, 2)
-        XCTAssertEqual(options.surfaces, [.appkit, .safariWebKit])
+        XCTAssertEqual(options.surfaces, [.appkit, .safariWebKit, .terminal, .ideElectron])
         XCTAssertEqual(options.thresholds.maxP95LatencyRatio, 1.8, accuracy: 0.001)
         XCTAssertEqual(options.outputPath, "/tmp/out.json")
 
-        let surfaces = [makeSurface(id: .appkit)]
+        let surfaces = [
+            makeSurface(id: .appkit),
+            makeSurface(id: .safariWebKit),
+            makeSurface(id: .chromium, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .terminal, macDelivered: 0, macAttempted: 10, macSamples: []),
+            makeSurface(id: .ideElectron, macDelivered: 0, macAttempted: 10, macSamples: [])
+        ]
         let memory = MemoryMetrics(devTypeRssMB: 48.0, macOSBaselineDaemonRssMB: 18.0)
         let (scored, summary) = RegressionGate.summarize(surfaces: surfaces, memory: memory, thresholds: .default)
         let report = BaselineBenchmarkReport(
@@ -172,10 +239,13 @@ final class BaselineBenchCoreTests: XCTestCase {
         let jsonData = try report.encodedJSON()
         let decoded = try BaselineBenchmarkReport.decode(from: jsonData)
         XCTAssertEqual(decoded, report)
+        XCTAssertEqual(decoded.surfaces.map(\.id), [.appkit, .safariWebKit, .chromium, .terminal, .ideElectron])
 
         let markdown = BenchmarkMarkdownRenderer.render(report)
         XCTAssertTrue(markdown.contains("DevType vs. macOS Built-in Text Replacement"))
         XCTAssertTrue(markdown.contains("Mac16,1"))
+        XCTAssertTrue(markdown.contains("Terminal (Terminal.app)"))
+        XCTAssertTrue(markdown.contains("IDE / Electron (Visual Studio Code)"))
         XCTAssertTrue(markdown.contains("PASS"))
     }
 
@@ -185,10 +255,11 @@ final class BaselineBenchCoreTests: XCTestCase {
             warmupRounds: 1,
             measuredRounds: 2
         )
-        // 3 surfaces * 5 scenarios * (1 warmup + 2 measured) = 45 trials
-        XCTAssertEqual(schedule.count, 45)
-        XCTAssertEqual(schedule.filter(\.isWarmup).count, 15)
-        XCTAssertEqual(schedule.filter { !$0.isWarmup }.count, 30)
+        // 5 surfaces * 5 scenarios * (1 warmup + 2 measured) = 75 trials
+        XCTAssertEqual(schedule.count, 75)
+        XCTAssertEqual(schedule.filter(\.isWarmup).count, 25)
+        XCTAssertEqual(schedule.filter { !$0.isWarmup }.count, 50)
+        XCTAssertEqual(Set(schedule.map(\.surface)), Set(BenchmarkSurfaceID.allCases))
         XCTAssertEqual(Set(schedule.map(\.scenario)), Set(LiveExpansionScenarioID.allCases))
     }
 
@@ -233,12 +304,16 @@ final class BaselineBenchCoreTests: XCTestCase {
         }
 
         let metrics = LiveExpansionMetricsBuilder.buildMetrics(from: results)
-        // 3 surfaces * (5 scenarios * 2 + 7 stage p90s) = 51 metrics
-        XCTAssertEqual(metrics.count, 51)
+        // 5 surfaces * (5 scenarios * 2 + 7 stage p90s) = 85 metrics
+        XCTAssertEqual(metrics.count, 85)
         XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p50"])
         XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p90"])
         XCTAssertNotNil(metrics["live.chromium.stage.ax_gate_p90"])
         XCTAssertNotNil(metrics["live.safari-webkit.stage.paste_hold_p90"])
+        XCTAssertNotNil(metrics["live.terminal.s1_plain_text.total_p50"])
+        XCTAssertNotNil(metrics["live.terminal.stage.paste_hold_p90"])
+        XCTAssertNotNil(metrics["live.ide-electron.s1_plain_text.total_p50"])
+        XCTAssertNotNil(metrics["live.ide-electron.stage.ax_gate_p90"])
 
         let metricLine = try XCTUnwrap(metrics["live.appkit.s1_plain_text.total_p50"])
             .formatBenchResultLine(id: "live.appkit.s1_plain_text.total_p50")

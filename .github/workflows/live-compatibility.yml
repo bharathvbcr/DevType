@@ -1,0 +1,149 @@
+# Live five-surface compatibility gate (AppKit, Safari WebKit, Chromium, Terminal, IDE/Electron)
+# plus optional SafariHarness end-to-end verification.
+#
+# Runs ONLY on a dedicated, isolated self-hosted macOS GUI runner account with
+# pre-granted Accessibility and Input Monitoring permissions and a logged-in
+# WindowServer session. Never run this workflow on GitHub-hosted `macos-15` or
+# `xcode-27` runners (they lack interactive WindowServer sessions and TCC grants).
+name: Live Compatibility Gate (Self-Hosted)
+
+on:
+  schedule:
+    # Daily live host-app compatibility check (09:00 UTC, offset from ai-eval at 08:00 UTC).
+    - cron: '0 9 * * *'
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 'Measured ABBA rounds per surface (1-50)'
+        required: false
+        default: '5'
+        type: string
+      surfaces:
+        description: 'Comma-separated surfaces to test'
+        required: false
+        default: 'appkit,safari-webkit,chromium,terminal,ide-electron'
+        type: string
+      dry_run:
+        description: 'Run preflight and schedule validation without posting HID events'
+        required: false
+        default: false
+        type: boolean
+      run_safari_harness:
+        description: 'Also run SafariHarness against the installed DevType.app'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  # Serialize live GUI runs on the self-hosted Mac so HID events and windows never collide.
+  group: live-compat-self-hosted
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-compatibility:
+    name: Live 5-Surface Compatibility & SafariHarness
+    # Automatic triggers (schedule, push to main, labeled pull_request) run only when
+    # vars.BASELINE_BENCH_RUNNER == 'true' so repositories without a registered self-hosted
+    # GUI runner skip cleanly instead of queuing forever.
+    #
+    # Security guardrail: never execute untrusted code from external fork pull requests
+    # automatically on the self-hosted Mac.
+    if: >-
+      (
+        github.event_name == 'workflow_dispatch' ||
+        vars.BASELINE_BENCH_RUNNER == 'true'
+      ) && (
+        github.event_name != 'pull_request' ||
+        (
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(github.event.pull_request.labels.*.name, 'run-live-compat')
+        )
+      )
+    runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]
+    timeout-minutes: 45
+    env:
+      BENCH_SURFACES: ${{ inputs.surfaces || 'appkit,safari-webkit,chromium,terminal,ide-electron' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify isolated self-hosted GUI runner
+        run: |
+          if [[ "${DEVTYPE_ISOLATED_BENCH_RUNNER:-0}" != "1" ]]; then
+            echo "::error::refusing to run live compatibility harness without DEVTYPE_ISOLATED_BENCH_RUNNER=1 on the dedicated runner account"
+            exit 1
+          fi
+
+      - name: Run 5-surface live BaselineBench gate
+        env:
+          DEVTYPE_ISOLATED_BENCH_RUNNER: '1'
+          BENCH_ROUNDS: ${{ inputs.rounds || '5' }}
+          BENCH_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          mkdir -p artifacts
+          args=(
+            --rounds "${BENCH_ROUNDS}"
+            --surfaces "${BENCH_SURFACES}"
+            --output artifacts/macos-text-replacement-baseline.json
+            --markdown-output artifacts/BENCHMARKS.md
+          )
+          if [[ "${BENCH_DRY_RUN}" == "true" ]]; then
+            ./Scripts/baseline-bench.sh --dry-run "${args[@]}"
+          else
+            ./Scripts/baseline-bench.sh --live "${args[@]}"
+          fi
+
+      - name: Compare live expansion metrics against committed baseline
+        if: inputs.dry_run != true
+        run: >-
+          python3 ./Scripts/check-benchmark-baseline.py
+          --baseline docs/benchmarks/live-expansion-baseline.json
+          --current artifacts/macos-text-replacement-baseline.json
+          --surfaces "${BENCH_SURFACES}"
+          --strict-new
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Run SafariHarness compatibility check
+        # `inputs` is empty on schedule, push and pull_request runs, and null compares equal to false.
+        if: github.event_name != 'workflow_dispatch' || inputs.run_safari_harness
+        env:
+          BENCH_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          mkdir -p artifacts/safari-harness
+          status=0
+          if [[ "${BENCH_DRY_RUN}" == "true" ]]; then
+            ./Scripts/safari-harness.sh --dry-run --no-ai || status=$?
+          else
+            ./Scripts/safari-harness.sh --live --no-ai || status=$?
+          fi
+          if compgen -G "tmp/safari-harness-*.txt" >/dev/null; then
+            cp tmp/safari-harness-*.txt artifacts/safari-harness/
+          fi
+          exit "${status}"
+
+      - name: Upload BaselineBench compatibility artifact
+        if: always() && hashFiles('artifacts/macos-text-replacement-baseline.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-compatibility-baseline-bench
+          path: |
+            artifacts/macos-text-replacement-baseline.json
+            artifacts/BENCHMARKS.md
+          retention-days: 30
+
+      - name: Upload SafariHarness compatibility artifact
+        if: always() && hashFiles('artifacts/safari-harness/*.txt') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-compatibility-safari-harness
+          path: artifacts/safari-harness/
+          retention-days: 30
