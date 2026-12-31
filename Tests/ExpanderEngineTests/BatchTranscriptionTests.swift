@@ -229,6 +229,7 @@ final class BatchTranscriptionTests: XCTestCase {
     private final class MockSpeechRecognizer: SpeechRecognizer, @unchecked Sendable {
         let descriptor: SpeechProviderDescriptor
         private let delayNanoseconds: UInt64
+        private let emittedSegments: [SpeechSegment]?
         private let lock = NSLock()
         private(set) var transcribeCallCount = 0
         private(set) var cancelledSessionIDs: [VoiceSessionID] = []
@@ -236,7 +237,8 @@ final class BatchTranscriptionTests: XCTestCase {
         init(
             id: String = "whispercpp.server",
             privacyRoute: PrivacyRoute = .localNetworkOnly,
-            delayNanoseconds: UInt64 = 0
+            delayNanoseconds: UInt64 = 0,
+            emittedSegments: [SpeechSegment]? = nil
         ) {
             self.descriptor = SpeechProviderDescriptor(
                 id: id,
@@ -245,6 +247,7 @@ final class BatchTranscriptionTests: XCTestCase {
                 privacyRoute: privacyRoute
             )
             self.delayNanoseconds = delayNanoseconds
+            self.emittedSegments = emittedSegments
         }
 
         func probe() async -> ProviderReadiness {
@@ -256,6 +259,7 @@ final class BatchTranscriptionTests: XCTestCase {
             let delay = delayNanoseconds
             let providerID = descriptor.id
             let modelVersion = descriptor.modelVersion
+            let customSegments = emittedSegments
             return AsyncThrowingStream { continuation in
                 let task = Task {
                     do {
@@ -263,24 +267,28 @@ final class BatchTranscriptionTests: XCTestCase {
                             try await Task.sleep(nanoseconds: delay)
                         }
                         try Task.checkCancellation()
-                        let segment = SpeechSegment(
-                            segmentID: "seg-1",
-                            revision: 1,
-                            startSeconds: 0,
-                            durationSeconds: request.audio.durationSeconds,
-                            text: "Transcribed chunk",
-                            finality: .final
-                        )
-                        continuation.yield(.segment(segment))
+                        let segmentsToEmit = customSegments ?? [
+                            SpeechSegment(
+                                segmentID: "seg-1",
+                                revision: 1,
+                                startSeconds: 0,
+                                durationSeconds: request.audio.durationSeconds,
+                                text: "Transcribed chunk",
+                                finality: .final
+                            )
+                        ]
+                        for segment in segmentsToEmit {
+                            continuation.yield(.segment(segment))
+                        }
                         let raw = RawTranscript(
-                            text: segment.text,
+                            text: segmentsToEmit.map(\.text).joined(separator: " "),
                             localeIdentifier: request.locale.identifier,
                             providerID: providerID,
                             modelVersion: modelVersion
                         )
                         continuation.yield(.completed(SpeechCompletion(
                             rawTranscript: raw,
-                            finalSegmentCount: 1,
+                            finalSegmentCount: segmentsToEmit.count,
                             totalDurationSeconds: request.audio.durationSeconds
                         )))
                         continuation.finish()
@@ -295,6 +303,86 @@ final class BatchTranscriptionTests: XCTestCase {
         func cancel(sessionID: VoiceSessionID) async {
             lock.withLock { cancelledSessionIDs.append(sessionID) }
         }
+    }
+
+    private final class SpyCorrector: TranscriptCorrector, @unchecked Sendable {
+        let descriptor: CorrectionProviderDescriptor
+        private let lock = NSLock()
+        private(set) var callCount = 0
+
+        init(id: String = "spy.cloud.corrector", privacyRoute: PrivacyRoute = .cloudPermitted) {
+            self.descriptor = CorrectionProviderDescriptor(
+                id: id,
+                displayName: "Spy Corrector",
+                modelVersion: "1.0",
+                privacyRoute: privacyRoute,
+                supportsStructuredOutput: false
+            )
+        }
+
+        func probe() async -> ProviderReadiness {
+            .ready(ProviderEvidence(providerID: descriptor.id, modelVersion: descriptor.modelVersion))
+        }
+
+        func correct(_ request: CorrectionRequest) async throws -> CorrectionCandidate {
+            lock.withLock { callCount += 1 }
+            return CorrectionCandidate(
+                text: request.rawTranscript,
+                providerID: descriptor.id,
+                modelVersion: descriptor.modelVersion,
+                edits: [],
+                latencyMs: 1,
+                promptVersion: "1.0",
+                refusalDetected: false
+            )
+        }
+
+        func cancel(sessionID: VoiceSessionID) async {}
+    }
+
+    private func makeSyntheticMonoWAV(
+        in directory: URL,
+        fileName: String = "synthetic.wav",
+        durationSeconds: Double,
+        sampleRate: Double = 16_000,
+        silenceRangesSeconds: [ClosedRange<Double>] = []
+    ) throws -> AudioArtifact {
+        let totalFrames = Int((durationSeconds * sampleRate).rounded())
+        var pcmData = Data(capacity: totalFrames * MemoryLayout<Int16>.size)
+        for frame in 0..<totalFrames {
+            let timestamp = Double(frame) / sampleRate
+            let isSilent = silenceRangesSeconds.contains { $0.contains(timestamp) }
+            let sampleValue: Int16
+            if isSilent {
+                sampleValue = 0
+            } else {
+                let phase = 2.0 * Double.pi * 440.0 * timestamp
+                sampleValue = Int16(sin(phase) * 16_000.0)
+            }
+            var littleEndian = sampleValue.littleEndian
+            withUnsafeBytes(of: &littleEndian) { pcmData.append(contentsOf: $0) }
+        }
+
+        let header = MediaAudioExtractor.wavHeader(
+            pcmByteCount: UInt32(pcmData.count),
+            sampleRate: Int32(sampleRate),
+            channels: 1,
+            bitsPerSample: 16
+        )
+        let wavData = header + pcmData
+        let fileURL = directory.appendingPathComponent(fileName)
+        try wavData.write(to: fileURL)
+
+        return AudioArtifact(
+            fileURL: fileURL,
+            format: "wav",
+            sampleRate: sampleRate,
+            channelCount: 1,
+            frameCount: Int64(totalFrames),
+            durationSeconds: durationSeconds,
+            byteCount: Int64(wavData.count),
+            sha256Hex: "synthetic"
+        )
     }
 
     func testBatchQueueRunsSequentiallyAndDeletesScratchFilesOnCompletion() async throws {
@@ -424,5 +512,189 @@ final class BatchTranscriptionTests: XCTestCase {
         let command = CommandPaletteCatalog.commands.first { $0.action == .openTranscriptionStudio }
         XCTAssertNotNil(command)
         XCTAssertEqual(command?.id, "voice.transcriptionStudio")
+    }
+
+    func testBatchConfigurationProvidesNonZeroFallbackOverlap() {
+        let config = BatchTranscriptionConfiguration()
+        XCTAssertGreaterThanOrEqual(config.chunkOverlapSeconds, 1.0)
+        XCTAssertEqual(config.chunkOverlapSeconds, BatchTranscriptionConfiguration.defaultChunkOverlapSeconds, accuracy: 0.001)
+        XCTAssertTrue(config.correctionPolicy.preserveProtectedSpans)
+        XCTAssertFalse(config.correctionPolicy.allowSpokenPunctuation)
+        XCTAssertNotEqual(config.correctionPolicy.tone, .exact)
+    }
+
+    func testBatchQueueRunsCorrectionPipelineAndAppliesDictionaryReplacements() async throws {
+        let scratchRoot = try makeTempDirectory()
+        let extractor = MockExtractor()
+        let rawSegment = SpeechSegment(
+            segmentID: "seg-dict",
+            revision: 2,
+            startSeconds: 1.25,
+            durationSeconds: 3.5,
+            text: "uh deploy to kube control",
+            alternatives: [SpeechAlternative(text: "deploy to cube control", confidence: 0.7)],
+            confidence: 0.92,
+            finality: .final
+        )
+        let recognizer = MockSpeechRecognizer(
+            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+            privacyRoute: .onDeviceOnly,
+            emittedSegments: [rawSegment]
+        )
+        let registry = SpeechProviderRegistry(providers: [recognizer])
+
+        let queue = BatchTranscriptionQueue(
+            registry: registry,
+            extractor: extractor,
+            scratchRootDirectory: scratchRoot,
+            configuration: BatchTranscriptionConfiguration(
+                preferredProviderID: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                privacyRoute: .onDeviceOnly,
+                vocabulary: VocabularySnapshot(
+                    terms: ["kubectl"],
+                    replacements: ["kube control": "kubectl"]
+                )
+            )
+        )
+
+        let mediaURL = scratchRoot.appendingPathComponent("tech-talk.m4a")
+        _ = await queue.enqueue(urls: [mediaURL])
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            let items = await queue.itemsSnapshot()
+            if let first = items.first, first.status.isTerminal {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let finalItems = await queue.itemsSnapshot()
+        let item = try XCTUnwrap(finalItems.first)
+        XCTAssertEqual(item.status, .completed)
+        XCTAssertEqual(item.fullText, "Deploy to kubectl")
+        XCTAssertEqual(item.segments.count, 1)
+        let correctedSegment = try XCTUnwrap(item.segments.first)
+        XCTAssertEqual(correctedSegment.startSeconds, 1.25, accuracy: 0.001)
+        XCTAssertEqual(correctedSegment.durationSeconds, 3.5, accuracy: 0.001)
+        XCTAssertEqual(correctedSegment.confidence, 0.92)
+        XCTAssertEqual(correctedSegment.alternatives, rawSegment.alternatives)
+        XCTAssertEqual(correctedSegment.finality, .final)
+    }
+
+    func testBatchQueueSkipsCloudCorrectorUnderOnDeviceOnlyPrivacyRoute() async throws {
+        let scratchRoot = try makeTempDirectory()
+        let extractor = MockExtractor()
+        let recognizer = MockSpeechRecognizer(
+            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+            privacyRoute: .onDeviceOnly,
+            emittedSegments: [
+                SpeechSegment(
+                    segmentID: "seg-private",
+                    startSeconds: 0.5,
+                    durationSeconds: 1.5,
+                    text: "private local note",
+                    finality: .final
+                )
+            ]
+        )
+        let cloudCorrector = SpyCorrector(id: "cloud.corrector", privacyRoute: .cloudPermitted)
+        let registry = SpeechProviderRegistry(providers: [recognizer])
+
+        let queue = BatchTranscriptionQueue(
+            registry: registry,
+            extractor: extractor,
+            corrector: cloudCorrector,
+            scratchRootDirectory: scratchRoot,
+            configuration: BatchTranscriptionConfiguration(
+                preferredProviderID: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                privacyRoute: .onDeviceOnly
+            )
+        )
+
+        let mediaURL = scratchRoot.appendingPathComponent("private-note.m4a")
+        _ = await queue.enqueue(urls: [mediaURL])
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            let items = await queue.itemsSnapshot()
+            if let first = items.first, first.status.isTerminal {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let finalItems = await queue.itemsSnapshot()
+        let item = try XCTUnwrap(finalItems.first)
+        XCTAssertEqual(item.status, .completed)
+        XCTAssertEqual(cloudCorrector.callCount, 0)
+        XCTAssertEqual(item.fullText, "private local note")
+    }
+
+    func testAudioChunkerSplitsAtQuietPauseBeforePayloadCap() throws {
+        let dir = try makeTempDirectory()
+        let sampleRate: Double = 16_000
+        // 12 seconds of 440 Hz tone with a 0.5-second silence gap from 6.0s to 6.5s.
+        let artifact = try makeSyntheticMonoWAV(
+            in: dir,
+            fileName: "pause-fixture.wav",
+            durationSeconds: 12.0,
+            sampleRate: sampleRate,
+            silenceRangesSeconds: [6.0...6.5]
+        )
+        // Hard byte cap at 8.0 seconds of 16 kHz mono 16-bit PCM.
+        let hardBoundarySeconds = 8.0
+        let maxChunkBytes = AudioChunker.wavHeaderBytes + Int(hardBoundarySeconds * sampleRate) * 2
+        let splitDir = dir.appendingPathComponent("chunks", isDirectory: true)
+
+        let chunks = try AudioChunker.split(
+            artifact: artifact,
+            maxChunkBytes: maxChunkBytes,
+            overlapSeconds: BatchTranscriptionConfiguration.defaultChunkOverlapSeconds,
+            scratchDirectory: splitDir
+        )
+
+        XCTAssertEqual(chunks.count, 2)
+        let firstChunkEnd = chunks[0].startOffsetSeconds + chunks[0].artifact.durationSeconds
+        XCTAssertGreaterThanOrEqual(firstChunkEnd, 6.0, "Chunk 0 should end inside the silence gap")
+        XCTAssertLessThanOrEqual(firstChunkEnd, 6.5, "Chunk 0 should end inside the silence gap")
+        XCTAssertLessThan(firstChunkEnd, hardBoundarySeconds)
+        XCTAssertEqual(chunks[1].startOffsetSeconds, firstChunkEnd, accuracy: 0.01)
+
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.artifact.byteCount, Int64(maxChunkBytes))
+        }
+    }
+
+    func testAudioChunkerFallsBackToOverlapWhenAudioHasNoQuietPause() throws {
+        let dir = try makeTempDirectory()
+        let sampleRate: Double = 16_000
+        let artifact = try makeSyntheticMonoWAV(
+            in: dir,
+            fileName: "continuous-fixture.wav",
+            durationSeconds: 12.0,
+            sampleRate: sampleRate
+        )
+        let hardBoundarySeconds = 8.0
+        let maxChunkBytes = AudioChunker.wavHeaderBytes + Int(hardBoundarySeconds * sampleRate) * 2
+        let splitDir = dir.appendingPathComponent("chunks-overlap", isDirectory: true)
+
+        let chunks = try AudioChunker.split(
+            artifact: artifact,
+            maxChunkBytes: maxChunkBytes,
+            overlapSeconds: BatchTranscriptionConfiguration.defaultChunkOverlapSeconds,
+            scratchDirectory: splitDir
+        )
+
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks[0].artifact.durationSeconds, hardBoundarySeconds, accuracy: 0.05)
+        XCTAssertEqual(
+            chunks[1].startOffsetSeconds,
+            hardBoundarySeconds - BatchTranscriptionConfiguration.defaultChunkOverlapSeconds,
+            accuracy: 0.05
+        )
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.artifact.byteCount, Int64(maxChunkBytes))
+        }
     }
 }

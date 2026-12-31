@@ -1028,7 +1028,9 @@ final class TranscriptionStudioWindowController: AccessibleWindowController {
             vocabulary: VocabularySnapshot(
                 terms: Array(Set(dictionary.values)).sorted(),
                 replacements: dictionary
-            )
+            ),
+            correctionPolicy: BatchTranscriptionConfiguration.defaultStudioCorrectionPolicy,
+            chunkOverlapSeconds: BatchTranscriptionConfiguration.defaultChunkOverlapSeconds
         )
         Task { [queue] in
             await queue.updateConfiguration(config)

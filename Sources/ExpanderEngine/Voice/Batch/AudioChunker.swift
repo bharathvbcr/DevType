@@ -49,6 +49,12 @@ public enum AudioChunker {
     /// Headroom reserved below each provider's hard cap so container headers and converter rounding
     /// never trigger `WhisperAudioPayload.oversizedPayloadFailure()` or `GeminiTranscriptionError.payloadTooLarge`.
     public static let defaultSafetyMarginBytes: Int = 256 * 1_024
+    /// Trailing window before each chunk's hard frame limit scanned for a quiet pause.
+    public static let defaultSilenceLookbackSeconds: Double = 10.0
+    /// Linear RMS amplitude threshold (0...1) below which a window counts as a quiet pause (~-36 dBFS).
+    public static let defaultSilenceRMSThreshold: Float = 0.015
+    /// Analysis window duration (50 ms) used when scanning for RMS silence valleys.
+    public static let defaultSilenceAnalysisWindowSeconds: Double = 0.05
 
     /// Returns the safe maximum WAV chunk size in bytes for the given speech provider ID.
     public static func payloadBudgetBytes(for providerID: String) -> Int {
@@ -128,11 +134,17 @@ public enum AudioChunker {
     /// Splits `artifact` into bounded 16 kHz mono 16-bit PCM WAV chunks under `maxChunkBytes`.
     /// When the artifact already fits within `maxChunkBytes`, returns a single chunk pointing at
     /// `artifact` without duplicating the file.
+    ///
+    /// Before cutting at each hard frame cap, scans the trailing `silenceLookbackSeconds` window
+    /// for the lowest-energy RMS pause below `silenceRMSThreshold`. When a quiet pause is found,
+    /// splits cleanly at that pause with zero overlap; otherwise falls back to `overlapSeconds`.
     public static func split(
         artifact: AudioArtifact,
         maxChunkBytes: Int,
         overlapSeconds: Double = 0,
-        scratchDirectory: URL
+        scratchDirectory: URL,
+        silenceLookbackSeconds: Double = defaultSilenceLookbackSeconds,
+        silenceRMSThreshold: Float = defaultSilenceRMSThreshold
     ) throws -> [AudioChunk] {
         guard maxChunkBytes > wavHeaderBytes + 2 else {
             throw VoiceFailure(
@@ -200,18 +212,13 @@ public enum AudioChunker {
             1,
             Int64(floor(Double(maxTargetFrames) * (sourceSampleRate / targetSampleRate)))
         )
-        let effectiveMaxChunkBytesForSource = wavHeaderBytes + Int(min(
-            Int64(Int.max - wavHeaderBytes) / bytesPerTargetFrame,
-            maxSourceFrames
-        ) * bytesPerTargetFrame)
 
-        let plan = chunkPlan(
-            totalFrames: totalSourceFrames,
-            sampleRate: sourceSampleRate,
-            channelCount: 1,
-            bytesPerSample: 2,
-            maxChunkBytes: effectiveMaxChunkBytesForSource,
-            overlapSeconds: overlapSeconds
+        let plan = try silenceAwareChunkPlan(
+            for: sourceFile,
+            maxSourceFrames: maxSourceFrames,
+            overlapSeconds: overlapSeconds,
+            silenceLookbackSeconds: silenceLookbackSeconds,
+            silenceRMSThreshold: silenceRMSThreshold
         )
 
         guard !plan.isEmpty else {
@@ -368,6 +375,222 @@ public enum AudioChunker {
         }
 
         return merged
+    }
+
+    // MARK: - Private Silence-Valley Scanning
+
+    /// Builds a chunk plan that prefers splitting at low-energy pauses inside the trailing lookback
+    /// window before each `maxSourceFrames` boundary, falling back to `overlapSeconds` when speech
+    /// is continuous.
+    private static func silenceAwareChunkPlan(
+        for sourceFile: AVAudioFile,
+        maxSourceFrames: Int64,
+        overlapSeconds: Double,
+        silenceLookbackSeconds: Double,
+        silenceRMSThreshold: Float
+    ) throws -> [AudioChunkPlanItem] {
+        let totalSourceFrames = sourceFile.length
+        let sourceSampleRate = sourceFile.processingFormat.sampleRate
+        guard totalSourceFrames > 0, sourceSampleRate > 0, maxSourceFrames > 0 else {
+            return []
+        }
+
+        if totalSourceFrames <= maxSourceFrames {
+            return [
+                AudioChunkPlanItem(
+                    index: 0,
+                    startFrame: 0,
+                    frameCount: totalSourceFrames,
+                    startOffsetSeconds: 0
+                )
+            ]
+        }
+
+        let requestedOverlapFrames = overlapSeconds > 0
+            ? Int64((overlapSeconds * sourceSampleRate).rounded())
+            : 0
+        let overlapFrames = min(max(0, requestedOverlapFrames), maxSourceFrames / 4)
+        let fallbackStepFrames = max(1, maxSourceFrames - overlapFrames)
+
+        var plan: [AudioChunkPlanItem] = []
+        var startFrame: Int64 = 0
+        var index = 0
+
+        while startFrame < totalSourceFrames {
+            try Task.checkCancellation()
+            let remaining = totalSourceFrames - startFrame
+            if remaining <= maxSourceFrames {
+                plan.append(
+                    AudioChunkPlanItem(
+                        index: index,
+                        startFrame: startFrame,
+                        frameCount: remaining,
+                        startOffsetSeconds: Double(startFrame) / sourceSampleRate
+                    )
+                )
+                break
+            }
+
+            let hardEndFrame = startFrame + maxSourceFrames
+            if let quietSplitFrame = try findQuietSplitFrame(
+                in: sourceFile,
+                chunkStartFrame: startFrame,
+                hardEndFrame: hardEndFrame,
+                lookbackSeconds: silenceLookbackSeconds,
+                silenceRMSThreshold: silenceRMSThreshold
+            ) {
+                let frameCount = quietSplitFrame - startFrame
+                plan.append(
+                    AudioChunkPlanItem(
+                        index: index,
+                        startFrame: startFrame,
+                        frameCount: frameCount,
+                        startOffsetSeconds: Double(startFrame) / sourceSampleRate
+                    )
+                )
+                startFrame = quietSplitFrame
+            } else {
+                plan.append(
+                    AudioChunkPlanItem(
+                        index: index,
+                        startFrame: startFrame,
+                        frameCount: maxSourceFrames,
+                        startOffsetSeconds: Double(startFrame) / sourceSampleRate
+                    )
+                )
+                startFrame += fallbackStepFrames
+            }
+            index += 1
+        }
+
+        return plan
+    }
+
+    /// Scans the trailing `lookbackSeconds` before `hardEndFrame` in bounded buffers and returns the
+    /// midpoint frame of the quietest RMS valley below `silenceRMSThreshold`, or `nil` when no
+    /// sufficiently quiet pause exists in the lookback window.
+    private static func findQuietSplitFrame(
+        in sourceFile: AVAudioFile,
+        chunkStartFrame: Int64,
+        hardEndFrame: Int64,
+        lookbackSeconds: Double,
+        silenceRMSThreshold: Float
+    ) throws -> Int64? {
+        let sampleRate = sourceFile.processingFormat.sampleRate
+        let channelCount = Int(sourceFile.processingFormat.channelCount)
+        let maxFramesInChunk = hardEndFrame - chunkStartFrame
+        guard lookbackSeconds > 0,
+              silenceRMSThreshold > 0,
+              sampleRate > 0,
+              channelCount > 0,
+              maxFramesInChunk > 1 else {
+            return nil
+        }
+
+        // Keep at least 25% of the chunk budget before the scan window so forward progress is
+        // guaranteed even on short test budgets smaller than `lookbackSeconds`.
+        let minChunkFrames = max(1, maxFramesInChunk / 4)
+        let requestedLookbackFrames = Int64((lookbackSeconds * sampleRate).rounded())
+        let lookbackFrames = min(requestedLookbackFrames, maxFramesInChunk - minChunkFrames)
+        guard lookbackFrames > 0 else { return nil }
+
+        let searchStartFrame = hardEndFrame - lookbackFrames
+        let windowFrames = min(
+            Int(lookbackFrames),
+            max(1, Int((defaultSilenceAnalysisWindowSeconds * sampleRate).rounded()))
+        )
+        let readBufferFrames: AVAudioFrameCount = 16_384
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: sourceFile.processingFormat,
+            frameCapacity: readBufferFrames
+        ) else {
+            return nil
+        }
+
+        sourceFile.framePosition = searchStartFrame
+        var currentFrame = searchStartFrame
+        var remainingFrames = lookbackFrames
+        var sumSquares: Double = 0
+        var framesInWindow = 0
+
+        var bestRMS: Float?
+        var bestRunStartFrame: Int64 = 0
+        var bestRunEndFrame: Int64 = 0
+        var inBestRun = false
+
+        while remainingFrames > 0 {
+            try Task.checkCancellation()
+            let framesToRead = AVAudioFrameCount(min(Int64(readBufferFrames), remainingFrames))
+            guard framesToRead > 0 else { break }
+
+            do {
+                try sourceFile.read(into: buffer, frameCount: framesToRead)
+            } catch {
+                break
+            }
+
+            let framesRead = Int(buffer.frameLength)
+            guard framesRead > 0, let channelData = buffer.floatChannelData else {
+                break
+            }
+
+            for frameIndex in 0..<framesRead {
+                var frameEnergy: Double = 0
+                for channel in 0..<channelCount {
+                    let sample = Double(channelData[channel][frameIndex])
+                    frameEnergy += sample * sample
+                }
+                sumSquares += frameEnergy / Double(channelCount)
+                framesInWindow += 1
+                currentFrame += 1
+
+                if framesInWindow == windowFrames {
+                    let rms = Float(sqrt(sumSquares / Double(windowFrames)))
+                    let windowEnd = currentFrame
+                    let windowStart = windowEnd - Int64(windowFrames)
+
+                    if rms < silenceRMSThreshold {
+                        if let currentBest = bestRMS {
+                            if rms < currentBest - 1e-6 {
+                                bestRMS = rms
+                                bestRunStartFrame = windowStart
+                                bestRunEndFrame = windowEnd
+                                inBestRun = true
+                            } else if abs(rms - currentBest) <= 1e-6 {
+                                if inBestRun {
+                                    bestRunEndFrame = windowEnd
+                                } else {
+                                    bestRunStartFrame = windowStart
+                                    bestRunEndFrame = windowEnd
+                                    inBestRun = true
+                                }
+                            } else {
+                                inBestRun = false
+                            }
+                        } else {
+                            bestRMS = rms
+                            bestRunStartFrame = windowStart
+                            bestRunEndFrame = windowEnd
+                            inBestRun = true
+                        }
+                    } else {
+                        inBestRun = false
+                    }
+
+                    sumSquares = 0
+                    framesInWindow = 0
+                }
+            }
+
+            remainingFrames = max(0, remainingFrames - Int64(framesRead))
+        }
+
+        guard bestRMS != nil else { return nil }
+        let candidate = bestRunStartFrame + (bestRunEndFrame - bestRunStartFrame) / 2
+        guard candidate > chunkStartFrame, candidate <= hardEndFrame else {
+            return nil
+        }
+        return candidate
     }
 
     // MARK: - Private WAV Chunk Writer

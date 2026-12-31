@@ -74,12 +74,27 @@ public struct BatchTranscriptionItem: Identifiable, Equatable, Sendable {
 
 /// Provider, privacy route, and chunking settings applied to queued batch jobs.
 public struct BatchTranscriptionConfiguration: Equatable, Sendable {
+    /// Fallback overlap used when continuous audio has no quiet pause in the lookback window.
+    public static let defaultChunkOverlapSeconds: Double = 1.5
+
+    /// Default Transcription Studio correction policy: preserves protected spans and applies
+    /// custom dictionary replacements while keeping spoken punctuation disabled for pre-recorded audio.
+    public static let defaultStudioCorrectionPolicy = CorrectionPolicy(
+        tone: .standard,
+        allowDisfluencyRemoval: true,
+        allowFalseStartRemoval: true,
+        allowSpokenPunctuation: false,
+        allowNumberFormatting: true,
+        preserveProtectedSpans: true
+    )
+
     public var preferredProviderID: String?
     public var privacyRoute: PrivacyRoute
     public var locale: Locale
     /// Spoken-language choice handed to the recognizer (Whisper's `language`, Gemini steering).
     public var dictationLanguage: DictationLanguage
     public var vocabulary: VocabularySnapshot
+    public var correctionPolicy: CorrectionPolicy
     public var chunkOverlapSeconds: Double
     public var maxChunkBytesOverride: Int?
 
@@ -89,7 +104,8 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         locale: Locale = Locale.current,
         dictationLanguage: DictationLanguage = .system,
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
-        chunkOverlapSeconds: Double = 0,
+        correctionPolicy: CorrectionPolicy = BatchTranscriptionConfiguration.defaultStudioCorrectionPolicy,
+        chunkOverlapSeconds: Double = BatchTranscriptionConfiguration.defaultChunkOverlapSeconds,
         maxChunkBytesOverride: Int? = nil
     ) {
         self.preferredProviderID = preferredProviderID
@@ -97,6 +113,7 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
         self.locale = locale
         self.dictationLanguage = dictationLanguage
         self.vocabulary = vocabulary
+        self.correctionPolicy = correctionPolicy
         self.chunkOverlapSeconds = chunkOverlapSeconds
         self.maxChunkBytesOverride = maxChunkBytesOverride
     }
@@ -132,7 +149,9 @@ public struct BatchTranscriptionConfiguration: Equatable, Sendable {
             vocabulary: VocabularySnapshot(
                 terms: Array(Set(dictionary.values)).sorted(),
                 replacements: dictionary
-            )
+            ),
+            correctionPolicy: Self.defaultStudioCorrectionPolicy,
+            chunkOverlapSeconds: Self.defaultChunkOverlapSeconds
         )
     }
 }
@@ -145,6 +164,7 @@ public actor BatchTranscriptionQueue {
 
     private let registry: SpeechProviderRegistry
     private let extractor: any MediaAudioExtracting
+    private let corrector: any TranscriptCorrector
     private let chunkSplitter: ChunkSplitter
     private let cloudConsentProvider: @Sendable () -> Bool
     private let scratchRootDirectory: URL
@@ -161,6 +181,7 @@ public actor BatchTranscriptionQueue {
     public init(
         registry: SpeechProviderRegistry = .shared,
         extractor: any MediaAudioExtracting = MediaAudioExtractor(),
+        corrector: any TranscriptCorrector = DeterministicCorrector(),
         chunkSplitter: @escaping ChunkSplitter = { artifact, maxBytes, overlap, dir in
             try AudioChunker.split(
                 artifact: artifact,
@@ -176,6 +197,7 @@ public actor BatchTranscriptionQueue {
     ) {
         self.registry = registry
         self.extractor = extractor
+        self.corrector = corrector
         self.chunkSplitter = chunkSplitter
         self.cloudConsentProvider = cloudConsentProvider
         self.scratchRootDirectory = scratchRootDirectory
@@ -553,8 +575,16 @@ public actor BatchTranscriptionQueue {
             try Task.checkCancellation()
 
             let mergedSegments = AudioChunker.mergeChunkSegments(chunkResults)
+            let correctedSegments = try await applyCorrection(
+                to: mergedSegments,
+                config: config,
+                recognizerDescriptor: recognizer.descriptor,
+                audioSHA256: extractedArtifact.sha256Hex
+            )
+            try Task.checkCancellation()
+
             updateItem(id: itemID) { item in
-                item.segments = mergedSegments
+                item.segments = correctedSegments
                 item.status = .completed
                 item.failure = nil
             }
@@ -588,6 +618,69 @@ public actor BatchTranscriptionQueue {
                 item.failure = wrapped
             }
         }
+    }
+
+    private func applyCorrection(
+        to segments: [SpeechSegment],
+        config: BatchTranscriptionConfiguration,
+        recognizerDescriptor: SpeechProviderDescriptor,
+        audioSHA256: String
+    ) async throws -> [SpeechSegment] {
+        guard !segments.isEmpty,
+              config.privacyRoute.permits(corrector.descriptor.privacyRoute) else {
+            return segments
+        }
+
+        let correctionSessionID = VoiceSessionID()
+        var corrected: [SpeechSegment] = []
+        corrected.reserveCapacity(segments.count)
+
+        for (index, segment) in segments.enumerated() {
+            try Task.checkCancellation()
+            let raw = RawTranscript(
+                text: segment.text,
+                localeIdentifier: config.locale.identifier,
+                confidence: segment.confidence,
+                providerID: recognizerDescriptor.id,
+                modelVersion: recognizerDescriptor.modelVersion,
+                audioSHA256: audioSHA256
+            )
+            let finalTranscript = await CorrectionPipeline.execute(
+                rawTranscript: raw,
+                corrector: corrector,
+                policy: config.correctionPolicy,
+                vocabulary: config.vocabulary,
+                dictationLanguage: config.dictationLanguage,
+                deadline: Date().addingTimeInterval(30),
+                privacyRoute: config.privacyRoute,
+                sessionID: correctionSessionID,
+                generation: SessionGeneration(rawValue: UInt64(index + 1))
+            )
+            try Task.checkCancellation()
+
+            let finalText: String
+            switch finalTranscript.validationOutcome {
+            case .accepted:
+                finalText = finalTranscript.text
+            case .fallbackToRaw, .rejected, .notApplicable:
+                finalText = segment.text
+            }
+
+            corrected.append(
+                SpeechSegment(
+                    segmentID: segment.segmentID,
+                    revision: segment.revision,
+                    startSeconds: segment.startSeconds,
+                    durationSeconds: segment.durationSeconds,
+                    text: finalText,
+                    alternatives: segment.alternatives,
+                    confidence: segment.confidence,
+                    finality: segment.finality
+                )
+            )
+        }
+
+        return corrected
     }
 
     private func updateItem(id: UUID, mutate: (inout BatchTranscriptionItem) -> Void) {
