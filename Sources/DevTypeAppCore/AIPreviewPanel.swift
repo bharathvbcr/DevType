@@ -56,10 +56,10 @@ enum AIPreviewPanel {
 
     static let compactFittingPolicy = WindowContentSizeLock.FittingPolicy(
         baseWidth: 420,
-        minHeight: 168,
-        maxHeight: 240,
+        minHeight: 220,
+        maxHeight: 390,
         screenInset: 32,
-        minimumClampedHeight: 148
+        minimumClampedHeight: 168
     )
 
     static let expandedFittingPolicy = WindowContentSizeLock.FittingPolicy(
@@ -134,9 +134,13 @@ enum AIPreviewPanel {
         availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
         speechController: VoiceSpeechController = .shared,
-        initialResult: String? = nil
+        initialResult: String? = nil,
+        superseding: AITransformDiscardHandle? = nil
     ) {
         if isOpen { close() }
+        // The compact bar's Expand hands over the request it abandoned, so a rerun here
+        // queues behind that unwind the same way a reopened preview does.
+        if let superseding { supersededHandle = superseding }
         let resolvedBundleID = sourceAppBundleID ?? sourceApp?.bundleIdentifier
         open(
             input: input,
@@ -168,6 +172,9 @@ enum AIPreviewPanel {
     static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
     static var activeFocusManagerForTesting: WindowFocusManager? { controller?.focusManagerForTesting }
     static var activeLayoutModeForTesting: LayoutMode? { controller?.layoutMode }
+    static var isCompactHeaderTrailingConstraintActiveForTesting: Bool? {
+        controller?.isCompactHeaderTrailingConstraintActiveForTesting
+    }
 
     static func setLayoutModeForTesting(_ mode: LayoutMode) {
         controller?.setLayoutMode(mode, userInitiated: true)
@@ -939,9 +946,9 @@ private final class AIPreviewController: NSViewController {
     )
     /// The request whose partials the coalescer is currently carrying.
     private var partialGeneration: UInt64 = 0
-    /// Set when this generation failed as a refusal, so a partial that arrives after
-    /// the completion cannot put the refusal back on screen. Other failures do not set it.
-    private var refusalGeneration: UInt64?
+    /// The generation that has completed. A partial that arrives after it cannot put rejected
+    /// text back, cut a finished result short, or return the panel to `.streaming` for good.
+    private var completedGeneration: UInt64?
     private var kind: AITransformKind
     private let sourceApp: NSRunningApplication?
     private let intentContext: AppIntentContext?
@@ -1085,6 +1092,13 @@ private final class AIPreviewController: NSViewController {
     let speechSession: InlineSpeechSessionController
     private var resultBottomToErrorConstraints: [NSLayoutConstraint] = []
     private var resultBottomToSpeechBarConstraints: [NSLayoutConstraint] = []
+    private var headerTextTrailingToPopupsConstraint: NSLayoutConstraint?
+    private var headerTextTrailingToRootConstraint: NSLayoutConstraint?
+
+    var isCompactHeaderTrailingConstraintActiveForTesting: Bool {
+        headerTextTrailingToRootConstraint?.isActive == true
+            && headerTextTrailingToPopupsConstraint?.isActive == false
+    }
 
     var areResultBottomsPinnedToSpeechBarForTesting: Bool {
         !resultBottomToSpeechBarConstraints.isEmpty
@@ -1536,6 +1550,15 @@ private final class AIPreviewController: NSViewController {
         let splitBottomToBar = splitDiffView.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
         resultBottomToSpeechBarConstraints = [scrollBottomToBar, diffBottomToBar, splitBottomToBar]
 
+        headerTextTrailingToPopupsConstraint = headerText.trailingAnchor.constraint(
+            lessThanOrEqualTo: popupsStack.leadingAnchor,
+            constant: -8
+        )
+        headerTextTrailingToRootConstraint = headerText.trailingAnchor.constraint(
+            lessThanOrEqualTo: root.trailingAnchor,
+            constant: -18
+        )
+
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
@@ -1543,7 +1566,6 @@ private final class AIPreviewController: NSViewController {
             headerText.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             popupsStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             popupsStack.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            headerText.trailingAnchor.constraint(lessThanOrEqualTo: popupsStack.leadingAnchor, constant: -8),
 
             spinner.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 28),
             spinner.centerXAnchor.constraint(equalTo: root.centerXAnchor),
@@ -1677,6 +1699,7 @@ private final class AIPreviewController: NSViewController {
         for constraint in resultBottomToSpeechBarConstraints {
             constraint.isActive = barVisible
         }
+        recalculateCompactSizeIfNeeded()
     }
 
     func applyInitialFocus(in panel: FormKeyablePanel) {
@@ -1869,9 +1892,7 @@ private final class AIPreviewController: NSViewController {
 
     private func applyPartial(_ partial: String?, generation: UInt64) {
         guard isLive(generation), let partial else { return }
-        // A refusal completion already cleared this generation. A later snapshot must
-        // not put the refusal back; other failures still accept a late partial.
-        guard refusalGeneration != generation else { return }
+        guard completedGeneration != generation else { return }
         partialGeneration = generation
         partialCoalescer.offer(partial)
     }
@@ -1879,7 +1900,7 @@ private final class AIPreviewController: NSViewController {
     /// Applies the newest queued partial. Growth is appended to the text storage, which lays
     /// out only the new tail; a revision of earlier text replaces the view.
     private func showPartial(_ partial: String, isStreaming: Bool = true) {
-        guard isLive(partialGeneration), refusalGeneration != partialGeneration else { return }
+        guard isLive(partialGeneration) else { return }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
             if !tail.isEmpty {
@@ -1907,11 +1928,13 @@ private final class AIPreviewController: NSViewController {
         // with no text, no spinner and nothing on the way.
         guard isLive(generation) else { return }
         // A success replaces the text with its exact result, so a queued partial is dropped.
-        // A failure other than refusal keeps the streamed text for Replace/Copy — and the
-        // newest partial may still be queued when the completion task overtakes the
-        // coalescer's turn. A refusal is not insertable: that partial is not shown, and
-        // anything already on screen is cleared. The error label stays.
+        // A transport or availability failure keeps the streamed text for Replace/Copy — and
+        // the newest partial may still be queued when the completion task overtakes the
+        // coalescer's turn. Output a guard rejected (refusal, prompt echo, language drift,
+        // unexpected rewrite) is not insertable: that partial is not shown, and anything
+        // already on screen is cleared. The error label stays.
         let unshownPartial = partialCoalescer.takePending()
+        completedGeneration = generation
         discardHandle = nil
 
         // `.discarded` for the *live* request is unreachable from this panel — every discard
@@ -1943,9 +1966,8 @@ private final class AIPreviewController: NSViewController {
                 postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
             }
         case .failure(let error):
-            if error == .refusal {
+            if error.invalidatesPartial {
                 speechSession.stop()
-                refusalGeneration = generation
                 resultText = ""
                 setPlainResultText("")
                 showingDiff = false
@@ -2098,6 +2120,7 @@ private final class AIPreviewController: NSViewController {
         updateSpeechBarVisibility()
         updateResultAccessibilityLabel()
         rebuildKeyViewLoop()
+        recalculateCompactSizeIfNeeded()
     }
 
     private func applyResultContentLayout(resetDiffScroll: Bool) {
@@ -2305,12 +2328,52 @@ private final class AIPreviewController: NSViewController {
         case .expanded:
             return AIPreviewPanel.panelSize.height
         case .compact:
+            let snapshot = ThemeEngine.currentSnapshot
+            let scale = max(0.85, snapshot.textScale)
             let lineEstimate = max(1, Int(ceil(Double(max(resultText.count, input.count)) / 48.0)))
-            let estimatedHeight = CGFloat(140 + min(lineEstimate, 4) * 22)
-            return min(
-                max(estimatedHeight, AIPreviewPanel.compactFittingPolicy.minHeight),
-                AIPreviewPanel.compactFittingPolicy.maxHeight
+            let textViewportHeight = max(
+                snapshot.scaled(64),
+                CGFloat(min(lineEstimate, 4)) * snapshot.scaled(22)
             )
+            // Fixed chrome: top badge (16 + 32) + content gaps (14 + 8)
+            // + footer (10 + hairline + 12 + secondaryActions + 8 + primaryActions + 16).
+            let fixedChromeHeight = 48 + 14 + 8 + 10 + snapshot.borderWidth + 12
+                + snapshot.controlHeight + 8 + snapshot.controlHeight + 16
+            let optionalChromeHeight = compactOptionalChromeHeight(for: snapshot)
+            let estimatedHeight = ceil(fixedChromeHeight + textViewportHeight + optionalChromeHeight)
+            let scaledMinHeight = ceil(AIPreviewPanel.compactFittingPolicy.minHeight * scale)
+            let scaledMaxHeight = ceil(AIPreviewPanel.compactFittingPolicy.maxHeight * scale)
+            return min(max(estimatedHeight, scaledMinHeight), scaledMaxHeight)
+        }
+    }
+
+    private func compactOptionalChromeHeight(for snapshot: ThemeSnapshot) -> CGFloat {
+        guard isViewLoaded else { return 0 }
+        var extra: CGFloat = 0
+        if !diffToolbar.isHidden {
+            extra += Self.measuredFittingHeight(of: diffToolbar, fallback: snapshot.scaled(28)) + 4
+        }
+        if !speechControlBar.isHidden {
+            extra += Self.measuredFittingHeight(of: speechControlBar, fallback: snapshot.scaled(32)) + 8
+        }
+        if !errorLabel.isHidden, !errorLabel.stringValue.isEmpty {
+            extra += Self.measuredFittingHeight(of: errorLabel, fallback: snapshot.scaled(18))
+        }
+        return extra
+    }
+
+    private static func measuredFittingHeight(of view: NSView, fallback: CGFloat) -> CGFloat {
+        let height = view.fittingSize.height
+        if height.isFinite, height > 0 {
+            return ceil(height)
+        }
+        return fallback
+    }
+
+    private func recalculateCompactSizeIfNeeded() {
+        guard layoutMode == .compact, isViewLoaded else { return }
+        MainActor.assumeIsolated {
+            sizeLock?.recalculateSize()
         }
     }
 
@@ -2328,11 +2391,9 @@ private final class AIPreviewController: NSViewController {
         }
         updateErrorLabelPreferredMaxLayoutWidth(for: ThemeEngine.currentSnapshot)
         rebuildKeyViewLoop()
-        if userInitiated {
-            postAnnouncement(loc.s(
-                nextMode == .expanded ? "ai.preview.announce.expanded" : "ai.preview.announce.compact"
-            ))
-        }
+        postAnnouncement(loc.s(
+            nextMode == .expanded ? "ai.preview.announce.expanded" : "ai.preview.announce.compact"
+        ))
     }
 
     private func autoExpandIfNeeded(for text: String) {
@@ -2340,9 +2401,7 @@ private final class AIPreviewController: NSViewController {
         if AIPreviewPanel.defaultLayoutMode(for: text) == .expanded {
             setLayoutMode(.expanded, userInitiated: false)
         } else {
-            MainActor.assumeIsolated {
-                sizeLock?.recalculateSize()
-            }
+            recalculateCompactSizeIfNeeded()
         }
     }
 
@@ -2351,6 +2410,13 @@ private final class AIPreviewController: NSViewController {
         let isCompact = layoutMode == .compact
         subtitleLabel.isHidden = isCompact
         popupsStack.isHidden = isCompact
+        if isCompact {
+            headerTextTrailingToPopupsConstraint?.isActive = false
+            headerTextTrailingToRootConstraint?.isActive = true
+        } else {
+            headerTextTrailingToRootConstraint?.isActive = false
+            headerTextTrailingToPopupsConstraint?.isActive = true
+        }
         replaceAndCopyButton.isHidden = isCompact
         copyButton.isHidden = isCompact
         // Retry is the way out of a failed generation, so compact mode never hides it then.
@@ -2368,6 +2434,7 @@ private final class AIPreviewController: NSViewController {
         let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
         showingDiff.toggle()
         applyPresentationState(presentationState, resetDiffScroll: true)
+        recalculateCompactSizeIfNeeded()
         restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
         if showingDiff {
             postAnnouncement(loc.s("ai.preview.announce.showingDiff"))
@@ -2382,6 +2449,7 @@ private final class AIPreviewController: NSViewController {
         diffMode = diffMode == .unified ? .split : .unified
         showingDiff = true
         applyPresentationState(presentationState, resetDiffScroll: true)
+        recalculateCompactSizeIfNeeded()
         restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
         announceDiffMode()
     }

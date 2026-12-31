@@ -118,7 +118,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .unavailable(.unsupportedOS), .busy, .emptyInput, .missingInstructions,
             .inputTooLarge(estimatedTokens: 1, contextSize: 1), .guardrailViolation,
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
-            .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
+            .assetsUnavailable, .decodingFailure, .responseTruncated, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
             .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
             .localResponseTooLarge, .cloudConsentRequired, .cloudAPIKeyMissing,
@@ -450,6 +450,20 @@ final class AppStringKeyCoverageTests: XCTestCase {
                     "\(formatKey) in \(language.rawValue) must include a %@ placeholder"
                 )
             }
+        }
+    }
+
+    func testExpansionFeedbackPreferenceKeysResolve() {
+        for cue in ExpansionSoundCue.allCases {
+            assertResolves(cue.localizationKey, origin: "ExpansionSoundCue.\(cue.rawValue)")
+        }
+        for key in [
+            "prefs.general.expansionSound",
+            "prefs.general.expansionSound.hint",
+            "prefs.general.expansionToast",
+            "prefs.general.expansionToast.hint"
+        ] {
+            assertResolves(key, origin: "GeneralPreferencesViewController")
         }
     }
 }

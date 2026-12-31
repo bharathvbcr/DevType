@@ -138,6 +138,24 @@ public enum SelectionReplacementGuard {
         case unverifiable
     }
 
+    /// Whether a typed trigger landed where the remembered selection was.
+    ///
+    /// Typing over a selection leaves the trigger at the selection's start, so the caret sits
+    /// between that start and the trigger's end. Further on, other text was typed or pasted first
+    /// and the selection is already gone; before the start, the field was cleared or rewritten.
+    /// Either way the remembered text is no longer what the trigger stands for.
+    ///
+    /// A host that publishes late reports the caret short of the trigger's end, which is still
+    /// inside. A caret at 0 beside a selection that was not is a host that does not report one.
+    static func triggerReplacedSelection(
+        _ selection: NSRange?, caret: NSRange?, triggerUTF16Count: Int
+    ) -> Bool {
+        guard let start = validRange(selection)?.location,
+              let caret = validRange(caret)?.location,
+              caret != 0 else { return true }
+        return caret >= start && caret - start <= triggerUTF16Count
+    }
+
     static let refusalPrefix = "Selection changed before replace — "
 
     /// The pipeline path every refusal from this guard is recorded under.

@@ -77,6 +77,8 @@ public enum VoiceAITriggerParser {
             trimmed: trimmed, lower: lower, wakeWords: wakeWords
         )
 
+        let key = matchKey(bodyLower)
+
         // 1. Check custom triggers first (longest phrase match first to avoid prefix shadowing)
         let sortedTriggers = customTriggers.sorted { $0.key.count > $1.key.count }
 
@@ -111,12 +113,14 @@ public enum VoiceAITriggerParser {
             }
 
             // Pattern B: Exact match (e.g. "explain code", "rephrase", "prompt enhance") -> transforms current selection
-            if bodyLower == lowerPhrase || bodyLower == lowerPhrase + " this" {
+            // The raw body is compared as well, for a configured phrase that itself ends in
+            // punctuation.
+            if [lowerPhrase, lowerPhrase + " this"].contains(where: { $0 == bodyLower || $0 == key }) {
                 return VoiceAICommand(kind: kind, triggerPhrase: phrase, target: .selection)
             }
 
             // "proofread final insertion" — act on what was just typed.
-            for suffix in lastInsertionPhrases where bodyLower == lowerPhrase + " " + suffix {
+            for suffix in lastInsertionPhrases where key == lowerPhrase + " " + suffix {
                 return VoiceAICommand(kind: kind, triggerPhrase: phrase, target: .lastInsertion)
             }
         }
@@ -139,12 +143,25 @@ public enum VoiceAITriggerParser {
                 }
             }
 
-            if bodyLower == name {
+            if key == name {
                 return VoiceAICommand(kind: kind, triggerPhrase: name, target: .selection)
             }
         }
 
         return nil
+    }
+
+    /// Sentence punctuation the recognizer or the correction pass puts after a command. Used
+    /// only to compare; a spoken payload is always returned as it was dictated.
+    private static let trailingPunctuation = CharacterSet(charactersIn: ".,!?…。！？，、\"'”’»」』")
+        .union(.whitespacesAndNewlines)
+
+    private static func matchKey(_ lowercased: String) -> String {
+        var scalars = Substring(lowercased).unicodeScalars
+        while let last = scalars.last, trailingPunctuation.contains(last) {
+            scalars.removeLast()
+        }
+        return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Wake words
@@ -161,8 +178,11 @@ public enum VoiceAITriggerParser {
         wakeWords: [String]
     ) -> (body: String, lower: String, hadWakeWord: Bool) {
         for wake in wakeWords.sorted(by: { $0.count > $1.count }) {
-            let prefix = wake.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) + " "
-            guard !prefix.isEmpty, lower.hasPrefix(prefix) else { continue }
+            let word = wake.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            // Recognizers punctuate a spoken pause: "Dev, rewrite this."
+            guard !word.isEmpty,
+                  let prefix = [word + " ", word + ", "].first(where: { lower.hasPrefix($0) })
+            else { continue }
 
             let body = String(trimmed.dropFirst(prefix.count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -174,7 +194,7 @@ public enum VoiceAITriggerParser {
 
     /// A payload that names the last insertion targets that text rather than being it.
     static func target(forPayload payload: String) -> VoiceCommandTarget {
-        let lower = payload.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = matchKey(payload.lowercased())
         if lower.isEmpty { return .selection }
         if lastInsertionPhrases.contains(lower) { return .lastInsertion }
         if lower == "this" || lower == "that" { return .selection }

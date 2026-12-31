@@ -150,6 +150,34 @@ public struct ConfiguredVoiceResolution: Equatable, Hashable, Sendable {
     }
 }
 
+/// Structured metadata describing an active utterance that fell back from a missing configured voice.
+public struct SpeechVoiceFallbackInfo: Equatable, Hashable, Sendable {
+    public let removedVoiceIdentifier: String
+    public let fallbackVoiceName: String
+    public let source: VoicePreferenceSource
+
+    public init(
+        removedVoiceIdentifier: String,
+        fallbackVoiceName: String,
+        source: VoicePreferenceSource
+    ) {
+        self.removedVoiceIdentifier = removedVoiceIdentifier
+        self.fallbackVoiceName = fallbackVoiceName
+        self.source = source
+    }
+
+    /// Human-readable display name extracted from `removedVoiceIdentifier`
+    /// (for example `"Ava"` from `"com.apple.voice.premium.en-US.Ava"`).
+    public var missingVoiceDisplayName: String {
+        let trimmed = removedVoiceIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return removedVoiceIdentifier }
+        if let lastComponent = trimmed.split(separator: ".").last, !lastComponent.isEmpty {
+            return String(lastComponent)
+        }
+        return trimmed
+    }
+}
+
 /// Shared on-device voice admission, quality ranking, language routing, and fallback policy.
 ///
 /// Used by both `SpeechSynthesisCoordinator` (live snippet playback) and `AVSpeechOutputService` /

@@ -34,6 +34,15 @@ public enum AIPromptLeakGuard {
         return found
     }()
 
+    /// Instruction sentences long enough to be recognisably ours. Instructions are ordinary
+    /// English, so a short clause ("combine them", "do not add commentary") also turns up in
+    /// correct answers, where a match deletes or refuses the user's text.
+    private static func instructionPhrases(for kind: AITransformKind) -> [String] {
+        AIPromptEcho.phrases(framing: kind.instructions).filter {
+            $0.count >= 28 && $0.split(separator: " ").count >= 5
+        }
+    }
+
     /// Normalized clauses from every static prompt surface, longest first.
     ///
     /// Built once from all transform kinds — framings, instruction blocks, and
@@ -44,7 +53,7 @@ public enum AIPromptLeakGuard {
         var found = Set<String>()
         for kind in AITransformKind.allCases {
             found.formUnion(AIPromptEcho.phrases(framing: kind.framing))
-            found.formUnion(AIPromptEcho.phrases(framing: kind.instructions))
+            found.formUnion(instructionPhrases(for: kind))
         }
         found.formUnion(intentSteeringPhrases)
         return found.sorted { $0.count > $1.count }
@@ -63,7 +72,7 @@ public enum AIPromptLeakGuard {
         for kind in AITransformKind.allCases {
             var found = Set<String>()
             found.formUnion(AIPromptEcho.phrases(framing: kind.framing))
-            found.formUnion(AIPromptEcho.phrases(framing: kind.instructions))
+            found.formUnion(instructionPhrases(for: kind))
             if kind.acceptsIntentSteering {
                 found.formUnion(intentSteeringPhrases)
             }
@@ -102,15 +111,11 @@ public enum AIPromptLeakGuard {
         exempting input: String?
     ) -> Verdict {
         guard !payload.isEmpty else { return .clean }
-        let exempt = input.map(AIPromptEcho.normalized) ?? ""
-        let outputNormalized = AIPromptEcho.normalized(payload)
-        guard !outputNormalized.isEmpty else { return .clean }
-        for phrase in phrases where !exempt.contains(phrase) {
-            if outputNormalized.contains(phrase) {
-                return Verdict(matchedPhrase: phrase)
-            }
-        }
-        return .clean
+        let outputWords = AIPromptEcho.wordForm(payload)
+        guard !outputWords.isEmpty else { return .clean }
+        return Verdict(matchedPhrase: AIPromptEcho.unauthored(phrases, input: input ?? "").first {
+            AIPromptEcho.contaminated(outputWords: outputWords, activePhrases: [$0])
+        })
     }
 
     // MARK: - Redaction

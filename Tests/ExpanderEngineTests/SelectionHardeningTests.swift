@@ -836,7 +836,13 @@ final class SelectionHardeningTests: XCTestCase {
             frontmostIsOwnProcess: false,
             focusAvailable: true,
             candidates: [
-                .init(text: nil, isOwnProcess: false, bundleID: "com.apple.TextEdit"),
+                // Answered no selection attribute, so it does not contradict the cache.
+                .init(
+                    text: nil,
+                    isOwnProcess: false,
+                    bundleID: "com.apple.TextEdit",
+                    supportsSelectionAttributes: false
+                ),
             ],
             cached: SelectionMonitor.CachedSelection(
                 text: "cached-short",

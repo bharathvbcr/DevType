@@ -162,6 +162,24 @@ public enum AITransformKind: String, Codable, Sendable, Equatable, CaseIterable 
         }
     }
 
+    /// Whether the learned tone and vocabulary summary is added to this kind's prompt.
+    ///
+    /// Only kinds that choose new wording can use a style preference. Proofread, the
+    /// translations, and the code and format kinds must return what the input says, so a list
+    /// of the user's favourite terms can only show up in the answer as text that was never
+    /// selected.
+    public var acceptsStyleContext: Bool {
+        switch self {
+        case .rewrite, .paraphrase, .expand, .condense, .mergeRewrite, .formal, .friendly,
+             .bulletize, .custom:
+            return true
+        case .proofread, .promptEnhance, .explainCode, .generateDocstring, .fixCode, .toJson,
+             .generateUnitTests, .gitCommitMessage, .explainRegex, .sqlQuery, .removeMarkdown,
+             .toMarkdown, .toTable, .translate, .translateTelugu, .translateHindi:
+            return false
+        }
+    }
+
     /// Localization key for the human title (`ai.kind.proofread`, …).
     public var localizationKey: String {
         "ai.kind.\(rawValue)"

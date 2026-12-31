@@ -213,7 +213,14 @@ public final class WhisperCppServerAdapter: SpeechRecognizer, @unchecked Sendabl
                     }
 
                     let parsed = try JSONDecoder().decode(WhisperResult.self, from: data)
-                    let text = parsed.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var text = RecognitionArtifactFilter.joinedLines(parsed.text)
+                    if RecognitionArtifactFilter.isSilenceArtifact(
+                        text,
+                        promptTerms: request.vocabulary.terms,
+                        audio: .measure(wav: audioData)
+                    ) {
+                        text = ""
+                    }
 
                     let latency = Date().timeIntervalSince(startTime) * 1000
                     let raw = RawTranscript(

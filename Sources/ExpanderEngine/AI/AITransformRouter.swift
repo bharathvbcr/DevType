@@ -1390,6 +1390,7 @@ public actor AITransformRouter: AITransformBackend {
              .busy,
              .concurrentRequests,
              .decodingFailure,
+             .responseTruncated,
              .unsupportedGuide,
              .languageDrift,
              .unexpectedRewrite,
@@ -1725,7 +1726,16 @@ public actor AITransformRouter: AITransformBackend {
                     completionQueue.async { onMetadata(warningMetadata) }
                 }
             }
-            finalResult = .success(restored.text)
+            // Without a metadata observer nobody is shown the warning, and direct delivery puts the
+            // text straight into the document.
+            let isUnusable = restored.containsDamagedPlaceholder
+                || (restored.placeholderIntegrityWarning && !Self.mayOmitContent(kind))
+            if onMetadata == nil, isUnusable {
+                diagnosticsStore.recordFailure(kind: kind.rawValue, error: "unexpectedRewrite", detail: "")
+                finalResult = .failure(.unexpectedRewrite)
+            } else {
+                finalResult = .success(restored.text)
+            }
         } else {
             finalResult = rawResult
         }
@@ -1740,6 +1750,19 @@ public actor AITransformRouter: AITransformBackend {
             )
         }
         return finalResult
+    }
+
+    /// Whether a correct answer may leave out something the selection contained. For the other
+    /// kinds a missing address or number is the user's text, lost.
+    private static func mayOmitContent(_ kind: AITransformKind) -> Bool {
+        switch kind {
+        case .proofread, .rewrite, .paraphrase, .expand, .formal, .friendly, .translate,
+             .translateTelugu, .translateHindi, .removeMarkdown, .toMarkdown, .toTable, .toJson:
+            return false
+        case .condense, .mergeRewrite, .bulletize, .promptEnhance, .explainCode, .generateDocstring,
+             .fixCode, .generateUnitTests, .gitCommitMessage, .explainRegex, .sqlQuery, .custom:
+            return true
+        }
     }
 
     private func resolveExplicitBackend(for mode: AIProviderMode) async -> Resolution {

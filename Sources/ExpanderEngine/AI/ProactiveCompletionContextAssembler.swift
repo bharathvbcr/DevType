@@ -74,16 +74,7 @@ public struct ProactiveCompletionContextAssembler: Sendable {
             return text.isEmpty ? nil : String(text.suffix(Self.maxPrefixCharacters))
         }
 
-        let effectivePrefix: String
-        if let boundedAXPrefix, !boundedAXPrefix.isEmpty {
-            if boundedTypedTail.isEmpty || boundedAXPrefix.hasSuffix(boundedTypedTail) {
-                effectivePrefix = boundedAXPrefix
-            } else {
-                effectivePrefix = boundedTypedTail
-            }
-        } else {
-            effectivePrefix = boundedTypedTail
-        }
+        let effectivePrefix = Self.effectivePrefix(typedTail: boundedTypedTail, axPrefix: boundedAXPrefix)
 
         let snippetHints = Self.selectSnippetHints(
             for: effectivePrefix,
@@ -105,6 +96,40 @@ public struct ProactiveCompletionContextAssembler: Sendable {
             snippetHints: snippetHints,
             repetitionHints: repetitionHints
         )
+    }
+
+    /// Smallest agreement between the field and the typed buffer that identifies them as the same
+    /// text, and the most characters the field may be behind by.
+    private static let minimumLagOverlap = 4
+    private static let maximumLagCharacters = 8
+
+    /// The text in front of the caret, preferring what the field itself reports.
+    ///
+    /// The typed buffer spans fields and sent messages, so it only stands in for a field that
+    /// cannot be read, and only from the last Return or Tab on, where the user may have left one.
+    /// Next to a readable field it adds at most the few characters the field has not published yet.
+    static func effectivePrefix(typedTail: String, axPrefix: String?) -> String {
+        let segment = typedTail.lastIndex(where: { $0.isNewline || $0 == "\t" })
+            .map { String(typedTail[typedTail.index(after: $0)...]) } ?? typedTail
+        guard let axPrefix, !axPrefix.isEmpty else { return segment }
+        guard !segment.isEmpty, !axPrefix.hasSuffix(segment) else { return axPrefix }
+
+        // The field is exactly the start of the segment. Checked before the looser matches below,
+        // which repeated text ("ha ha ha ") satisfies at the wrong offset.
+        if segment.hasPrefix(axPrefix), axPrefix.count >= minimumLagOverlap,
+           segment.count - axPrefix.count <= maximumLagCharacters {
+            return String(segment.suffix(maxPrefixCharacters))
+        }
+
+        for missing in 1...maximumLagCharacters {
+            let visible = segment.dropLast(missing)
+            guard visible.count >= minimumLagOverlap else { break }
+            // The field can also hold less than the segment: everything it shows is enough.
+            if axPrefix.hasSuffix(visible) || (axPrefix.count >= minimumLagOverlap && visible.hasSuffix(axPrefix)) {
+                return String((axPrefix + segment.suffix(missing)).suffix(maxPrefixCharacters))
+            }
+        }
+        return axPrefix
     }
 
     /// Reads up to 512 characters immediately preceding the caret via Accessibility using

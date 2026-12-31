@@ -41,15 +41,19 @@ public enum PreEgressPrivacyGuard {
 
         /// Restores deterministic placeholders in `output`.
         ///
-        /// When `isFinal` is `true`, verifies that every placeholder introduced into the input
-        /// survived intact and no malformed `[[DT_...` fragment remains. If a cloud model
+        /// When `isFinal` is `true`, first repairs placeholders the model only reformatted (case,
+        /// brackets, escaped underscores), then verifies that every placeholder introduced into
+        /// the input survived and no malformed `[[DT_...` fragment remains. If a cloud model
         /// dropped or altered a placeholder, `placeholderIntegrityWarning` is `true` so the UI
         /// can alert the user instead of silently injecting corrupted text.
+        ///
+        /// When `isFinal` is `false`, a placeholder still arriving at the end is held back.
         public func restore(_ output: String, isFinal: Bool) -> RestorationResult {
             guard !placeholderToOriginal.isEmpty else {
                 return RestorationResult(text: output, placeholderIntegrityWarning: false)
             }
-            var restored = output
+            let intact = isFinal ? repairingPlaceholders(in: output) : output
+            var restored = intact
             var missingPlaceholder = false
             // Sort longest-first for deterministic replacement order.
             let sortedKeys = placeholderToOriginal.keys.sorted { lhs, rhs in
@@ -64,27 +68,82 @@ public enum PreEgressPrivacyGuard {
                     missingPlaceholder = true
                 }
             }
-            let hasCorruptedFragment = isFinal && Self.containsAlteredPlaceholderFragment(in: restored)
+            if !isFinal,
+               let opening = restored.range(of: "[[", options: .backwards),
+               sortedKeys.contains(where: { $0.hasPrefix(restored[opening.lowerBound...]) }) {
+                restored = String(restored[..<opening.lowerBound])
+            }
+            let hasCorruptedFragment = isFinal && containsAlteredPlaceholderFragment(in: intact)
             return RestorationResult(
                 text: restored,
-                placeholderIntegrityWarning: missingPlaceholder || hasCorruptedFragment
+                placeholderIntegrityWarning: missingPlaceholder || hasCorruptedFragment,
+                containsDamagedPlaceholder: hasCorruptedFragment
             )
         }
 
-        private static func containsAlteredPlaceholderFragment(in text: String) -> Bool {
-            guard text.contains("DT_") || text.contains("[[DT") else { return false }
-            let markers = ["DT_EMAIL", "DT_PHONE", "DT_CARD", "DT_GOV_ID", "[[DT_"]
-            return markers.contains { text.contains($0) }
+        /// `text` without the placeholders themselves: what the author or the model wrote.
+        private func removingPlaceholders(from text: String) -> String {
+            placeholderToOriginal.keys.reduce(text) { $0.replacingOccurrences(of: $1, with: "") }
+        }
+
+        private var authoredText: String {
+            removingPlaceholders(from: redactedText + "\n" + (redactedCustomInstructions ?? ""))
+        }
+
+        /// Puts back the exact form of a placeholder whose category and number are still legible.
+        private func repairingPlaceholders(in output: String) -> String {
+            guard output.range(of: "DT", options: .caseInsensitive) != nil else { return output }
+            // Without the backslashes, because Markdown also writes the name as `DT\_EMAIL\_1`.
+            let authored = authoredText.replacingOccurrences(of: "\\", with: "")
+            var repaired = output
+            for placeholder in placeholderToOriginal.keys {
+                let name = placeholder.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                // The author's own word for something else.
+                guard authored.range(of: name, options: .caseInsensitive) == nil else { continue }
+                let pattern = #"(?<![A-Za-z0-9_])(?:\\?[\[{［【]){0,2}"#
+                    + name.replacingOccurrences(of: "_", with: #"\\?_"#)
+                    + #"(?![A-Za-z0-9_])(?:\\?[\]}］】]){0,2}"#
+                repaired = repaired
+                    .components(separatedBy: placeholder)
+                    .map {
+                        $0.replacingOccurrences(
+                            of: pattern,
+                            with: placeholder,
+                            options: [.regularExpression, .caseInsensitive]
+                        )
+                    }
+                    .joined(separator: placeholder)
+            }
+            return repaired
+        }
+
+        /// Checked before the originals go back in, and ignoring markers the author used, because
+        /// `DT_EMAIL_HOST` in the selection is not damage.
+        private func containsAlteredPlaceholderFragment(in output: String) -> Bool {
+            let remaining = removingPlaceholders(from: output)
+            let authored = authoredText
+            return ["DT_EMAIL", "DT_PHONE", "DT_CARD", "DT_GOV_ID", "[[DT_"].contains {
+                remaining.range(of: $0, options: .caseInsensitive) != nil
+                    && authored.range(of: $0, options: .caseInsensitive) == nil
+            }
         }
     }
 
     public struct RestorationResult: Equatable, Sendable {
         public let text: String
         public let placeholderIntegrityWarning: Bool
+        /// `text` still holds what is left of a placeholder. A placeholder that is only missing
+        /// sets the warning alone, since a summary may drop it on purpose.
+        public let containsDamagedPlaceholder: Bool
 
-        public init(text: String, placeholderIntegrityWarning: Bool) {
+        public init(
+            text: String,
+            placeholderIntegrityWarning: Bool,
+            containsDamagedPlaceholder: Bool = false
+        ) {
             self.text = text
             self.placeholderIntegrityWarning = placeholderIntegrityWarning
+            self.containsDamagedPlaceholder = containsDamagedPlaceholder
         }
     }
 
@@ -179,7 +238,7 @@ public enum PreEgressPrivacyGuard {
             return .blocked(.highEntropyCredential)
         }
 
-        var state = RedactionState()
+        var state = RedactionState(authored: surfaces.joined(separator: "\n"))
         let redactedInput = redactPII(in: input, state: &state)
         let redactedInstructions = customInstructions.map { redactPII(in: $0, state: &state) }
         return .allowed(
@@ -350,7 +409,18 @@ public enum PreEgressPrivacyGuard {
 
     // MARK: - Deterministic PII Redaction
 
+    /// Sent with redacted text. An echo of it trips the damaged-placeholder check, so it cannot
+    /// reach the document unnoticed.
+    static let placeholderInstruction =
+        "Tokens written as [[DT_…]] stand for private values. Keep every one exactly as written."
+
+    static func containsPlaceholder(_ text: String) -> Bool {
+        text.contains("[[DT_")
+    }
+
     private struct RedactionState {
+        /// Text the author wrote, whose own `[[DT_…]]` tokens must not be taken for placeholders.
+        let authored: String
         var counters: [PIICategory: Int] = [:]
         var originalToPlaceholder: [String: String] = [:]
         var placeholderToOriginal: [String: String] = [:]
@@ -360,7 +430,8 @@ public enum PreEgressPrivacyGuard {
             if let existing = originalToPlaceholder[key] {
                 return existing
             }
-            let nextIndex = (counters[category] ?? 0) + 1
+            var nextIndex = (counters[category] ?? 0) + 1
+            while authored.contains("[[DT_\(category.rawValue)_\(nextIndex)]]") { nextIndex += 1 }
             counters[category] = nextIndex
             let token = "[[DT_\(category.rawValue)_\(nextIndex)]]"
             originalToPlaceholder[key] = token

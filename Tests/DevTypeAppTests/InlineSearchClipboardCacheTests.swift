@@ -132,4 +132,68 @@ final class InlineSearchClipboardCacheTests: XCTestCase {
             "Once broker ownership ends, the board's concealed/transient markers must be enforced on refresh"
         )
     }
+
+    func testRefreshClipboardCachePopulatesPreviewAfterSingleAndChainedRestores() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let broker = makeBroker(board: board)
+        let controller = try makeController(broker: broker)
+
+        board.clearContents()
+        board.setString("https://devtype.example/restored", forType: .string)
+
+        // First expansion publish → restore.
+        let firstTicket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("FIRST-EXPANSION".utf8))]
+        ))
+        broker.registerPendingTicket(firstTicket)
+        broker.restore(firstTicket)
+
+        controller.refreshClipboardCache()
+        XCTAssertEqual(
+            controller.cachedClipboardPreview,
+            "https://devtype.example/restored",
+            "Inline search must keep showing restored normal user text after expansion restore"
+        )
+
+        // Second chained expansion publish → active lease → restore.
+        let secondTicket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("SECOND-EXPANSION".utf8))]
+        ))
+        broker.registerPendingTicket(secondTicket)
+        controller.refreshClipboardCache()
+        XCTAssertEqual(
+            controller.cachedClipboardPreview,
+            "https://devtype.example/restored",
+            "Chained expansion must preserve non-transient preview during the second lease"
+        )
+
+        broker.restore(secondTicket)
+        controller.refreshClipboardCache()
+        XCTAssertEqual(
+            controller.cachedClipboardPreview,
+            "https://devtype.example/restored",
+            "Chained expansion must preserve non-transient preview after the second restore"
+        )
+
+        // An external transient copy after restore must immediately blank the preview.
+        writeMarkedString("external-transient", markers: [PasteboardBroker.transientType], to: board)
+        controller.refreshClipboardCache()
+        XCTAssertNil(controller.cachedClipboardPreview)
+
+        // Restoring an externally transient clipboard must still keep the preview blank.
+        let transientTicket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("THIRD-EXPANSION".utf8))]
+        ))
+        broker.registerPendingTicket(transientTicket)
+        broker.restore(transientTicket)
+        controller.refreshClipboardCache()
+        XCTAssertNil(
+            controller.cachedClipboardPreview,
+            "Restored externally transient clipboard must remain hidden from inline search preview"
+        )
+    }
 }
