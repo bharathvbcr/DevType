@@ -1350,6 +1350,8 @@ public final class PasteboardBroker {
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focusedRole: String? = nil,
         leaveClipboardOnFailure: Bool = false,
         holdTimeoutOverride: TimeInterval? = nil,
@@ -1369,6 +1371,8 @@ public final class PasteboardBroker {
             baseline: baseline,
             focus: focus,
             bundleID: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL,
             focusedRole: focusedRole,
             leaveClipboardOnFailure: leaveClipboardOnFailure,
             holdTimeoutOverride: holdTimeoutOverride,
@@ -1390,6 +1394,8 @@ public final class PasteboardBroker {
         baseline: DeliveryVerifier.FocusedTextObservation?,
         focus: FocusedElementSource,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focusedRole: String? = nil,
         leaveClipboardOnFailure: Bool = false,
         holdTimeoutOverride: TimeInterval? = nil,
@@ -1446,7 +1452,8 @@ public final class PasteboardBroker {
         if deferForPublicationGate(publicationGate, clipboardSession: clipboardSession, {
             self.pasteViaClipboardDetailed(
                 text: text, expectedText: expectedText, baseline: baseline, focus: focus,
-                bundleID: bundleID, focusedRole: focusedRole,
+                bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL,
+                focusedRole: focusedRole,
                 leaveClipboardOnFailure: leaveClipboardOnFailure,
                 holdTimeoutOverride: holdTimeoutOverride,
                 completeBeforeRestore: completeBeforeRestore,
@@ -1524,7 +1531,11 @@ public final class PasteboardBroker {
         let hostRespondedAtPaste = baseline != nil
             || (targetPID.map { environment.appRespondsToAX($0) } ?? false)
 
-        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
+        let pasteShortcut = policyStore.resolvedPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
             self.hid.postPasteChordAsync(shortcut: pasteShortcut, shouldContinue: {
                 self.pasteContinuation(ticket: ticket, target: target, checkRange: verifySelection,
@@ -1725,6 +1736,8 @@ public final class PasteboardBroker {
         imagePath: String? = nil,
         imagesDirectory: URL? = nil,
         bundleID: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         focus: FocusedElementSource,
         publicationGate: PublicationGate = .wait,
         trace: ExpansionTraceRecorder? = nil,
@@ -1763,7 +1776,7 @@ public final class PasteboardBroker {
         if deferForPublicationGate(publicationGate, {
             self.pasteImageViaClipboard(
                 image: image, imagePath: imagePath, imagesDirectory: imagesDirectory,
-                bundleID: bundleID, focus: focus,
+                bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL, focus: focus,
                 publicationGate: publicationGate, trace: trace,
                 shouldContinue: shouldContinue, completion: completion
             )
@@ -1804,7 +1817,11 @@ public final class PasteboardBroker {
         let unverifiedHold = max(restoreDelayValue, InjectTiming.unverifiedPayloadResidencyFloor)
         let targetPID = target.pid
 
-        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
+        let pasteShortcut = policyStore.resolvedPolicy(
+            for: bundleID,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
             // The target's own element: the pre-⌘V check below re-verifies it is still focused.
             let baseline = self.verifier.captureFocusedTextObservation(focus: .resolved(target.element))

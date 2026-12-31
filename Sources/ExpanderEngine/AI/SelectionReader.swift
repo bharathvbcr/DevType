@@ -423,8 +423,6 @@ public enum SelectionReader {
         frontmost: FrontmostApp,
         now: () -> Date
     ) -> CaretContext? {
-        let deadline = now().addingTimeInterval(caretReadBudgetSeconds)
-
         // Fail-closed security gates before touching any text attribute.
         guard platform.isAXTrusted(checker) else { return nil }
         guard !platform.isSecureInputActive() else { return nil }
@@ -432,10 +430,12 @@ public enum SelectionReader {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard frontmost.pid != ownPID else { return nil }
 
-        if muteStore.isMuted(frontmost.bundleID) {
+        if muteStore.isMutedInCurrentContext(frontmost.bundleID, lookup: .live) {
             return nil
         }
 
+        // Starts after the mute check, which may look up the page for a site rule.
+        let deadline = now().addingTimeInterval(caretReadBudgetSeconds)
         let probe = checker.probeFocusedElements(
             activateManualAccessibilityIfEmpty: true,
             frontmostPID: frontmost.pid ?? 0,
@@ -454,7 +454,8 @@ public enum SelectionReader {
         for element in probe.candidates {
             guard now() < deadline else { return nil }
             let elementBundleID = SelectionMonitor.bundleID(owning: element) ?? frontmost.bundleID
-            if muteStore.isMuted(elementBundleID) {
+            if elementBundleID != frontmost.bundleID,
+               muteStore.isMutedInCurrentContext(elementBundleID, lookup: .live) {
                 return nil
             }
             if let read = platform.readElementCaretContext(
@@ -792,6 +793,8 @@ public enum SelectionReader {
             }
         }
 
+        // One answer per app: a site rule may need a page lookup, and `evaluate` asks more than once.
+        var muteVerdicts: [String?: Bool] = [:]
         var outcome = evaluate(
             axTrusted: axTrusted,
             secureInputActive: secureInput,
@@ -803,7 +806,12 @@ public enum SelectionReader {
             candidates: candidates,
             cached: monitor.rawCachedSelection(),
             now: now,
-            isMuted: { muteStore.isMuted($0) },
+            isMuted: { bundleID in
+                if let known = muteVerdicts[bundleID] { return known }
+                let muted = muteStore.isMutedInCurrentContext(bundleID, lookup: .live)
+                muteVerdicts[bundleID] = muted
+                return muted
+            },
             isWeakAX: { Self.isWeakAXApp(bundleID: $0) }
         )
 

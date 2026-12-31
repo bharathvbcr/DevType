@@ -649,7 +649,10 @@ enum SearchExpansionDeliveryGuard {
         scopeContext: ScopeMatchContext?,
         muteStore: AppMuteStore = .shared
     ) -> SearchExpansionDeliveryDecision {
-        if muteStore.isMuted(scopeContext?.bundleID) {
+        if muteStore.isMuted(
+            scopeContext?.bundleID,
+            in: AppSourceContext(windowTitle: scopeContext?.windowTitle, browserURL: scopeContext?.browserURL)
+        ) {
             return .refuseMutedApp(bundleID: scopeContext?.bundleID)
         }
         if let scopeContext {

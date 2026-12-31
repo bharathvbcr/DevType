@@ -2018,7 +2018,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     ) {
         guard !text.isEmpty else { return }
         let destinationBundleID = resolvedBundleIdentifier(for: destination)
-        if muteStore.isMuted(destinationBundleID) {
+        if muteStore.isMutedInCurrentContext(destinationBundleID) {
             DevTypeLog.voice.notice(
                 "[Voice] AI delivery refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(destinationBundleID, label: "bundleID"), privacy: .public))"
             )
@@ -2076,7 +2076,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         app: NSRunningApplication?
     ) -> Bool {
         let bundleID = resolvedBundleIdentifier(for: app)
-        guard muteStore.isMuted(bundleID) else { return false }
+        guard muteStore.isMutedInCurrentContext(bundleID) else { return false }
         _ = finishAttempt(attempt)
         EventTapEngine.shared.setVoiceSessionActive(false)
         DevTypeLog.voice.notice(

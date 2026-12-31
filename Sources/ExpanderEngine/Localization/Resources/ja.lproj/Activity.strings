@@ -49,8 +49,15 @@
 "menu.allowlist.allow.named" = "%@ を許可";
 "menu.allowlist.remove.named" = "%@ を許可リストから削除";
 "menu.mute.apps" = "ミュート中のアプリ…";
+"menu.mute.context" = "現在のコンテキストをミュート";
+"menu.mute.context.site" = "サイトをミュート (%@)";
+"menu.unmute.context.site" = "サイトのミュートを解除 (%@)";
+"menu.mute.context.window" = "ウィンドウをミュート (%@)";
+"menu.unmute.context.window" = "ウィンドウのミュートを解除 (%@)";
 "toast.appMuted" = "%@ でミュートしました";
 "toast.appUnmuted" = "%@ のミュートを解除しました";
+"toast.contextMuted" = "%@ でミュートしました";
+"toast.contextUnmuted" = "%@ のミュートを解除しました";
 "toast.appAllowlisted" = "%@ で展開を許可しました";
 "toast.appRemovedFromAllowlist" = "%@ を許可リストから削除しました";
 "toast.muteFrontmost.unavailable" = "ミュート対象の外部アプリがありません";

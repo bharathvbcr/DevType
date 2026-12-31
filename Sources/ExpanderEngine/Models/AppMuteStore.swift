@@ -72,6 +72,9 @@ public final class AppMuteStore {
     /// True when this facade delegates all reads and writes to an `AppRuleStore`.
     var isBackedByRuleStore: Bool { backingRuleStore != nil }
 
+    /// The rule store holding site and window rules, when this facade is backed by one.
+    var contextRuleStore: AppRuleStore? { backingRuleStore }
+
     /// Creates a compatibility facade backed by `ruleStore`.
     public init(ruleStore: AppRuleStore) {
         self.backingRuleStore = ruleStore

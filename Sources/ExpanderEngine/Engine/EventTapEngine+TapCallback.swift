@@ -466,7 +466,7 @@ extension EventTapEngine {
         // that may schedule a proactive completion reads it — a feature that defaults off.
         // Resolve the handler before taking `lock`: the enabled provider must never run under it.
         let proactiveHandler: (@Sendable (ProactiveCompletionScheduleRequest) -> Void)?
-        if keyAction != .deleteLast, length > 0, !context.isMuted {
+        if keyAction != .deleteLast, length > 0, !context.isMutedOrUndetermined {
             let (handler, enabledProvider) = lock.withLock {
                 (_onProactiveCompletionTriggered, _proactiveCompletionEnabledProvider)
             }
@@ -552,7 +552,7 @@ extension EventTapEngine {
         // Dispatch keystroke-driven speculative cancellation and debounced typing-start prewarm
         // asynchronously onto a `.utility` task — never block or hop actors on the tap thread.
         if keyAction == .deleteLast || length > 0 {
-            dispatchTypingActivityOffTap(isSecureInput: secureFlag, isMuted: context.isMuted)
+            dispatchTypingActivityOffTap(isSecureInput: secureFlag, isMuted: context.isMutedOrUndetermined)
         }
 
         // Typed-repetition detection. Deliberately *after* the mute check and behind a live
@@ -560,7 +560,8 @@ extension EventTapEngine {
         // that already exists for matching, is already capped at 64 characters, and is already
         // emptied when Secure Input turns on. `TypedRepetitionDetector` keeps only a salted
         // hash of it. Runs on Return / Enter / Tab, so this is not a per-keystroke cost.
-        if KeyClassifier.endsPhrase(keyCode: Int(keyCode)),
+        if !context.isMuteUndetermined,
+           KeyClassifier.endsPhrase(keyCode: Int(keyCode)),
            TypedRepetitionPreferences.isActive,
            !liveSecureInputProbe() {
             let phrase = String(bufferCharacters)
@@ -791,7 +792,9 @@ extension EventTapEngine {
         let matchedAdditionalCandidates = match.additionalCandidates
         let matchedTypedTrigger = match.fieldText
         let matchedCaptures = match.captures
-        let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let pendingURLContext: FrontmostContext? = (match.needsURLVerification || context.needsAppRuleVerification)
+            ? context
+            : nil
         let expansionPolicyOverride = context.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
@@ -878,7 +881,7 @@ extension EventTapEngine {
         // The tap callback already resolved the handler and the enabled provider for this key.
         let allowedProvider = lock.withLock { _proactiveCompletionAllowedProvider }
         guard allowedProvider(context.bundleID ?? "") else { return }
-        guard !context.isMuted else { return }
+        guard !context.isMutedOrUndetermined else { return }
 
         proactiveCompletionScheduler.schedule(
             typedTail: typedTail,

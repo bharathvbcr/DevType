@@ -26,7 +26,7 @@ extension AITransformRouter {
             return .failure(.emptyInput)
         }
 
-        let policy = appRuleStore.resolvedAIEgressPolicy(for: context.bundleID)
+        let policy = await liveEgressPolicy(for: context.bundleID)
         guard policy != .blockAI else {
             return .failure(.egressBlocked(.appPolicyBlocked))
         }

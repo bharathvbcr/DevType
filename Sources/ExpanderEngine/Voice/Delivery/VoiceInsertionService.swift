@@ -133,7 +133,8 @@ public final class VoiceInsertionService {
     }
 
     private func isTargetOrFrontmostMuted(leaseBundleID: String?) -> Bool {
-        muteStore.isMuted(leaseBundleID) || muteStore.isMuted(frontmostBundleIdentifierProvider())
+        muteStore.isMutedInCurrentContext(leaseBundleID)
+            || muteStore.isMutedInCurrentContext(frontmostBundleIdentifierProvider())
     }
 
     /// Clears all ownership. Called when a dictation starts, so a new session never

@@ -75,7 +75,7 @@ final class PassiveCaretOverlayCoordinator: @unchecked Sendable {
             AXContextChecker.isSecureEventInputEnabledLive()
         },
         isFrontmostAppMuted: @escaping () -> Bool = {
-            AppMuteStore.shared.isMuted(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+            AppMuteStore.shared.isMutedInCurrentContext(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         },
         isModalOverlayActive: @escaping () -> Bool = {
             InteractiveOverlayCoordinator.shared.activeSession != nil

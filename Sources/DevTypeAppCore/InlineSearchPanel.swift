@@ -92,7 +92,7 @@ enum InlineSearchPanel {
         sourceApp: NSRunningApplication?,
         muteStore: AppMuteStore = .shared
     ) -> Mode {
-        let isMuted = muteStore.isMuted(sourceApp?.bundleIdentifier)
+        let isMuted = muteStore.isMutedInCurrentContext(sourceApp?.bundleIdentifier)
         return resolvedMode(
             requested: requested,
             sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp),
@@ -104,14 +104,14 @@ enum InlineSearchPanel {
     /// `FrontmostContext` without making blocking AX or Apple Events calls.
     static func capturedScopeContext(
         sourceApp: NSRunningApplication?,
-        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.externalFrontmostContext
     ) -> ScopeMatchContext? {
         let bundleID = sourceApp?.bundleIdentifier ?? frontmostContext.bundleID
         guard let bundleID, !bundleID.isEmpty else { return nil }
         let matchesCachedFrontmost = frontmostContext.bundleID?.caseInsensitiveCompare(bundleID) == .orderedSame
         return ScopeMatchContext(
             bundleID: bundleID,
-            windowTitle: matchesCachedFrontmost ? frontmostContext.windowTitle : nil,
+            windowTitle: matchesCachedFrontmost ? frontmostContext.sourceContext.windowTitle : nil,
             browserURL: matchesCachedFrontmost ? frontmostContext.browserURL : nil,
             allowPendingURLVerification: false
         )
@@ -295,7 +295,7 @@ enum InlineSearchPanel {
         let sourceApp = sourceAppProviderForTesting?() ?? NSWorkspace.shared.frontmostApplication
         activeSourceApp = sourceApp
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
-        let isSourceAppMuted = AppMuteStore.shared.isMuted(sourceApp?.bundleIdentifier)
+        let isSourceAppMuted = AppMuteStore.shared.isMutedInCurrentContext(sourceApp?.bundleIdentifier)
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
         let sourceBundleID = sourceApp?.bundleIdentifier ?? scopeContext?.bundleID
         let sourcePageHost = AISourcePageHostResolver.host(ofPage: scopeContext?.browserURL)
