@@ -38,10 +38,17 @@ public enum UtteranceBoundaryDetector {
     /// and a wrong call is costlier than a missed one.
     static let minimumComparableLength = 2
 
+    /// Normalised length past which a one-character result with a different first character is
+    /// a restart. The first partial of a new sentence is often just "I" or "A"; a phrase this
+    /// long does not collapse to an unrelated letter.
+    static let minimumCollapsedLength = 8
+
     /// Whether `current` starts a new utterance rather than revising `previous`.
     public static func isReset(previous: String, current: String) -> Bool {
         let old = normalized(previous)
         let new = normalized(current)
+
+        if new.count == 1, old.count >= minimumCollapsedLength { return old[0] != new[0] }
 
         guard old.count >= minimumComparableLength,
               new.count >= minimumComparableLength else { return false }
@@ -49,6 +56,12 @@ public enum UtteranceBoundaryDetector {
         let shared = commonPrefixLength(old, new)
         let shorter = Swift.min(old.count, new.count)
         return Double(shared) / Double(shorter) < minimumPrefixShare
+    }
+
+    /// The text to keep for the utterance in flight. A blank result carries no revision, and
+    /// adopting it would drop words the recognizer already reported.
+    static func retained(previous: String, current: String) -> String {
+        current.contains(where: { !$0.isWhitespace }) ? current : previous
     }
 
     /// Lowercased alphanumerics only. Case and punctuation are exactly what the recognizer

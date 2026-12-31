@@ -1071,10 +1071,12 @@ public enum ATextImporter {
         )
         accumulator.snippetCount += 1
 
+        var recordedExecutableApproval = false
         switch itemKind {
         case .plainText:
             break
         case .script, .appleScript:
+            recordedExecutableApproval = true
             accumulator.scriptCount += 1
             accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: effectiveTrigger,
@@ -1100,6 +1102,20 @@ public enum ATextImporter {
             if !imagePath.isEmpty {
                 accumulator.imageCount += 1
             }
+        }
+
+        if !recordedExecutableApproval,
+           adaptedResult?.hasExecutableScript == true
+           || !ScriptMacroExtractor.extract(from: replacementText).isEmpty {
+            accumulator.scriptCount += 1
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: effectiveTrigger,
+                title: title,
+                groupName: groupName,
+                severity: .needsReview,
+                reason: .executableRequiresApproval,
+                snippetID: snippet.id
+            ))
         }
 
         if snippet.propagateCase {
@@ -1136,10 +1152,20 @@ public enum ATextImporter {
               let regex = try? NSRegularExpression(pattern: "(?<![{$\\\\])\\{[A-Za-z][A-Za-z0-9_]*\\}(?!\\})")
         else { return [] }
         let text = source as NSString
-        let recognized = adapted.nodes.map(\.span.nsRange)
+        // A translated `{if ...}` block covers its whole body, so only the placeholders found in
+        // that body and its `{else}` tags count as recognized, not the text between them.
+        let conditionalSpans = adapted.nodes.compactMap { node -> NSRange? in
+            guard case .conditional = node.kind else { return nil }
+            return node.span.nsRange
+        }
+        let recognized = adapted.allNodes.map(\.span.nsRange).filter { !conditionalSpans.contains($0) }
         return regex.matches(in: source, range: NSRange(location: 0, length: text.length))
             .map(\.range)
             .filter { tag in !recognized.contains { NSIntersectionRange($0, tag).length > 0 } }
+            .filter { tag in
+                text.substring(with: tag).lowercased() != "{else}"
+                    || !conditionalSpans.contains { NSIntersectionRange($0, tag).length > 0 }
+            }
             .map { text.substring(with: $0) }
     }
 

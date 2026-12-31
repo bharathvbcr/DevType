@@ -17,6 +17,52 @@ final class SelectionReplacementGuardTests: XCTestCase {
         DeliveryVerifier.FocusedTextObservation(value: value, selectedText: selectedText, selectedRange: range)
     }
 
+    // MARK: - typed trigger
+
+    private func triggerReplaced(_ selection: NSRange?, caret: Int?, trigger: Int = 6) -> Bool {
+        SelectionReplacementGuard.triggerReplacedSelection(
+            selection,
+            caret: caret.map { NSRange(location: $0, length: 0) },
+            triggerUTF16Count: trigger
+        )
+    }
+
+    func testATriggerTypedOverTheSelectionIsAccepted() {
+        let selection = NSRange(location: 5, length: 19)
+        XCTAssertTrue(triggerReplaced(selection, caret: 11))
+        XCTAssertTrue(triggerReplaced(NSRange(location: 0, length: 19), caret: 6))
+        // The host has not published the last characters, or not even the replacement, yet.
+        XCTAssertTrue(triggerReplaced(selection, caret: 9))
+        XCTAssertTrue(SelectionReplacementGuard.triggerReplacedSelection(
+            selection, caret: selection, triggerUTF16Count: 6
+        ))
+    }
+
+    func testATriggerTypedElsewhereIsRefused() {
+        let selection = NSRange(location: 5, length: 19)
+        XCTAssertFalse(triggerReplaced(selection, caret: 14), "other text was typed over the selection first")
+        XCTAssertFalse(triggerReplaced(selection, caret: 30), "typed after the selection, not over it")
+        XCTAssertFalse(
+            triggerReplaced(NSRange(location: 40, length: 19), caret: 6),
+            "the field was emptied, as a chat composer is after sending"
+        )
+    }
+
+    func testAMissingRangeIsNotEvidenceAgainstTheTrigger() {
+        let selection = NSRange(location: 5, length: 19)
+        XCTAssertTrue(triggerReplaced(nil, caret: 11))
+        XCTAssertTrue(triggerReplaced(selection, caret: nil))
+        XCTAssertTrue(triggerReplaced(selection, caret: 0), "a host that always reports 0 says nothing")
+        XCTAssertTrue(triggerReplaced(NSRange(location: NSNotFound, length: 19), caret: 11))
+    }
+
+    func testTextIsInsertedOnlyIntoTheAppItWasMeantFor() {
+        XCTAssertTrue(EventTapEngine.isInsertTargetFrontmost(sourcePID: 42, frontmostPID: 42))
+        XCTAssertTrue(EventTapEngine.isInsertTargetFrontmost(sourcePID: nil, frontmostPID: 42))
+        XCTAssertFalse(EventTapEngine.isInsertTargetFrontmost(sourcePID: 42, frontmostPID: 7))
+        XCTAssertFalse(EventTapEngine.isInsertTargetFrontmost(sourcePID: 42, frontmostPID: nil))
+    }
+
     // MARK: - decide
 
     func testIntactSelectionProceeds() {

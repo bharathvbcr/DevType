@@ -53,6 +53,27 @@ final class VoiceCommandPhraseTests: XCTestCase {
         XCTAssertEqual(command?.target, .lastInsertion)
     }
 
+    /// Recognizers and the correction pass punctuate a command like any other sentence. The
+    /// full stop used to turn "this" into the text to rewrite.
+    func testTrailingPunctuationDoesNotChangeTheTarget() {
+        let expectations: [(String, VoiceCommandTarget)] = [
+            ("Dev rewrite this.", .selection),
+            ("Dev, rewrite this.", .selection),
+            ("Rewrite this.", .selection),
+            ("Dev rewrite.", .selection),
+            ("Rephrase.", .selection),
+            ("Proofread final insertion.", .lastInsertion),
+            ("Dev proofread the last one!", .lastInsertion),
+        ]
+        for (phrase, target) in expectations {
+            XCTAssertEqual(parse(phrase)?.target, target, "Wrong target for: \(phrase)")
+        }
+
+        XCTAssertNil(parse("Dev."))
+        XCTAssertNil(parse("..."))
+        XCTAssertNil(parse("Dev, the server is down."))
+    }
+
     // MARK: - Wake words
 
     /// A wake word is optional; the bare command still works.
@@ -157,16 +178,12 @@ final class VoiceCommandPhraseTests: XCTestCase {
 
     // MARK: - Contract with the delivery layer
 
-    /// `.lastInsertion` is the one target whose text is destroyed before the transform runs
-    /// — the dictated text is rolled back off screen first. The controller therefore has to
-    /// hold it and put it back if the AI declines, so a refusal costs the user nothing.
-    ///
-    /// This pins the distinction the controller branches on; the restore itself needs a live
-    /// text field.
-    func testOnlyLastInsertionConsumesTextThatMustBeRestorable() {
+    /// `.lastInsertion` is the one target whose input comes from an earlier dictation session,
+    /// not from the utterance or a live selection. The controller branches on it to use the
+    /// recorded insertion, never the spoken command.
+    func testOnlyLastInsertionReadsAnEarlierSession() {
         XCTAssertEqual(parse("dev proofread final insertion")?.target, .lastInsertion)
 
-        // These read their input from somewhere the rollback did not touch.
         XCTAssertEqual(parse("dev proofread this")?.target, .selection)
         XCTAssertEqual(parse("dev proofread their going tommorow")?.target,
                        .spoken("their going tommorow"))

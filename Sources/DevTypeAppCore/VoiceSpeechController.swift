@@ -127,6 +127,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var pendingHandles: [UUID: SpeechPlaybackHandle] = [:]
     private var activeGeneration: SessionGeneration?
     private var activeVoiceName: String = ""
+    private var activeVoiceFallback: SpeechVoiceFallbackInfo?
     private var activeProgress: SpeechSynthesisProgress?
     private var isPlaybackPaused = false
     private var shouldSuppressVoiceOver = false
@@ -136,6 +137,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var hudPresentedGeneration: SessionGeneration?
     private var hudPresentedPaused = false
     private var hudPresentedVoiceName: String = ""
+    private var hudPresentedVoiceFallback: SpeechVoiceFallbackInfo?
     private var wiringTask: Task<Void, Never>?
     private var stateObservers: [UUID: (SpeechPlaybackState) -> Void] = [:]
     private var progressObservers: [UUID: (UUID, SpeechSynthesisProgress) -> Void] = [:]
@@ -366,7 +368,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         Task { @MainActor [weak self, weak handle] in
             guard let self, let handle else { return }
             let snapshot = self.lock.withLock {
-                () -> (progress: SpeechSynthesisProgress, isPaused: Bool, voiceName: String)? in
+                () -> (progress: SpeechSynthesisProgress, isPaused: Bool, voiceName: String, voiceFallback: SpeechVoiceFallbackInfo?)? in
                 guard self.activeHandle === handle,
                       !handle.isStopRequested,
                       !self.shouldSuppressHUDLocked(for: handle),
@@ -382,11 +384,13 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     )
                 let paused = self.isPlaybackPaused
                 let voiceName = self.activeVoiceName
+                let voiceFallback = self.activeVoiceFallback
                 self.hudPresentedHandleID = handle.id
                 self.hudPresentedGeneration = self.activeGeneration
                 self.hudPresentedPaused = paused
                 self.hudPresentedVoiceName = voiceName
-                return (progress, paused, voiceName)
+                self.hudPresentedVoiceFallback = voiceFallback
+                return (progress, paused, voiceName, voiceFallback)
             }
             guard let snapshot, let hud = self.hudProvider() else { return }
             hud.onStopSpeaking = { [weak self] in self?.stop() }
@@ -395,7 +399,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 text: handle.displayText,
                 progress: snapshot.progress,
                 isPaused: snapshot.isPaused,
-                voiceName: snapshot.voiceName
+                voiceName: snapshot.voiceName,
+                voiceFallback: snapshot.voiceFallback
             ))
         }
     }
@@ -649,6 +654,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     self.clearHUDPresentationLocked()
                     self.activeGeneration = generation
                     self.activeVoiceName = ""
+                    self.activeVoiceFallback = nil
                     self.activeProgress = nil
                     self.isPlaybackPaused = false
                     self.shouldSuppressVoiceOver = true
@@ -807,6 +813,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pendingHandles.removeAll()
             activeGeneration = nil
             activeVoiceName = ""
+            activeVoiceFallback = nil
             activeProgress = nil
             isPlaybackPaused = false
             shouldSuppressVoiceOver = false
@@ -849,6 +856,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             activeVoiceName = ""
+            activeVoiceFallback = nil
             activeProgress = nil
             isPlaybackPaused = false
             shouldSuppressVoiceOver = false
@@ -900,6 +908,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pendingHandles.removeAll()
             activeGeneration = nil
             activeVoiceName = ""
+            activeVoiceFallback = nil
             activeProgress = nil
             isPlaybackPaused = false
             shouldSuppressVoiceOver = false
@@ -947,6 +956,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         hudPresentedGeneration = nil
         hudPresentedPaused = false
         hudPresentedVoiceName = ""
+        hudPresentedVoiceFallback = nil
     }
 
     private func isCurrentActiveHandle(_ handle: SpeechPlaybackHandle) -> Bool {
@@ -969,8 +979,13 @@ public final class VoiceSpeechController: @unchecked Sendable {
     }
 
     private func installCoordinatorCallbacks() async {
-        _ = await coordinator.addUtteranceStateObserver { [weak self] state, voiceName, utteranceID in
-            self?.handleCoordinatorState(state, voiceName: voiceName, utteranceID: utteranceID)
+        _ = await coordinator.addUtteranceStateObserver { [weak self] state, voiceName, utteranceID, voiceFallback in
+            self?.handleCoordinatorState(
+                state,
+                voiceName: voiceName,
+                utteranceID: utteranceID,
+                voiceFallback: voiceFallback
+            )
         }
         _ = await coordinator.addUtteranceProgressObserver { [weak self] utteranceID, progress in
             self?.handleCoordinatorProgress(progress, utteranceID: utteranceID)
@@ -1002,7 +1017,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private func handleCoordinatorState(
         _ state: SpeechSynthesisState,
         voiceName: String,
-        utteranceID: UUID?
+        utteranceID: UUID?,
+        voiceFallback: SpeechVoiceFallbackInfo?
     ) {
         switch state {
         case .preparing(let generation):
@@ -1026,6 +1042,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     clearHUDPresentationLocked()
                     activeGeneration = generation
                     activeVoiceName = voiceName
+                    activeVoiceFallback = voiceFallback
                     activeProgress = nil
                     isPlaybackPaused = false
                     return (preempted, change(), hideHUD)
@@ -1038,6 +1055,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     clearHUDPresentationLocked()
                     activeGeneration = generation
                     activeVoiceName = ""
+                    activeVoiceFallback = nil
                     activeProgress = nil
                     isPlaybackPaused = false
                     return (previous, change(), hideHUD)
@@ -1045,6 +1063,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
                 activeGeneration = generation
                 activeVoiceName = voiceName
+                activeVoiceFallback = voiceFallback
                 isPlaybackPaused = false
                 return (nil, change(), false)
             }
@@ -1086,8 +1105,10 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     && hudPresentedGeneration == generation
                     && !hudPresentedPaused
                     && hudPresentedVoiceName == voiceName
+                    && hudPresentedVoiceFallback == voiceFallback
                 activeGeneration = generation
                 activeVoiceName = voiceName
+                activeVoiceFallback = voiceFallback
                 activeProgress = progress
                 isPlaybackPaused = false
                 shouldSuppressVoiceOver = true
@@ -1096,6 +1117,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     hudPresentedGeneration = generation
                     hudPresentedPaused = false
                     hudPresentedVoiceName = voiceName
+                    hudPresentedVoiceFallback = voiceFallback
                 }
                 return (current, change, steadyState, suppress)
             }
@@ -1128,7 +1150,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                             text: text,
                             progress: progress,
                             isPaused: false,
-                            voiceName: voiceName
+                            voiceName: voiceName,
+                            voiceFallback: voiceFallback
                         ))
                     }
                 }
@@ -1143,6 +1166,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let suppress = shouldSuppressHUDLocked(for: current)
                 activeGeneration = generation
                 activeVoiceName = voiceName
+                activeVoiceFallback = voiceFallback
                 activeProgress = progress
                 isPlaybackPaused = false
                 // Audio may still be draining until `.didPause` confirms; keep VoiceOver suppressed.
@@ -1178,6 +1202,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let suppress = shouldSuppressHUDLocked(for: current)
                 activeGeneration = generation
                 activeVoiceName = voiceName
+                activeVoiceFallback = voiceFallback
                 activeProgress = progress
                 isPlaybackPaused = true
                 shouldSuppressVoiceOver = false
@@ -1186,6 +1211,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     hudPresentedGeneration = generation
                     hudPresentedPaused = true
                     hudPresentedVoiceName = voiceName
+                    hudPresentedVoiceFallback = voiceFallback
                 }
                 return (current, !wasPaused, suppress)
             }
@@ -1213,7 +1239,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                         text: text,
                         progress: progress,
                         isPaused: true,
-                        voiceName: voiceName
+                        voiceName: voiceName,
+                        voiceFallback: voiceFallback
                     ))
                 }
             }
@@ -1227,6 +1254,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let suppress = shouldSuppressHUDLocked(for: current)
                 activeGeneration = generation
                 activeVoiceName = voiceName
+                activeVoiceFallback = voiceFallback
                 activeProgress = progress
                 // Re-engage VoiceOver suppression immediately as audio resumes, while waiting
                 // for `.didContinue` to commit `.speaking` to playback state and HUD controls.
@@ -1269,6 +1297,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 clearHUDPresentationLocked()
                 activeGeneration = nil
                 activeVoiceName = ""
+                activeVoiceFallback = nil
                 activeProgress = nil
                 isPlaybackPaused = false
                 shouldSuppressVoiceOver = false
@@ -1300,6 +1329,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             activeVoiceName = ""
+            activeVoiceFallback = nil
             activeProgress = nil
             isPlaybackPaused = false
             shouldSuppressVoiceOver = false
@@ -1327,6 +1357,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             activeVoiceName = ""
+            activeVoiceFallback = nil
             activeProgress = nil
             isPlaybackPaused = false
             shouldSuppressVoiceOver = false
@@ -1356,6 +1387,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 clearHUDPresentationLocked()
                 activeGeneration = nil
                 activeVoiceName = ""
+                activeVoiceFallback = nil
                 activeProgress = nil
                 isPlaybackPaused = false
                 shouldSuppressVoiceOver = false

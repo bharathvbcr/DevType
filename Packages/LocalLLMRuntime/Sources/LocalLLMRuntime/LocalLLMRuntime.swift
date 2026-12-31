@@ -25,7 +25,52 @@ public enum LocalLLMRuntimeError: Error, Equatable, Sendable {
     case loadFailed
     case notLoaded
     case generationFailed
+    /// The token budget ran out before the model finished its answer.
+    case truncated
     case cancelled
+}
+
+/// Reassembles text from token pieces whose bytes may split a multi-byte UTF-8 sequence, as
+/// byte-level vocabularies do for emoji, CJK and Indic text.
+public struct UTF8PieceAssembler: Sendable {
+    private var pending: [UInt8] = []
+
+    public init() {}
+
+    /// Adds `piece` and returns all text decodable so far, holding back at most three trailing
+    /// bytes that start a sequence a later piece may complete. Invalid bytes become U+FFFD.
+    public mutating func append(_ piece: Data) -> String {
+        pending.append(contentsOf: piece)
+        let complete = pending.count - incompleteTailCount
+        // Lossy on purpose: an invalid byte must not discard the text around it.
+        // swiftlint:disable:next optional_data_string_conversion
+        let text = String(decoding: pending.prefix(complete), as: UTF8.self)
+        pending.removeFirst(complete)
+        return text
+    }
+
+    /// Decodes whatever is still held back once no further pieces can arrive.
+    public mutating func flush() -> String {
+        // swiftlint:disable:next optional_data_string_conversion
+        let text = String(decoding: pending, as: UTF8.self)
+        pending.removeAll()
+        return text
+    }
+
+    private var incompleteTailCount: Int {
+        for (offset, byte) in pending.reversed().prefix(3).enumerated() {
+            let sequenceLength: Int
+            switch byte {
+            case 0x80...0xBF: continue
+            case 0xC2...0xDF: sequenceLength = 2
+            case 0xE0...0xEF: sequenceLength = 3
+            case 0xF0...0xF4: sequenceLength = 4
+            default: return 0
+            }
+            return sequenceLength > offset + 1 ? offset + 1 : 0
+        }
+        return 0
+    }
 }
 
 /// Metadata parsed from a GGUF model header without loading weights.
@@ -405,6 +450,7 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
             let onToken: @Sendable (String) -> Void
             let isCancelled: @Sendable () -> Bool
             var accumulated = ""
+            private var assembler = UTF8PieceAssembler()
 
             init(
                 onToken: @escaping @Sendable (String) -> Void,
@@ -412,6 +458,20 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
             ) {
                 self.onToken = onToken
                 self.isCancelled = isCancelled
+            }
+
+            func receive(_ piece: Data) {
+                emit(assembler.append(piece))
+            }
+
+            func finish() {
+                emit(assembler.flush())
+            }
+
+            private func emit(_ text: String) {
+                guard !text.isEmpty else { return }
+                accumulated += text
+                onToken(text)
             }
         }
 
@@ -440,11 +500,7 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
                         return false
                     }
                     if let piecePtr, pieceLen > 0 {
-                        let data = Data(bytes: piecePtr, count: pieceLen)
-                        if let piece = String(data: data, encoding: .utf8), !piece.isEmpty {
-                            ctx.accumulated += piece
-                            ctx.onToken(piece)
-                        }
+                        ctx.receive(Data(bytes: piecePtr, count: pieceLen))
                     }
                     return !ctx.isCancelled()
                 }
@@ -464,6 +520,7 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
                 if status != LOCAL_LLM_STATUS_OK {
                     throw Self.mapStatus(status)
                 }
+                box.finish()
                 return box.accumulated
             }.value
         } onCancel: {
@@ -481,6 +538,8 @@ public final class LlamaCppLocalLLMRuntime: LocalLLMRuntimeEngine, @unchecked Se
             return .loadFailed
         case LOCAL_LLM_STATUS_NOT_LOADED:
             return .notLoaded
+        case LOCAL_LLM_STATUS_TRUNCATED:
+            return .truncated
         case LOCAL_LLM_STATUS_CANCELLED:
             return .cancelled
         default:

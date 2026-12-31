@@ -20,7 +20,8 @@ public enum VoiceHUDState: Equatable, Sendable {
         text: String,
         progress: SpeechSynthesisProgress,
         isPaused: Bool = false,
-        voiceName: String
+        voiceName: String,
+        voiceFallback: SpeechVoiceFallbackInfo? = nil
     )
     case success(text: String, diffSegments: [TranscriptDiffEngine.Segment]? = nil)
     case error(message: String, action: VoiceHUDActionKind? = nil)
@@ -1005,7 +1006,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             showOnScreen(animate: true)
             announceIfChanged(.transcribing, message: stateLabel.stringValue, priority: .medium)
 
-        case .speaking(let text, let progress, let isPaused, let voiceName):
+        case .speaking(let text, let progress, let isPaused, let voiceName, let voiceFallback):
             isTerminalState = false
             isSpeakingMode = true
             isShowingErrorMessage = false
@@ -1013,10 +1014,13 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(!isPaused, source: Self.accessibilityPlaybackSource)
             closeRecoveryPopover()
-            configureHeaderAction(nil, localization: loc)
+            configureHeaderAction(
+                voiceFallback != nil ? .setup(.voicePreferences) : nil,
+                localization: loc
+            )
             applyModePresentation(isCaptureActive: false, showEscHint: shouldShowSpeakingEscHint())
             canonicalTranscript = text
-            updateVoiceNameLabel(voiceName)
+            updateVoiceNameLabel(voiceName, voiceFallback: voiceFallback, localization: loc)
             stopTimer()
             let statusText = loc.s(isPaused ? "voice.hud.status.paused" : "voice.hud.status.speaking")
             let statusColor = isPaused ? DevTypeTheme.textSecondary : DevTypeTheme.accent
@@ -1253,14 +1257,39 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         speakingScrollView.isHidden = isCompactMode || !isSpeakingMode
     }
 
-    private func updateVoiceNameLabel(_ voiceName: String) {
+    private func updateVoiceNameLabel(
+        _ voiceName: String,
+        voiceFallback: SpeechVoiceFallbackInfo? = nil,
+        localization loc: LocalizationManager = .shared
+    ) {
         let trimmed = voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        voiceNameLabel.stringValue = trimmed
-        voiceNameLabel.isHidden = trimmed.isEmpty
+        guard let voiceFallback else {
+            voiceNameLabel.stringValue = trimmed
+            voiceNameLabel.toolTip = nil
+            voiceNameLabel.isHidden = trimmed.isEmpty
+            return
+        }
+        let substituteName = trimmed.isEmpty
+            ? voiceFallback.fallbackVoiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        let missingName = voiceFallback.missingVoiceDisplayName
+        voiceNameLabel.stringValue = substituteName.isEmpty
+            ? loc.s("voice.hud.voiceFallback.generic")
+            : loc.s("voice.hud.voiceFallback.label", substituteName)
+        let tooltipKey: String
+        switch voiceFallback.source {
+        case .localOverride:
+            tooltipKey = "voice.hud.voiceFallback.tooltip.local"
+        case .synced, .callerExplicit:
+            tooltipKey = "voice.hud.voiceFallback.tooltip.synced"
+        }
+        voiceNameLabel.toolTip = loc.s(tooltipKey, missingName, substituteName)
+        voiceNameLabel.isHidden = false
     }
 
     private func clearSpeakingPresentation() {
         voiceNameLabel.stringValue = ""
+        voiceNameLabel.toolTip = nil
         voiceNameLabel.isHidden = true
         loadedSpeakingText = nil
         lastHighlightedRange = nil

@@ -445,6 +445,89 @@ final class ATextImporterTests: XCTestCase {
         XCTAssertTrue(approvalDiags.allSatisfy { $0.severity == .needsReview })
     }
 
+    func testATextCountersIncludesCaseConditionalsAndInlineScriptsSurfaceApproval() throws {
+        let dir = try makeTempDir("atext-macros")
+        defer { removeTempDir(dir) }
+
+        let markerFile = dir.appendingPathComponent("atext-inline-must-not-run.txt")
+        let plist: [String: Any] = [
+            "name": "Macros",
+            "items": [
+                [
+                    "abbreviation": "cnt",
+                    "expansion": "Ref {counter:order:+5} {include:sig}"
+                ],
+                [
+                    "abbreviation": "fmt",
+                    "expansion": "{case:lower}{clip}{/case} {if urgent}NOW{/if}"
+                ],
+                [
+                    "abbreviation": "inlinesh",
+                    "expansion": "Out: {shell:touch \(markerFile.path)} and {applescript:beep}"
+                ],
+                [
+                    "abbreviation": "extsh",
+                    "expansion": "Call {/ExternalHelper}"
+                ],
+                [
+                    "abbreviation": "scriptitem",
+                    "type": "shell",
+                    "expansion": "echo {shell:nested}"
+                ],
+                [
+                    "abbreviation": "bad",
+                    "expansion": "Keep {#set v=1} {case:unknown} {if}"
+                ],
+                [
+                    "abbreviation": "condbad",
+                    "expansion": "{if vip}{key:Return}{mystery}{else}{clip}{/if}"
+                ]
+            ]
+        ]
+
+        let url = dir.appendingPathComponent("Macros.atext")
+        try writePlist(plist, to: url)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
+
+        let group = try XCTUnwrap(plan.groups.first)
+        let cnt = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "cnt" })
+        XCTAssertEqual(cnt.replacementText, "Ref {{counter:order:+5}} {{snippet:sig}}")
+
+        let fmt = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "fmt" })
+        let expectedPart = try FillInBuilder.fillPart(name: "urgent", defaultFlag: "yes", content: "NOW")
+        XCTAssertEqual(fmt.replacementText, "%case:lower%{{clipboard}}%caseend% \(expectedPart)")
+
+        let inlineSh = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "inlinesh" })
+        XCTAssertEqual(
+            inlineSh.replacementText,
+            "Out: {{script:touch \(markerFile.path)}} and {{script:applescript:beep}}"
+        )
+
+        let extSh = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "extsh" })
+        XCTAssertEqual(extSh.replacementText, "Call {{script:ExternalHelper}}")
+
+        let directResult = try ATextImporter.importFrom(url)
+        XCTAssertEqual(directResult.scriptCount, 3)
+        XCTAssertTrue(plan.notes.contains(.executableSnippetsRequireApproval(3)))
+        let approvalDiags = plan.diagnostics.filter { $0.reason == .executableRequiresApproval }
+        XCTAssertEqual(approvalDiags.count, 3)
+        XCTAssertTrue(approvalDiags.allSatisfy { $0.severity == .needsReview })
+        XCTAssertEqual(Set(approvalDiags.map(\.trigger)), ["inlinesh", "extsh", "scriptitem"])
+
+        let badUnsupported = plan.diagnostics
+            .filter { $0.trigger == "bad" && $0.reason == .unsupportedPlaceholder }
+            .compactMap(\.sourceToken)
+        XCTAssertEqual(Set(badUnsupported), ["{#set v=1}", "{case:unknown}", "{if}"])
+
+        // Untranslated tags inside a translated conditional are still named in the review.
+        let conditionalUnsupported = plan.diagnostics
+            .filter { $0.trigger == "condbad" && $0.reason == .unsupportedPlaceholder }
+            .compactMap(\.sourceToken)
+        XCTAssertEqual(Set(conditionalUnsupported), ["{key:Return}", "{mystery}"])
+    }
+
     // MARK: - ZIP Archives, Security, Encrypted / Malformed, Resource Limits
 
     func testZipArchiveImportPathTraversalAndMalformedEncryptedRejection() throws {

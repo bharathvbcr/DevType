@@ -41,6 +41,19 @@ final class WritingStyleMemoryStoreTests: XCTestCase {
         )
     }
 
+    /// Sentences from earlier results are the user's text from somewhere else. Quoted in a
+    /// prompt, a small model copies them into an unrelated answer.
+    func testStoredPhrasesNeverEnterThePrompt() throws {
+        let store = makeStore()
+        XCTAssertTrue(store.recordRepeatedPhrase("Thanks for sending the contract", bundleID: "com.apple.mail"))
+        XCTAssertTrue(store.recordVocabularyTerm("Kubernetes", spoken: "kube", source: .voiceDictionary))
+        for bundleID in ["com.apple.mail", "com.tinyspeck.slackmacgap"] {
+            let summary = try XCTUnwrap(store.buildPromptContext(for: bundleID)).summary
+            XCTAssertTrue(summary.contains("Kubernetes"))
+            XCTAssertFalse(summary.contains("contract"), bundleID)
+        }
+    }
+
     // MARK: - Encrypted Persistence & Key Isolation
 
     func testEncryptedPersistenceRoundTripAndNoPlaintextLeakOnDisk() throws {

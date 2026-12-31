@@ -430,20 +430,168 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertEqual(temporal.approximateNodes.map(\.rawToken), ["{longtime}"])
 
         let unsupported = DynamicPlaceholderAdapter.adapt(
-            "Run {/MyScript} wait {delay:1} count {#counter} keep {notAMacro}",
+            "Wait {delay:1} assign {#set x=1} badcase {case:bogus} bare {if} keep {notAMacro}",
             dialect: .typinator
         )
-        XCTAssertEqual(unsupported.text, "Run {/MyScript} wait {delay:1} count {#counter} keep {notAMacro}")
+        XCTAssertEqual(
+            unsupported.text,
+            "Wait {delay:1} assign {#set x=1} badcase {case:bogus} bare {if} keep {notAMacro}"
+        )
         XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
         XCTAssertEqual(
             unsupported.unsupportedNodes.map(\.rawToken),
-            ["{/MyScript}", "{delay:1}", "{#counter}"]
+            ["{delay:1}", "{#set x=1}", "{case:bogus}", "{if}"]
         )
 
         // Typinator-only sigils must stay untouched in other dialects.
-        let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {^} and {?Name}", dialect: .alfred)
-        XCTAssertEqual(otherDialect.text, "Keep {^} and {?Name}")
+        let otherDialect = DynamicPlaceholderAdapter.adapt(
+            "Keep {^} {?Name} {#counter} {/MyScript} {include:sig} {case:upper}x{/case} {if a}b{/if}",
+            dialect: .alfred
+        )
+        XCTAssertEqual(
+            otherDialect.text,
+            "Keep {^} {?Name} {#counter} {/MyScript} {include:sig} {case:upper}x{/case} {if a}b{/if}"
+        )
         XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
+
+    func testTypinatorCountersIncludesCaseConditionalsAndInlineScripts() throws {
+        // Counters: bare, positive step, negative step, hyphenated name, and non-counter edge cases.
+        let counters = DynamicPlaceholderAdapter.adapt(
+            "Inv {#invoice} step {#invoice+5} dec {#my-counter-2} comment {# note} set {#set a=1}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(
+            counters.text,
+            "Inv {{counter:invoice}} step {{counter:invoice:+5}} dec {{counter:my-counter:-2}} comment {# note} set {#set a=1}"
+        )
+        XCTAssertEqual(counters.unsupportedNodes.map(\.rawToken), ["{# note}", "{#set a=1}"])
+        XCTAssertEqual(
+            counters.nodes.prefix(3).map(\.kind),
+            [
+                .counter(name: "invoice", step: 1),
+                .counter(name: "invoice", step: 5),
+                .counter(name: "my-counter", step: -2)
+            ]
+        )
+        XCTAssertTrue(counters.nodes.prefix(3).allSatisfy { $0.confidence == .exact })
+
+        // Includes: colon and space-separated forms.
+        let includes = DynamicPlaceholderAdapter.adapt(
+            "Header {include:hdr} Footer {include sig}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(includes.text, "Header {{snippet:hdr}} Footer {{snippet:sig}}")
+        XCTAssertEqual(includes.referencedSnippetTriggers, ["hdr", "sig"])
+        XCTAssertFalse(includes.hasUnadaptedDynamicPlaceholder)
+        XCTAssertTrue(includes.nodes.allSatisfy { $0.confidence == .exact })
+
+        // Case transforms: single transform, pipe chain, and closing {/case} (must not match {/Script}).
+        let caseBlock = DynamicPlaceholderAdapter.adapt(
+            "{case:upper}hello {clip}{/case} / {case:trim | lower}World{/case}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(
+            caseBlock.text,
+            "%case:upper%hello {{clipboard}}%caseend% / %case:trim | lower%World%caseend%"
+        )
+        XCTAssertFalse(caseBlock.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(caseBlock.hasExecutableScript)
+        XCTAssertTrue(caseBlock.nodes.allSatisfy { $0.confidence == .exact })
+
+        // Inline external script tokens: {/ScriptName} and {/ScriptName arg} -> approximate.
+        let scripts = DynamicPlaceholderAdapter.adapt(
+            "Run {/MyScript} and {/FormatDate iso}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(scripts.text, "Run {{script:MyScript}} and {{script:FormatDate iso}}")
+        XCTAssertTrue(scripts.hasExecutableScript)
+        XCTAssertTrue(scripts.hasApproximatePlaceholder)
+        XCTAssertFalse(scripts.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(
+            scripts.nodes.map(\.kind),
+            [
+                .executableScript(command: "MyScript"),
+                .executableScript(command: "FormatDate iso")
+            ]
+        )
+
+        // Conditionals: single-branch %fillpart: and multi-branch %fillcond:, plus malformed/unclosed.
+        let singleCond = DynamicPlaceholderAdapter.adapt(
+            "Hi {if vip}VIP {clip}{/if}!",
+            dialect: .typinator
+        )
+        let expectedSingle = try FillInBuilder.fillPart(name: "vip", defaultFlag: "yes", content: "VIP {{clipboard}}")
+        XCTAssertEqual(singleCond.text, "Hi \(expectedSingle)!")
+        XCTAssertTrue(singleCond.hasApproximatePlaceholder)
+        XCTAssertFalse(singleCond.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(singleCond.nodes.first?.kind, .conditional(name: "vip", branches: ["vip"]))
+
+        let branchCond = DynamicPlaceholderAdapter.adapt(
+            "{if formal}Dear Sir{elseif friendly}Hey{else}Hello{/if}",
+            dialect: .typinator
+        )
+        let expectedBranch = try FillInBuilder.fillConditional(
+            name: "formal",
+            branches: [
+                FillInBranch(label: "formal", content: "Dear Sir"),
+                FillInBranch(label: "friendly", content: "Hey"),
+                FillInBranch(label: "Else", content: "Hello")
+            ],
+            defaultBranch: "formal"
+        )
+        XCTAssertEqual(branchCond.text, expectedBranch)
+        XCTAssertTrue(branchCond.hasApproximatePlaceholder)
+        XCTAssertFalse(branchCond.hasUnadaptedDynamicPlaceholder)
+
+        // An unclosed {if} and a {/if} with no opener before it stay unsupported and never match {/Script}.
+        let malformedCond = DynamicPlaceholderAdapter.adapt(
+            "Stray {/if} and broken {if open}no close",
+            dialect: .typinator
+        )
+        XCTAssertEqual(malformedCond.text, "Stray {/if} and broken {if open}no close")
+        XCTAssertFalse(malformedCond.hasExecutableScript)
+        XCTAssertEqual(malformedCond.unsupportedNodes.map(\.rawToken), ["{/if}", "{if open}"])
+    }
+
+    func testPlaceholdersInsideConditionalKeepTheirDiagnosticsAndSourceSpans() {
+        let single = DynamicPlaceholderAdapter.adapt("é {if vip}{key:Return} {clip}{/if}", dialect: .aText)
+        XCTAssertEqual(single.nodes.count, 1, "A conditional is still one edit over its whole block")
+        XCTAssertEqual(single.unsupportedNodes.map(\.rawToken), ["{key:Return}"])
+        XCTAssertEqual(
+            (single.originalText as NSString).substring(with: single.unsupportedNodes[0].span.nsRange),
+            "{key:Return}"
+        )
+
+        let source = "{if a}{include:sig}{elseif b}{/Helper}{else}{delay:1}{/if}"
+        let branched = DynamicPlaceholderAdapter.adapt(source, dialect: .typinator)
+        XCTAssertEqual(branched.nodes.count, 1)
+        XCTAssertEqual(branched.referencedSnippetTriggers, ["sig"])
+        XCTAssertTrue(branched.hasExecutableScript)
+        XCTAssertEqual(branched.approximateNodes.map(\.rawToken), [source, "{/Helper}"])
+        XCTAssertEqual(branched.unsupportedNodes.map(\.rawToken), ["{delay:1}"])
+        for node in branched.allNodes {
+            XCTAssertEqual((source as NSString).substring(with: node.span.nsRange), node.rawToken)
+        }
+
+        // The attributed path applies only the outer edit.
+        let (attributed, _) = DynamicPlaceholderAdapter.adapt(NSAttributedString(string: source), dialect: .typinator)
+        XCTAssertEqual(attributed.string, branched.text)
+    }
+
+    func testDeeplyNestedConditionalsAdaptInBoundedTime() throws {
+        // Adapting each level twice would need 2^2000 passes here, so completing is the assertion.
+        let depth = 2_000
+        let input = String(repeating: "{if a}", count: depth) + "x" + String(repeating: "{/if}", count: depth)
+        for dialect in [DynamicPlaceholderAdapter.PlaceholderDialect.typinator, .aText] {
+            let result = DynamicPlaceholderAdapter.adapt(input, dialect: dialect)
+            let inner = try FillInBuilder.fillPart(name: "a", defaultFlag: "yes", content: "x")
+            XCTAssertEqual(
+                result.text,
+                String(repeating: "{if a}", count: depth - 1) + inner + String(repeating: "{/if}", count: depth - 1)
+            )
+            XCTAssertEqual(result.unsupportedNodes.count, 2 * (depth - 1), "Refused outer tags are reported")
+        }
     }
 
     func testAttributedStringAdaptationPreservesStylesAndAttachments() throws {
@@ -461,16 +609,18 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         source.append(NSAttributedString(attachment: attachment))
 
         source.append(NSAttributedString(
-            string: " on {YYYY} from {clip} and {/CustomScript}",
+            string: " on {YYYY} from {clip} via {/CustomScript} wait {delay:1}",
             attributes: [.font: italicFont, .foregroundColor: NSColor.systemBlue]
         ))
 
         let (adaptedAttributed, result) = DynamicPlaceholderAdapter.adapt(source, dialect: .typinator)
         let expectedFillIn = FillInBuilder.fillText(name: "Name", defaultValue: "Alex")
         XCTAssertTrue(adaptedAttributed.string.contains("Hello \(expectedFillIn) "))
-        XCTAssertTrue(adaptedAttributed.string.contains(" on {{date:year}} from {{clipboard}} and {/CustomScript}"))
+        XCTAssertTrue(adaptedAttributed.string.contains(" on {{date:year}} from {{clipboard}} via {{script:CustomScript}} wait {delay:1}"))
         XCTAssertTrue(result.hasTranslatedPlaceholders)
-        XCTAssertEqual(result.unsupportedNodes.map(\.rawToken), ["{/CustomScript}"])
+        XCTAssertTrue(result.hasExecutableScript)
+        XCTAssertEqual(result.approximateNodes.map(\.rawToken), ["{/CustomScript}"])
+        XCTAssertEqual(result.unsupportedNodes.map(\.rawToken), ["{delay:1}"])
 
         // Leading run preserves bold font and red color.
         let leadingColor = adaptedAttributed.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
@@ -525,22 +675,74 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertFalse(fillIns.hasUnadaptedDynamicPlaceholder)
 
         let unsupported = DynamicPlaceholderAdapter.adapt(
-            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}",
+            "Run {python:print(1)} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}",
             dialect: .aText
         )
         XCTAssertEqual(
             unsupported.text,
-            "Run {applescript:beep} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}"
+            "Run {python:print(1)} press {key:Return} wait {delay:1} env {env:USER} keep {notAMacro}"
         )
         XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
         XCTAssertEqual(
             unsupported.unsupportedNodes.map(\.rawToken),
-            ["{applescript:beep}", "{key:Return}", "{delay:1}", "{env:USER}"]
+            ["{python:print(1)}", "{key:Return}", "{delay:1}", "{env:USER}"]
         )
 
         // aText-only `{|}` cursor sigil stays untouched in non-aText dialects.
         let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {|} and {field:Name}", dialect: .alfred)
         XCTAssertEqual(otherDialect.text, "Keep {|} and {field:Name}")
         XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
+
+    func testATextCountersIncludesCaseConditionalsAndInlineScripts() throws {
+        let counters = DynamicPlaceholderAdapter.adapt(
+            "A={counter} B={counter:ticket} C={counter:ticket:+3} D={#seq-1} E={#set k=v}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            counters.text,
+            "A={{counter:default}} B={{counter:ticket}} C={{counter:ticket:+3}} D={{counter:seq:-1}} E={#set k=v}"
+        )
+        XCTAssertEqual(counters.unsupportedNodes.map(\.rawToken), ["{#set k=v}"])
+
+        let includesAndCase = DynamicPlaceholderAdapter.adapt(
+            "{case:title}{include:greeting}{/case} {include sig}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            includesAndCase.text,
+            "%case:title%{{snippet:greeting}}%caseend% {{snippet:sig}}"
+        )
+        XCTAssertEqual(includesAndCase.referencedSnippetTriggers, ["greeting", "sig"])
+        XCTAssertFalse(includesAndCase.hasExecutableScript)
+        XCTAssertFalse(includesAndCase.hasUnadaptedDynamicPlaceholder)
+
+        let scripts = DynamicPlaceholderAdapter.adapt(
+            "Sh={shell:echo hi} AS={applescript:beep} Ext={/CustomScript}",
+            dialect: .aText
+        )
+        XCTAssertEqual(
+            scripts.text,
+            "Sh={{script:echo hi}} AS={{script:applescript:beep}} Ext={{script:CustomScript}}"
+        )
+        XCTAssertTrue(scripts.hasExecutableScript)
+        XCTAssertFalse(scripts.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(scripts.approximateNodes.map(\.rawToken), ["{/CustomScript}"])
+
+        let cond = DynamicPlaceholderAdapter.adapt(
+            "{if morning}Good morning{else}Good afternoon{/if}",
+            dialect: .aText
+        )
+        let expectedCond = try FillInBuilder.fillConditional(
+            name: "morning",
+            branches: [
+                FillInBranch(label: "morning", content: "Good morning"),
+                FillInBranch(label: "Else", content: "Good afternoon")
+            ],
+            defaultBranch: "morning"
+        )
+        XCTAssertEqual(cond.text, expectedCond)
+        XCTAssertTrue(cond.hasApproximatePlaceholder)
+        XCTAssertFalse(cond.hasUnadaptedDynamicPlaceholder)
     }
 }

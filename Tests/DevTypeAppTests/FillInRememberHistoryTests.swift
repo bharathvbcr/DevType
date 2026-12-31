@@ -62,6 +62,113 @@ final class FillInRememberHistoryTests: XCTestCase {
         XCTAssertEqual(reader.restore(for: key, fields: fields), [0: "Initech"])
     }
 
+    func testSharedHistoryStoreResolvesIsolatedSupportDirectoryPath() throws {
+        let storageURL = try XCTUnwrap(FillInHistoryStore.shared.storageURL)
+        let expectedURL = FillInHistoryStore.defaultStorageURL
+        XCTAssertEqual(storageURL.standardizedFileURL, expectedURL.standardizedFileURL)
+        XCTAssertEqual(storageURL.lastPathComponent, FillInHistoryStore.defaultFileName)
+        XCTAssertEqual(
+            storageURL.deletingLastPathComponent().standardizedFileURL,
+            SupportDirectory.devType.standardizedFileURL
+        )
+
+        let realSupportDirectory = try XCTUnwrap(
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ).appendingPathComponent("DevType", isDirectory: true).standardizedFileURL
+        XCTAssertNotEqual(
+            storageURL.deletingLastPathComponent().standardizedFileURL,
+            realSupportDirectory
+        )
+        XCTAssertTrue(
+            storageURL.standardizedFileURL.path.hasPrefix(
+                FileManager.default.temporaryDirectory.standardizedFileURL.path
+            )
+        )
+    }
+
+    func testSharedHistoryStorePersistsWithRestrictedPermissionsAndRestoresAcrossInstances() throws {
+        let storageURL = try XCTUnwrap(FillInHistoryStore.shared.storageURL)
+        guard storageURL.standardizedFileURL.path.hasPrefix(
+            FileManager.default.temporaryDirectory.standardizedFileURL.path
+        ) else {
+            return XCTFail("Refusing to write shared fill-in history outside the test scratch directory.")
+        }
+
+        let fields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "", rememberLastValue: true),
+            FillField(id: 1, name: "Ticket", kind: .text, defaultValue: "", rememberLastValue: false)
+        ]
+        let key = FillInHistoryStore.Key(title: "Persisted Reply", fields: fields)
+
+        FillInHistoryStore.shared.save([0: "Acme Corp", 1: "TKT-42"], for: key, fields: fields)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: storageURL.path))
+        let attributes = try FileManager.default.attributesOfItem(atPath: storageURL.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let resourceValues = try storageURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(resourceValues.isExcludedFromBackup, true)
+
+        let reloaded = FillInHistoryStore(storageURL: FillInHistoryStore.defaultStorageURL)
+        XCTAssertEqual(reloaded.restore(for: key, fields: fields), [0: "Acme Corp"])
+    }
+
+    func testClearAndClearAllRemovePersistedDataFromDisk() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-fillin-clear-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("history.json")
+
+        let fields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "", rememberLastValue: true)
+        ]
+        let firstKey = FillInHistoryStore.Key(title: "First Snippet", fields: fields)
+        let secondKey = FillInHistoryStore.Key(title: "Second Snippet", fields: fields)
+
+        let store = FillInHistoryStore(storageURL: fileURL)
+        store.save([0: "Acme"], for: firstKey, fields: fields)
+        store.save([0: "Globex"], for: secondKey, fields: fields)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        store.clear(for: firstKey)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        let afterFirstClear = FillInHistoryStore(storageURL: fileURL)
+        XCTAssertNil(afterFirstClear.restore(for: firstKey, fields: fields))
+        XCTAssertEqual(afterFirstClear.restore(for: secondKey, fields: fields), [0: "Globex"])
+
+        store.clear(for: secondKey)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+
+        store.save([0: "Initech"], for: firstKey, fields: fields)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        store.clearAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        let afterClearAll = FillInHistoryStore(storageURL: fileURL)
+        XCTAssertNil(afterClearAll.restore(for: firstKey, fields: fields))
+    }
+
+    func testClearAllRemovesCorruptPersistedFileEvenWhenEntriesEmpty() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-fillin-corrupt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let fileURL = tempDir.appendingPathComponent("history.json")
+        try Data("{not valid json".utf8).write(to: fileURL)
+
+        let fields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "", rememberLastValue: true)
+        ]
+        let key = FillInHistoryStore.Key(title: "Corrupt Store", fields: fields)
+
+        let store = FillInHistoryStore(storageURL: fileURL)
+        XCTAssertNil(store.restore(for: key, fields: fields))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        store.clearAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
     // MARK: - FillInPanel integration
 
     func testSubmitSavesRememberedFieldsAndReopenPrefillsWithResetAndClear() throws {

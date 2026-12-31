@@ -238,6 +238,7 @@ final class AIPreferencesCoverageTests: XCTestCase {
             .missingInstructions, .inputTooLarge(estimatedTokens: 10, contextSize: 5),
             .guardrailViolation, .exceededContextWindowSize, .rateLimited,
             .unsupportedLanguageOrLocale, .assetsUnavailable, .decodingFailure,
+            .responseTruncated,
             .refusal, .unsupportedGuide, .languageDrift, .unexpectedRewrite,
             .promptEcho, .discarded, .deferredBySystem, .localServerUnreachable,
             .localEndpointInvalid, .localResponseTooLarge, .cloudConsentRequired,

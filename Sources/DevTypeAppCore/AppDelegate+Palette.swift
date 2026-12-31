@@ -72,7 +72,11 @@ extension AppDelegate {
                 sourceApp?.activate()
                 return
             }
-            injectPaletteText(PaletteTextOps.apply(op, to: source), sourceApp: sourceApp)
+            injectPaletteText(
+                PaletteTextOps.apply(op, to: source),
+                sourceApp: sourceApp,
+                replacing: selection.result?.replacement
+            )
 
         case .count:
             sourceApp?.activate()
@@ -425,7 +429,7 @@ extension AppDelegate {
             input: resolved.text,
             picked: picked,
             sourceApp: sourceApp,
-            forcePreview: picked.requiresPreview,
+            forcePreview: AITransformFlow.forcesPreview(picked: picked, source: resolved.source),
             replacing: resolved.replacement,
             nestedSnippetLookup: nestedSnippetLookup(),
             loc: loc,
@@ -586,7 +590,13 @@ extension AppDelegate {
     }
 
     /// Insert resolved palette text (date tools / clipboard) with eraseCount 0, like hotkey insertText.
-    private func injectPaletteText(_ text: String, sourceApp: NSRunningApplication?) {
+    /// `replacing` is the selection a text op was applied to; without it the result lands beside the
+    /// original in a host that lost the selection while the palette had focus.
+    private func injectPaletteText(
+        _ text: String,
+        sourceApp: NSRunningApplication?,
+        replacing: SelectionReplacement? = nil
+    ) {
         SourceAppDelivery.perform(sourceApp: sourceApp, onUnavailable: { [self] cause in
             reportDeliveryTargetUnavailable(cause, path: "paletteTextDelivery")
         }) { [self] shouldContinue in
@@ -598,6 +608,7 @@ extension AppDelegate {
                 preResolvedText: text,
                 secureClipboardPaste: true,
                 shouldContinue: shouldContinue,
+                replacingSelection: replacing,
                 completion: { [weak self] _ in
                     self?.refreshStatusItemUI()
                 }

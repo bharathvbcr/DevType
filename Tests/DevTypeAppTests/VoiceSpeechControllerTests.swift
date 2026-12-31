@@ -2534,4 +2534,130 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let finalState = await coordinator.currentState
         XCTAssertEqual(finalState, .idle)
     }
+
+    func testMissingSyncedVoiceSurfacesFallbackStatusInHUDPersistsAcrossPauseResumeAndClearsOnIdle() async {
+        _ = NSApplication.shared
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.MissingSynced"
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let loc = LocalizationManager.shared
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            localization: loc
+        )
+
+        await speechController.speak("Synced fallback playback").value
+        await yieldMainActor(for: 0.08)
+
+        let expectedLabel = loc.s("voice.hud.voiceFallback.label", "Samantha")
+        let expectedTooltip = loc.s("voice.hud.voiceFallback.tooltip.synced", "MissingSynced", "Samantha")
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(hud.voiceNameLabelForTesting.isHidden)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, expectedLabel)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.toolTip, expectedTooltip)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+        XCTAssertEqual(hud.recoverButtonForTesting.title, loc.s("voice.hud.voicePreferences"))
+
+        // Pause preserves fallback label, tooltip, and Voice Preferences action.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+        XCTAssertTrue(speechController.isPaused)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, expectedLabel)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.toolTip, expectedTooltip)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+
+        // Resume preserves fallback label, tooltip, and Voice Preferences action.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+        XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, expectedLabel)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.toolTip, expectedTooltip)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+
+        // Returning to idle clears fallback label, tooltip, and header action.
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, "")
+        XCTAssertNil(hud.voiceNameLabelForTesting.toolTip)
+        XCTAssertTrue(hud.recoverButtonForTesting.isHidden)
+    }
+
+    func testMissingLocalOverrideSurfacesLocalFallbackTooltipAndClearsWhenSwitchingToInstalledVoice() async {
+        _ = NSApplication.shared
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.speechSynthesisVoiceIdentifier = nil
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.enhanced.en-US.MissingLocal")
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let loc = LocalizationManager.shared
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            localization: loc
+        )
+
+        await speechController.speak("Local fallback playback").value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(
+            hud.voiceNameLabelForTesting.stringValue,
+            loc.s("voice.hud.voiceFallback.label", "Samantha")
+        )
+        XCTAssertEqual(
+            hud.voiceNameLabelForTesting.toolTip,
+            loc.s("voice.hud.voiceFallback.tooltip.local", "MissingLocal", "Samantha")
+        )
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+
+        // Switching directly to an installed voice clears fallback label, tooltip, and header action.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.compact.en-US.Samantha")
+        await speechController.speak("Installed voice playback").value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(hud.voiceNameLabelForTesting.isHidden)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, "Samantha")
+        XCTAssertNil(hud.voiceNameLabelForTesting.toolTip)
+        XCTAssertTrue(hud.recoverButtonForTesting.isHidden)
+
+        await speechController.stopForDictationHandoff()
+    }
 }
