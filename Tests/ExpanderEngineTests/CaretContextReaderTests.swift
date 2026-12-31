@@ -476,7 +476,7 @@ final class CaretContextReaderTests: XCTestCase {
 
     // MARK: - AIWritingContext & Pipeline Wiring
 
-    func testAIWritingContextBoundsTextSanitizesURLAndFormatsPromptSection() {
+    func testAIWritingContextBoundsTextSanitizesURLAndStaysOutOfThePrompt() {
         let longPre = String(repeating: "p", count: 700)
         let longPost = String(repeating: "q", count: 350)
         let caret = SelectionReader.CaretContext(
@@ -501,9 +501,7 @@ final class CaretContextReaderTests: XCTestCase {
             customInstructions: nil,
             writingContext: context
         )
-        XCTAssertTrue(instructions.contains("Active page: https://mail.google.com/mail/u/0/"))
-        XCTAssertTrue(instructions.contains("Text before cursor:"))
-        XCTAssertTrue(instructions.contains("Text after cursor:"))
+        XCTAssertEqual(instructions, AITransformKind.proofread.instructions)
         XCTAssertFalse(instructions.contains("token=secret"))
         XCTAssertFalse(instructions.contains("user:pass"))
     }

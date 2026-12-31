@@ -53,6 +53,34 @@ final class VoiceSubsystemHardeningStressTests: XCTestCase {
         return false
     }
 
+    func testPromptEchoAndLeftoverMarkupFallBackToRaw() {
+        let raw = "um could you send the deployment notes over to the platform team today please"
+        XCTAssertEqual(
+            outcome(raw: raw, cleaned: "Remove hesitation sounds (um, uh, er). Send the notes to the platform team."),
+            .fallbackToRaw(reason: .correctionHallucination)
+        )
+        for leftover in ["<think>", "<reasoning>", "[think]", "<|user|>"] {
+            XCTAssertEqual(
+                outcome(raw: raw, cleaned: "\(leftover) \(raw)"),
+                .fallbackToRaw(reason: .correctionRefusal),
+                leftover
+            )
+        }
+    }
+
+    /// Words the speaker dictated never count as an echo, nor do clauses short enough to be
+    /// ordinary speech.
+    func testDictatingPromptWordingIsNotAnEcho() {
+        XCTAssertTrue(isAccepted(outcome(
+            raw: "um remove hesitation sounds um uh er from the recording before publishing",
+            cleaned: "Remove hesitation sounds, um, uh, er, from the recording before publishing."
+        )))
+        XCTAssertTrue(isAccepted(outcome(
+            raw: "please do not um translate it before friday",
+            cleaned: "Please do not translate it before Friday."
+        )))
+    }
+
     func testShortUtteranceFastPath() {
         let shortPairs = [
             ("yes", "Yes."),

@@ -51,7 +51,8 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         _ reads: Reads,
         enabled: Bool = true,
         isElementSecure: @escaping (AXUIElement) -> Bool = { _ in false },
-        selectedText: @escaping () -> String? = { "picked text" }
+        selectedText: @escaping () -> String? = { "picked text" },
+        selectedRange: @escaping () -> NSRange? = { nil }
     ) -> SelectionMonitor {
         let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
         defaults.set(enabled, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
@@ -72,7 +73,8 @@ final class SelectionMonitorThreadingTests: XCTestCase {
                 return isElementSecure(element)
             },
             ownerBundleID: { _ in reads.read("ownerBundleID"); return nil },
-            copySelectedText: { _, _ in reads.read("copySelectedText"); return selectedText() }
+            copySelectedText: { _, _ in reads.read("copySelectedText"); return selectedText() },
+            selectedRange: { _ in selectedRange() }
         )
         return SelectionMonitor(defaults: defaults, environment: environment)
     }
@@ -123,6 +125,21 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         }
         XCTAssertEqual(cachedPID(ownerPID: nil), 4_242)
         XCTAssertEqual(cachedPID(ownerPID: 7_331), 7_331)
+    }
+
+    /// The typed path places the trigger against this range, so a range read after the selection
+    /// moved must not be stored beside the older text.
+    func testTheRangeIsCachedOnlyWhenItCanBeThatTextsOwn() {
+        let own = NSRange(location: 7, length: "picked text".utf16.count)
+        for (reported, expected) in [
+            (own, own), (NSRange(location: 7, length: 3), nil), (NSRange(location: 7, length: 0), nil), (nil, nil)
+        ] as [(NSRange?, NSRange?)] {
+            let monitor = makeMonitor(Reads(), selectedRange: { reported })
+            monitor.handleAXNotification()
+            monitor.waitForRefreshesForTesting()
+            XCTAssertEqual(monitor.rawCachedSelection()?.text, "picked text")
+            XCTAssertEqual(monitor.rawCachedSelection()?.range, expected)
+        }
     }
 
     /// A burst arriving while a read is held collapses to the running read plus ONE follow-up that
@@ -350,6 +367,56 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         XCTAssertEqual(consumed?.text, "typed AI selection")
         XCTAssertEqual(queries, 0, "consumeSelection must not issue a live focus query")
         XCTAssertNil(monitor.rawCachedSelection(), "single use")
+    }
+
+    /// Clicking or arrowing off a selection must not leave it armed for the next typed trigger, but
+    /// the explicit paths keep the entry: the click may be on the palette about to use it.
+    func testDismissedSelectionIsHiddenFromTheTypedPathOnly() {
+        let monitor = SelectionMonitor(defaults: .standard, environment: .fixed())
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+
+        XCTAssertNil(monitor.cachedSelection(rejectWeakAX: false))
+        XCTAssertFalse(monitor.hasWeakAXBlockedSelection())
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
+        XCTAssertEqual(monitor.rawCachedSelection()?.text, "typed AI selection")
+    }
+
+    func testANewSelectionAfterADismissalIsUsable() {
+        let monitor = makeMonitor(Reads())
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+        XCTAssertEqual(
+            monitor.consumeSelection(rejectWeakAX: false, focusedElement: element)?.text, "picked text"
+        )
+    }
+
+    /// The empty refresh a dismissal causes keeps last-known-good, so it must not lift the block.
+    func testTheEmptyRefreshAfterADismissalDoesNotRearmTheSelection() {
+        let monitor = makeMonitor(Reads(), selectedText: { "" })
+        seed(monitor, element: element)
+        monitor.noteSelectionDismissed()
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
+        XCTAssertNotNil(monitor.rawCachedSelection())
+    }
+
+    /// A refresh already reading when the click landed may return the text just dismissed.
+    func testARefreshInFlightAtTheDismissalDoesNotRearmTheTypedPath() {
+        let reads = Reads()
+        reads.blockFirstQuery = true
+        let monitor = makeMonitor(reads)
+        monitor.handleAXNotification()
+        XCTAssertEqual(reads.firstQueryStarted.wait(timeout: .now() + 10), .success)
+        monitor.noteSelectionDismissed()
+        reads.gate.signal()
+        monitor.waitForRefreshesForTesting()
+
+        XCTAssertEqual(monitor.rawCachedSelection()?.text, "picked text")
+        XCTAssertNil(monitor.consumeSelection(rejectWeakAX: false, focusedElement: element))
     }
 
     func testConsumeRefusesAndClearsWhenFocusIsADifferentElementOrUnresolved() {

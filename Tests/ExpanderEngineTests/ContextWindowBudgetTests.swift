@@ -288,6 +288,46 @@ final class ContextWindowBudgetTests: XCTestCase {
         XCTAssertEqual(metrics["degradedChunks"], 1)
     }
 
+    /// Naming every chunk's terms in every prompt made models reproduce earlier text in later
+    /// chunks.
+    func testEachChunkIsGivenOnlyItsOwnProtectedTerms() async throws {
+        let transcript = "Deploy AlphaGateway first today. Then restart BetaWorker right after."
+        let expectedChunks = Corrector.chunk(transcript, budgetTokens: 12)
+        XCTAssertEqual(expectedChunks.count, 2)
+        let spans = ["AlphaGateway", "BetaWorker"].map {
+            ProtectedSpan(
+                kind: .codeIdentifier, originalText: $0, canonicalForm: $0,
+                utf16RangeStart: 0, utf16RangeLength: $0.utf16.count
+            )
+        }
+
+        let corrector = Corrector(
+            chunkResponder: { instructions, chunk, _ in
+                let ownTerm = chunk.contains("AlphaGateway") ? "AlphaGateway" : "BetaWorker"
+                let otherTerm = ownTerm == "AlphaGateway" ? "BetaWorker" : "AlphaGateway"
+                guard instructions.contains(ownTerm), !instructions.contains(otherTerm) else { return "wrong prompt" }
+                // The second answer repeats the first chunk's term, so that chunk stays raw.
+                return ownTerm == "BetaWorker" ? "AlphaGateway " + chunk : chunk
+            },
+            chunkBudgetOverride: 12
+        )
+        let base = makeCorrectionRequest(transcript: transcript)
+        let candidate = try await corrector.correct(CorrectionRequest(
+            sessionID: base.sessionID,
+            generation: base.generation,
+            rawTranscript: transcript,
+            locale: base.locale,
+            policy: base.policy,
+            protectedSpans: spans,
+            deadline: base.deadline,
+            privacyRoute: base.privacyRoute
+        ))
+
+        XCTAssertEqual(candidate.text, transcript)
+        XCTAssertEqual(candidate.totalChunks, 2)
+        XCTAssertEqual(candidate.fallbackChunks, 1)
+    }
+
     func testExpiredDeadlineRecordsFallbackCountsForSkippedChunks() async throws {
         let counter = ChunkCallCounter()
         let corrector = Corrector(

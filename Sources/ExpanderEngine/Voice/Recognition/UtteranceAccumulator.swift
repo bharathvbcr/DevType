@@ -87,6 +87,7 @@ public struct UtteranceAccumulator: Sendable, Equatable {
         isFinal: Bool,
         durationSeconds: Double = 0
     ) -> Ingestion {
+        let text = UtteranceBoundaryDetector.retained(previous: currentText, current: text)
         var sealed: SpeechSegment?
         var openedNewUtterance = false
 

@@ -674,7 +674,7 @@ public struct RawTranscript: Codable, Sendable, Equatable {
 
 // MARK: - Correction Contracts
 
-public enum CorrectionTone: String, Codable, Sendable {
+public enum CorrectionTone: String, Codable, Sendable, CaseIterable {
     case exact
     case standard
     case professional

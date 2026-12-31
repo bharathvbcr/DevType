@@ -240,7 +240,7 @@ enum AITransformFlow {
                         picked: picked,
                         sourceApp: deliveryApp,
                         sourceAppBundleID: sourceBundleID ?? deliveryApp?.bundleIdentifier,
-                        forcePreview: picked.requiresPreview,
+                        forcePreview: forcesPreview(picked: picked, source: source),
                         replacing: replacing,
                         writingContext: writingContext,
                         modelAvailable: modelUnavailable == nil,
@@ -325,29 +325,9 @@ enum AITransformFlow {
                     targetApp,
                     resolved.bundleID ?? targetApp?.bundleIdentifier
                 )
-            case .failure(.emptySelection):
-                // Collapsed caret with no highlighted selection: attempt an on-demand bounded
-                // caret-context read off the main thread. Never overwrites a selection
-                // (`replacing: nil`).
-                SelectionReader.readCaretContext { caretContext in
-                    guard generation == hotkeyReadGeneration else { return }
-                    guard let caretContext, !caretContext.isEmpty else {
-                        softAlert(
-                            title: SelectionReader.Failure.emptySelection.title(loc: loc),
-                            message: SelectionReader.Failure.emptySelection.message(loc: loc),
-                            loc: loc
-                        )
-                        return
-                    }
-                    presentWithContext(
-                        caretContext.combinedContextText,
-                        .live,
-                        nil,
-                        currentWritingContext(caretContext: caretContext),
-                        frontmostApp,
-                        caretContext.bundleID ?? frontmostApp?.bundleIdentifier
-                    )
-                }
+            // An empty selection is a failure like any other. The text around the caret must
+            // not stand in for one: nothing marks it for replacement, so the result would be
+            // inserted beside the original and the user's own text would appear twice.
             case .failure(let failure):
                 softAlert(
                     title: failure.title(loc: loc),
@@ -482,7 +462,7 @@ enum AITransformFlow {
                         picked: picked,
                         sourceApp: targetApp,
                         sourceAppBundleID: selection.bundleID ?? targetApp?.bundleIdentifier,
-                        forcePreview: picked.requiresPreview,
+                        forcePreview: forcesPreview(picked: picked, source: selection.source),
                         replacing: selection.replacement,
                         writingContext: currentWritingContext(caretContext: nil),
                         modelAvailable: modelAvailable ?? (availability == .available),
@@ -669,6 +649,15 @@ enum AITransformFlow {
     /// The snippet AI launch whose focus wait / selection read may still act. Main-thread only.
     private static var snippetReadGeneration: UInt64 = 0
 
+    /// Whether a result must be reviewed before it reaches the document.
+    ///
+    /// Several editors answer ⌘C with the whole current line when nothing is selected, so a
+    /// clipboard capture is not proof of a selection. Delivered directly, that pastes a
+    /// rewritten copy beside a line the user never highlighted.
+    static func forcesPreview(picked: AIActionSelection, source: SelectionReader.Source) -> Bool {
+        picked.requiresPreview || source == .clipboard
+    }
+
     /// Structured resolution of a snippet's `aiTransform` configuration.
     enum SnippetTransformResolution: Equatable {
         case notAITransform
@@ -815,7 +804,7 @@ enum AITransformFlow {
                         picked: picked,
                         sourceApp: targetApp,
                         sourceAppBundleID: resolved.bundleID ?? targetApp?.bundleIdentifier,
-                        forcePreview: picked.requiresPreview,
+                        forcePreview: forcesPreview(picked: picked, source: resolved.source),
                         replacing: resolved.replacement,
                         writingContext: currentWritingContext(caretContext: nil),
                         modelAvailable: availability == .available,

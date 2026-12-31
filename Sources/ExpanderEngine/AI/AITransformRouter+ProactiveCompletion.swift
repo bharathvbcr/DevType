@@ -48,15 +48,16 @@ extension AITransformRouter {
             return .failure(.egressBlocked(.appPolicyLocalOnly))
         }
 
-        let prompt = ProactiveCompletionContract.promptFraming(context: context)
-        let instructions = ProactiveCompletionContract.systemInstructions
+        // Only the user's own text is the input. Metadata and hints are instructions, or they
+        // would be framed as text to transform and exempted from the backends' echo checks.
+        let instructions = ProactiveCompletionContract.instructions(context: context)
 
         let childBox = ProactiveChildHandleBox()
         let rawResult: Result<String, AITransformError> = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let handle = backend.transform(
                     kind: .custom,
-                    input: prompt,
+                    input: context.effectivePrefix,
                     customInstructions: instructions,
                     after: previous,
                     completionQueue: .global(qos: .userInitiated),
@@ -82,7 +83,7 @@ extension AITransformRouter {
         case .success(let rawText):
             switch ProactiveCompletionContract.sanitizeAndValidate(
                 rawText,
-                prefix: context.effectivePrefix
+                context: context
             ) {
             case .success(let clean):
                 return .success(clean)

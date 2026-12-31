@@ -190,12 +190,13 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
                     return
                 }
 
+                let steeringPrompt = self.steeringPrompt(for: request)
                 do {
                     let result = try await self.transcribeAudio(
                         payload,
                         payloadSource.mimeType,
                         request.audio.durationSeconds,
-                        self.steeringPrompt(for: request),
+                        steeringPrompt,
                         apiKey,
                         self.consentGranted
                     )
@@ -212,7 +213,9 @@ public final class GeminiSpeechAdapter: SpeechRecognizer, @unchecked Sendable {
                         result.text.trimmingCharacters(in: .whitespacesAndNewlines),
                         policy: AIPreferences.voiceMarkdownPolicy
                     )
-                    guard !text.isEmpty else {
+                    guard !text.isEmpty,
+                          !RecognitionArtifactFilter.isMarker(text),
+                          !RecognitionArtifactFilter.isPromptReadback(text, prompt: steeringPrompt) else {
                         continuation.finish(throwing: VoiceFailure(
                             stage: .recognition,
                             code: .speechNoSpeech,

@@ -53,6 +53,27 @@ final class VoiceCommandPhraseTests: XCTestCase {
         XCTAssertEqual(command?.target, .lastInsertion)
     }
 
+    /// Recognizers and the correction pass punctuate a command like any other sentence. The
+    /// full stop used to turn "this" into the text to rewrite.
+    func testTrailingPunctuationDoesNotChangeTheTarget() {
+        let expectations: [(String, VoiceCommandTarget)] = [
+            ("Dev rewrite this.", .selection),
+            ("Dev, rewrite this.", .selection),
+            ("Rewrite this.", .selection),
+            ("Dev rewrite.", .selection),
+            ("Rephrase.", .selection),
+            ("Proofread final insertion.", .lastInsertion),
+            ("Dev proofread the last one!", .lastInsertion),
+        ]
+        for (phrase, target) in expectations {
+            XCTAssertEqual(parse(phrase)?.target, target, "Wrong target for: \(phrase)")
+        }
+
+        XCTAssertNil(parse("Dev."))
+        XCTAssertNil(parse("..."))
+        XCTAssertNil(parse("Dev, the server is down."))
+    }
+
     // MARK: - Wake words
 
     /// A wake word is optional; the bare command still works.
@@ -157,12 +178,10 @@ final class VoiceCommandPhraseTests: XCTestCase {
 
     // MARK: - Contract with the delivery layer
 
-    /// The dictated text is rolled back off screen before the transform runs. The controller
-    /// therefore has to put it back if the AI declines, so a refusal costs the user nothing.
-    /// Only `.selection` is exempt: what was typed then is the bare command phrase.
-    ///
-    /// This pins the distinction the controller branches on.
-    func testTargetsDistinguishTextThatMustBeRestorable() {
+    /// `.lastInsertion` is the one target whose input comes from an earlier dictation session,
+    /// not from the utterance or a live selection. The controller branches on it to use the
+    /// recorded insertion, never the spoken command.
+    func testOnlyLastInsertionReadsAnEarlierSession() {
         XCTAssertEqual(parse("dev proofread final insertion")?.target, .lastInsertion)
 
         XCTAssertEqual(parse("dev proofread this")?.target, .selection)

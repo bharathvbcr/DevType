@@ -73,18 +73,10 @@ extension LocalHTTPCorrector {
         }
 
         let decoded = try Self.decodeCorrectionResponse(from: data, endpoint: endpoint)
-        var cleaned = decoded.text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // Strip enclosing quotes if model added them
-        if cleaned.hasPrefix("\"") && cleaned.hasSuffix("\"") && cleaned.count >= 2 {
-            cleaned = String(cleaned.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
         let latency = Date().timeIntervalSince(startTime) * 1_000
         return CorrectionCandidate(
             text: CorrectionOutputSanitizer.sanitize(
-                cleaned,
+                decoded.text,
                 original: request.rawTranscript,
                 markdown: AIPreferences.voiceMarkdownPolicy
             ),
