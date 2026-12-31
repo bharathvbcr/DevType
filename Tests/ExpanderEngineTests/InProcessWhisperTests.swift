@@ -9,6 +9,7 @@ private final class MockWhisperBackend: WhisperInferenceBackend, @unchecked Send
     private var nextToken = 1
     private(set) var loadedPaths: [String] = []
     private(set) var freedTokens: [Int] = []
+    private(set) var usedAfterFreeTokens: [Int] = []
     private(set) var recordedParameters: [WhisperInferenceParameters] = []
     private(set) var recordedSampleCounts: [Int] = []
 
@@ -48,6 +49,9 @@ private final class MockWhisperBackend: WhisperInferenceBackend, @unchecked Send
             throw WhisperRuntimeError.cancelled
         }
         lock.withLock {
+            if freedTokens.contains(handle.token) {
+                usedAfterFreeTokens.append(handle.token)
+            }
             recordedParameters.append(parameters)
             recordedSampleCounts.append(samples.count)
         }
@@ -68,6 +72,7 @@ private final class MockWhisperBackend: WhisperInferenceBackend, @unchecked Send
 
     var loadCount: Int { lock.withLock { loadedPaths.count } }
     var freeCount: Int { lock.withLock { freedTokens.count } }
+    var useAfterFreeCount: Int { lock.withLock { usedAfterFreeTokens.count } }
     var lastParameters: WhisperInferenceParameters? { lock.withLock { recordedParameters.last } }
     var lastSampleCount: Int? { lock.withLock { recordedSampleCounts.last } }
 }
@@ -329,6 +334,149 @@ final class InProcessWhisperTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(backend.freeCount, backend.loadCount, "Every loaded context must be freed exactly once")
+    }
+
+    func testUnloadAndModelSwitchDuringLoadHandoffNeverUseFreedContext() async throws {
+        let backend = MockWhisperBackend()
+        let (_, baseArtifact) = try writeModelFile(id: "base.en", contents: Data("base-bytes".utf8))
+        let (_, smallArtifact) = try writeModelFile(id: "small", contents: Data("small-bytes-data".utf8))
+        let artifacts = ["base.en": baseArtifact, "small": smallArtifact]
+        let baseWaiterArrived = DispatchSemaphore(value: 0)
+        let runtime = WhisperRuntimeActor(
+            backend: backend,
+            modelDirectory: tempDir,
+            artifactProvider: { modelID in
+                if modelID == "base.en" { baseWaiterArrived.signal() }
+                return artifacts[modelID]
+            },
+            minimumRAMProvider: { _ in 1_024 },
+            availableMemoryProvider: { 1_024 * 1_024 },
+            idleTimeoutSeconds: 60
+        )
+
+        let waitOffPool: @Sendable (DispatchSemaphore, TimeInterval) async -> Bool = { semaphore, seconds in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: semaphore.wait(timeout: .now() + seconds) == .success)
+                }
+            }
+        }
+
+        let completed = await awaitBounded(15, "load handoff races finish without freed-context use") {
+            for iteration in 0..<12 {
+                // 1. Race gated load completion against unloadModel().
+                await runtime.unloadModel()
+                let unloadStart = DispatchSemaphore(value: 0)
+                let unloadRelease = DispatchSemaphore(value: 0)
+                backend.gateNextLoad(started: unloadStart, release: unloadRelease)
+
+                let transcribeDuringUnload = Task {
+                    try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.1])
+                }
+                let unloadStarted = await waitOffPool(unloadStart, 10)
+                XCTAssertTrue(unloadStarted, "Gated load for unload race never started (iteration \(iteration))")
+                let unloadTask: Task<Void, Never>
+                if iteration.isMultiple(of: 2) {
+                    unloadTask = Task { await runtime.unloadModel() }
+                    unloadRelease.signal()
+                } else {
+                    unloadRelease.signal()
+                    unloadTask = Task { await runtime.unloadModel() }
+                }
+                _ = try await transcribeDuringUnload.value
+                await unloadTask.value
+
+                // 2. Race gated load completion against handleMemoryPressure().
+                await runtime.unloadModel()
+                let pressureStart = DispatchSemaphore(value: 0)
+                let pressureRelease = DispatchSemaphore(value: 0)
+                backend.gateNextLoad(started: pressureStart, release: pressureRelease)
+
+                let transcribeDuringPressure = Task {
+                    try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.2])
+                }
+                let pressureStarted = await waitOffPool(pressureStart, 10)
+                XCTAssertTrue(pressureStarted, "Gated load for memory-pressure race never started (iteration \(iteration))")
+                let pressureTask: Task<Void, Never>
+                if iteration.isMultiple(of: 2) {
+                    pressureRelease.signal()
+                    pressureTask = Task { await runtime.handleMemoryPressure() }
+                } else {
+                    pressureTask = Task { await runtime.handleMemoryPressure() }
+                    pressureRelease.signal()
+                }
+                _ = try await transcribeDuringPressure.value
+                await pressureTask.value
+
+                // 3. Race gated load completion against a waiting model switch.
+                await runtime.unloadModel()
+                let switchStart = DispatchSemaphore(value: 0)
+                let switchRelease = DispatchSemaphore(value: 0)
+                backend.gateNextLoad(started: switchStart, release: switchRelease)
+
+                let smallTask = Task {
+                    try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.3])
+                }
+                let switchStarted = await waitOffPool(switchStart, 10)
+                XCTAssertTrue(switchStarted, "Gated load for model-switch race never started (iteration \(iteration))")
+                let baseTask = Task {
+                    try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.4])
+                }
+                let waiterArrived = await waitOffPool(baseWaiterArrived, 10)
+                XCTAssertTrue(waiterArrived, "Waiting model switch never reached runtime (iteration \(iteration))")
+                switchRelease.signal()
+
+                _ = try await smallTask.value
+                _ = try await baseTask.value
+            }
+        }
+        guard completed else { return }
+
+        await runtime.unloadModel()
+        let deadline = Date().addingTimeInterval(10)
+        while backend.freeCount < backend.loadCount, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(
+            backend.useAfterFreeCount,
+            0,
+            "Inference must never use a WhisperContextHandle after freeContext has run"
+        )
+        XCTAssertEqual(
+            backend.freeCount,
+            backend.loadCount,
+            "Every loaded context must be freed exactly once"
+        )
+    }
+
+    func testAbortCallbackUserDataStaysAliveDuringExecution() {
+        final class CancellationToggle: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var cancelled = false
+
+            func setCancelled(_ value: Bool) {
+                lock.withLock { cancelled = value }
+            }
+
+            var isCancelled: Bool {
+                lock.withLock { cancelled }
+            }
+        }
+
+        let toggle = CancellationToggle()
+        let isCancelled: @Sendable () -> Bool = { toggle.isCancelled }
+        let results: [Bool] = WhisperCppCBackend.withAbortCallbackUserData(isCancelled: isCancelled) { userData in
+            let beforeCancel = whisperAbortCallback(userData)
+            toggle.setCancelled(true)
+            let afterCancel = whisperAbortCallback(userData)
+            toggle.setCancelled(false)
+            let afterReset = whisperAbortCallback(userData)
+            return [beforeCancel, afterCancel, afterReset]
+        }
+
+        XCTAssertEqual(results, [false, true, false])
+        XCTAssertFalse(whisperAbortCallback(nil))
     }
 
     func testRuntimeReusesLoadedContextSwitchesCleanlyAndEvictsOnMemoryPressure() async throws {
