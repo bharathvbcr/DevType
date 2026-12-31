@@ -153,7 +153,7 @@ public enum VoiceAITriggerParser {
 
     /// Sentence punctuation the recognizer or the correction pass puts after a command. Used
     /// only to compare; a spoken payload is always returned as it was dictated.
-    private static let trailingPunctuation = CharacterSet(charactersIn: ".,!?…。！？，、\"'”’»」』")
+    private static let trailingPunctuation = CharacterSet(charactersIn: ".,!?;:…。！？，、；：\"'”’»」』")
         .union(.whitespacesAndNewlines)
 
     private static func matchKey(_ lowercased: String) -> String {
@@ -179,9 +179,9 @@ public enum VoiceAITriggerParser {
     ) -> (body: String, lower: String, hadWakeWord: Bool) {
         for wake in wakeWords.sorted(by: { $0.count > $1.count }) {
             let word = wake.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            // Recognizers punctuate a spoken pause: "Dev, rewrite this."
+            // Recognizers punctuate a spoken pause: "Dev, rewrite this." or "Dev: rewrite this."
             guard !word.isEmpty,
-                  let prefix = [word + " ", word + ", "].first(where: { lower.hasPrefix($0) })
+                  let prefix = [word + " ", word + ", ", word + ": "].first(where: { lower.hasPrefix($0) })
             else { continue }
 
             let body = String(trimmed.dropFirst(prefix.count))
