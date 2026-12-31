@@ -97,6 +97,63 @@ final class VoiceAITriggerParserTests: XCTestCase {
         XCTAssertNil(cmd)
     }
 
+    func testPunctuatedSelectionAndLastInsertionCommands() {
+        let selectionExpectations: [(String, AITransformKind)] = [
+            ("Rewrite this.", .rewrite),
+            ("Dev rewrite this.", .rewrite),
+            ("Dev, rewrite this.", .rewrite),
+            ("Dev: rewrite this.", .rewrite),
+            ("Rewrite this;", .rewrite),
+            ("Rewrite this:", .rewrite),
+            ("Dev rewrite this...", .rewrite),
+            ("Explain code?", .explainCode)
+        ]
+
+        for (transcript, expectedKind) in selectionExpectations {
+            let command = VoiceAITriggerParser.parse(transcript: transcript)
+            XCTAssertEqual(command?.kind, expectedKind, "Wrong kind for: \(transcript)")
+            XCTAssertEqual(command?.target, .selection, "Wrong target for: \(transcript)")
+        }
+
+        let lastInsertionExpectations = [
+            "Proofread final insertion.",
+            "Dev proofread final insertion.",
+            "Dev, proofread final insertion.",
+            "Dev: proofread final insertion.",
+            "Proofread final insertion;",
+            "Dev proofread final insertion:"
+        ]
+
+        for transcript in lastInsertionExpectations {
+            let command = VoiceAITriggerParser.parse(transcript: transcript)
+            XCTAssertEqual(command?.kind, .proofread, "Wrong kind for: \(transcript)")
+            XCTAssertEqual(command?.target, .lastInsertion, "Wrong target for: \(transcript)")
+        }
+    }
+
+    func testSpokenPayloadPreservesCasingAndPunctuationVerbatim() {
+        let command = VoiceAITriggerParser.parse(transcript: "dev rewrite Ship It On Friday, Please.")
+        XCTAssertEqual(command?.kind, .rewrite)
+        XCTAssertEqual(command?.target, .spoken("Ship It On Friday, Please."))
+    }
+
+    func testPunctuatedOrdinaryDictationReturnsNil() {
+        let ordinarySentences = [
+            "We should rewrite this module next quarter.",
+            "Please proofread my email before I send it?",
+            "Dev: the server is down.",
+            "Dev:",
+            "Dev: ..."
+        ]
+
+        for sentence in ordinarySentences {
+            XCTAssertNil(
+                VoiceAITriggerParser.parse(transcript: sentence),
+                "Ordinary dictation was parsed as a command: \(sentence)"
+            )
+        }
+    }
+
     func testMacOS26RequirementConstants() {
         XCTAssertTrue(AITextTransformSupport.macOSRequirementDisclaimer.contains("macOS 26"))
         XCTAssertTrue(AITextTransformSupport.macOSRequirementDisclaimer.contains("Apple Intelligence"))

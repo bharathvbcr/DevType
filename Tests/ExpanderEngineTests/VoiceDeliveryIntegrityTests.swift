@@ -51,6 +51,34 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
     }
 
     @MainActor
+    func testLastInsertionSurvivesNextSessionInTypeAsYouSpeakMode() async {
+        let service = VoiceInsertionService(
+            submit: { _, completion in completion(.succeeded) },
+            liveMode: .typeAsYouSpeak
+        )
+        let lease = TargetLease(bundleIdentifier: nil, processIdentifier: 0)
+
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: "hello world", finality: .final))
+        let receipt = await service.deliver(
+            text: "hello world",
+            targetLease: lease,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+        XCTAssertEqual(receipt.evidenceQuality, .settledUnverifiedPaste)
+        XCTAssertEqual(service.lastInsertion?.text, "hello world")
+        XCTAssertEqual(service.lastInsertion?.processIdentifier, 0)
+
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "command", text: "Proofread final insertion."))
+        await Task.yield()
+        service.rollback()
+        XCTAssertEqual(service.lastInsertion?.text, "hello world")
+        XCTAssertEqual(service.lastInsertion?.processIdentifier, 0)
+    }
+
+    @MainActor
     func testLastInsertionNamesTheFieldAndFollowsAVoiceCommandResult() async {
         var field = AXElementHandle(AXUIElementCreateApplication(1))
         let first = field
