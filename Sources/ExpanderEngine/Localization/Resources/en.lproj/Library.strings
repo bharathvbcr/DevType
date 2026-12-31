@@ -1117,6 +1117,15 @@
 "groupeditor.parent" = "Parent Group";
 "ax.groupeditor.parent" = "Parent group";
 "groupeditor.error.invalidParent" = "This group cannot be placed under the selected parent.";
+"groupeditor.scopeInheritance" = "Parent Scope Inheritance";
+"groupeditor.scopeInheritance.inherit" = "Inherit & Restrict";
+"groupeditor.scopeInheritance.override" = "Override Parent Scope";
+"ax.groupeditor.scopeInheritance" = "Parent scope inheritance mode";
+"groupeditor.scopeInheritance.preview.inherit" = "Effective scope (inherited): %@";
+"groupeditor.scopeInheritance.preview.override" = "Effective scope (overrides parent): %@";
+"groupeditor.scopeInheritance.preview.conflict" = "No apps (parent and subgroup rules conflict)";
+"groupeditor.scopeInheritance.preview.ancestorDisabled" = "%@ — Disabled by an ancestor group";
+"manager.group.overrideScope.tooltip" = "Overrides parent group scope rules";
 "ax.action.moveUp" = "Move Up";
 "ax.action.moveDown" = "Move Down";
 "ax.action.promoteToTopLevel" = "Promote to Top Level";

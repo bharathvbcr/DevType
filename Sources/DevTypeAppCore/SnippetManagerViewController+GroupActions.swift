@@ -71,11 +71,14 @@ extension SnippetManagerViewController {
                     continue
                 }
                 let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+                let parentRules = groupTree.resolvedRules(for: entry.group.id)
                 options.append(
                     GroupParentOption(
                         id: entry.group.id,
                         title: prefix + entry.group.name,
-                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id)
+                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id),
+                        inheritedScopeGroups: parentRules?.activeScopeGroups ?? [],
+                        ancestorChainDisabled: !(parentRules?.effectiveEnabled ?? entry.group.enabled)
                     )
                 )
             }
@@ -90,11 +93,14 @@ extension SnippetManagerViewController {
             for entry in groupTree.flattenedGroupsWithDepth() {
                 guard groupTree.canAddChild(to: entry.group.id) else { continue }
                 let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+                let parentRules = groupTree.resolvedRules(for: entry.group.id)
                 options.append(
                     GroupParentOption(
                         id: entry.group.id,
                         title: prefix + entry.group.name,
-                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id)
+                        inheritedAffixes: groupTree.resolvedAffixes(for: entry.group.id),
+                        inheritedScopeGroups: parentRules?.activeScopeGroups ?? [],
+                        ancestorChainDisabled: !(parentRules?.effectiveEnabled ?? entry.group.enabled)
                     )
                 )
             }
@@ -135,7 +141,8 @@ extension SnippetManagerViewController {
                     parentID: targetParentID,
                     includeInQuickSearch: draft.includeInQuickSearch,
                     triggerPrefix: draft.triggerPrefix,
-                    triggerSuffix: draft.triggerSuffix
+                    triggerSuffix: draft.triggerSuffix,
+                    scopeInheritanceMode: draft.scopeInheritanceMode
                 )
                 self.mutateValidated(
                     self.loc.s("manager.undo.addGroup"),
@@ -233,6 +240,7 @@ extension SnippetManagerViewController {
                         groups[index].caseMode = draft.caseMode
                         groups[index].triggerPrefix = draft.triggerPrefix
                         groups[index].triggerSuffix = draft.triggerSuffix
+                        groups[index].scopeInheritanceMode = draft.scopeInheritanceMode
                         let updatedTree = SnippetGroupTree(groups: groups)
                         guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).isEmpty else {
                             return false

@@ -245,7 +245,7 @@ public enum SnippetExporter {
         var diagnostics = ExportDiagnostics()
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
@@ -287,9 +287,10 @@ public enum SnippetExporter {
         var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
+        let tree = SnippetGroupTree(groups: groups)
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             var rewrittenGroup = group
             var rewrittenSnippets: [SnippetModel] = []
             rewrittenSnippets.reserveCapacity(group.snippets.count)
@@ -574,9 +575,10 @@ public enum SnippetExporter {
         var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
+        let tree = SnippetGroupTree(groups: groups)
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             var rewrittenGroup = group
             var rewrittenSnippets: [SnippetModel] = []
             rewrittenSnippets.reserveCapacity(group.snippets.count)
@@ -768,7 +770,7 @@ public enum SnippetExporter {
         var files: [EspansoDirectoryDocument.MatchFile] = []
         var usedNames: Set<String> = []
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             let contents = try renderEspansoYAML(
                 from: [group],
                 tree: tree,
@@ -833,7 +835,7 @@ public enum SnippetExporter {
     ) throws -> String {
         var matches: [Node] = []
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
@@ -1125,7 +1127,7 @@ public enum SnippetExporter {
         diagnostics: inout ExportDiagnostics
     ) throws -> Data {
         let tree = SnippetGroupTree(groups: groups)
-        let eligibleGroups = groups.filter { options.includeDisabled || $0.enabled }
+        let eligibleGroups = groups.filter { options.includeDisabled || tree.isEffectivelyEnabled($0) }
         var snippetPlists: [[String: Any]] = []
 
         for group in eligibleGroups {
@@ -1176,7 +1178,7 @@ public enum SnippetExporter {
         if eligibleGroups.count == 1, let onlyGroup = eligibleGroups.first {
             groupName = onlyGroup.name
             groupUUID = onlyGroup.id.uuidString
-            groupEnabled = onlyGroup.enabled
+            groupEnabled = tree.isEffectivelyEnabled(onlyGroup)
             expandAfterMode = textExpanderExpandAfterMode(for: onlyGroup)
             groupAbbreviationMode = textExpanderGroupAbbreviationMode(for: onlyGroup)
         } else {
@@ -1274,7 +1276,7 @@ public enum SnippetExporter {
         var entries: [RaycastExportSnippet] = []
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
@@ -1375,7 +1377,7 @@ public enum SnippetExporter {
         ]
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
@@ -1469,7 +1471,7 @@ public enum SnippetExporter {
         let tree = SnippetGroupTree(groups: groups)
         var rows: [String] = [delimitedRow(csvColumns, delimiter: delimiter)]
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
@@ -1562,7 +1564,7 @@ public enum SnippetExporter {
         var seenShortcuts: Set<String> = []
 
         for group in groups {
-            if !options.includeDisabled && !group.enabled { continue }
+            if !options.includeDisabled && !tree.isEffectivelyEnabled(group) { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
