@@ -118,6 +118,7 @@
 "ai.error.assets" = "온디바이스 모델 자산을 사용할 수 없습니다. 시스템 설정에서 Apple Intelligence를 확인하세요.";
 "ai.error.language" = "온디바이스 모델이 이 언어를 지원하지 않습니다.";
 "ai.error.decoding" = "모델 응답을 디코딩할 수 없습니다.";
+"ai.error.responseTruncated" = "응답이 끝나기 전에 잘려 아무것도 변경하지 않았습니다. 더 짧은 텍스트를 선택해 다시 시도하세요.";
 "ai.error.refusal" = "모델이 이 텍스트 변환을 거부했습니다.";
 "ai.error.languageDrift" = "모델이 다른 문자로 답해 아무것도 변경하지 않았습니다. 다시 시도하세요.";
 "ai.error.unexpectedRewrite" = "모델이 교정 대신 다시 작성해 아무것도 변경하지 않았습니다. 다시 시도하세요.";

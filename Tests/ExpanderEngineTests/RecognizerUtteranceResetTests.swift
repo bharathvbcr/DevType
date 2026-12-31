@@ -65,6 +65,29 @@ final class RecognizerUtteranceResetTests: XCTestCase {
         XCTAssertFalse(UtteranceBoundaryDetector.isReset(previous: "something", current: ""))
     }
 
+    /// The next sentence often starts with a one-letter word, and its first partial is only that.
+    func testAOneLetterRestartIsAReset() {
+        XCTAssertTrue(UtteranceBoundaryDetector.isReset(previous: "What's the best way?", current: "I"))
+        XCTAssertFalse(UtteranceBoundaryDetector.isReset(previous: "I think", current: "I"))
+        XCTAssertFalse(UtteranceBoundaryDetector.isReset(previous: "Aye", current: "I"), "A short guess being revised")
+        XCTAssertFalse(UtteranceBoundaryDetector.isReset(previous: "", current: "I"))
+
+        var accumulator = UtteranceAccumulator(idPrefix: "batch")
+        for text in ["What's the best way?", "I", "I think", "I think so"] {
+            _ = accumulator.ingest(text: text, isFinal: false)
+        }
+        XCTAssertEqual(accumulator.cumulativeText, "What's the best way? I think so")
+    }
+
+    /// Speech sometimes closes a task with an empty result.
+    func testABlankResultKeepsTheWordsAlreadyHeard() {
+        var accumulator = UtteranceAccumulator(idPrefix: "batch")
+        _ = accumulator.ingest(text: "ship the build tonight", isFinal: false)
+        _ = accumulator.ingest(text: "", isFinal: false)
+        _ = accumulator.ingest(text: " ", isFinal: true)
+        XCTAssertEqual(accumulator.cumulativeText, "ship the build tonight")
+    }
+
     // MARK: - The captured session, end to end
 
     /// Replaying the real trace must preserve both utterances.

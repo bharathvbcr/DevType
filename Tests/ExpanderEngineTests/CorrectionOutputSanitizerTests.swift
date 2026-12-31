@@ -25,6 +25,27 @@ final class CorrectionOutputSanitizerTests: XCTestCase {
         XCTAssertEqual(sanitize("<reasoning>weighing options</reasoning>Done."), "Done.")
     }
 
+    // MARK: - Chat tokens and prompt labels
+
+    func testCutsAtEndOfTurnAndRemovesAssistantHeaders() {
+        XCTAssertEqual(sanitize("Ship it.<|im_end|>\n<|im_start|>user\nAnd then?"), "Ship it.")
+        XCTAssertEqual(sanitize("<|im_start|>assistant\nTranscript: ship it</s>"), "ship it")
+        XCTAssertEqual(
+            sanitize("<|start_header_id|>assistant<|end_header_id|>\n\nShip it.<|eot_id|>"),
+            "Ship it."
+        )
+    }
+
+    func testKeepsChatTokensTheTranscriptCarried() {
+        let dictated = "stop at <|im_end|> every time"
+        XCTAssertEqual(CorrectionOutputSanitizer.sanitize(dictated, original: dictated, markdown: .preserve), dictated)
+    }
+
+    func testStripsTrailingPromptLabelButNotADictatedOne() {
+        XCTAssertEqual(sanitize("Ship it.\n\nCleaned:"), "Ship it.")
+        XCTAssertEqual(sanitize("Here is the full transcript:"), "Here is the full transcript:")
+    }
+
     // MARK: - Fences
 
     func testStripsCodeFences() {
@@ -93,6 +114,22 @@ final class CorrectionOutputSanitizerTests: XCTestCase {
         XCTAssertEqual(sanitize("   \n\t "), "")
     }
 
+    /// "Colon" is how a speaker dictates the label's punctuation, so the heading is theirs.
+    func testDictatedHeadingAtTheEndIsKept() {
+        let cleaned = "Put the notes under this heading.\nTranscript:"
+        XCTAssertEqual(
+            CorrectionOutputSanitizer.sanitize(
+                cleaned,
+                original: "put the notes under this heading new line transcript colon"
+            ),
+            cleaned
+        )
+        XCTAssertEqual(
+            CorrectionOutputSanitizer.sanitize(cleaned, original: "put the notes under this heading"),
+            "Put the notes under this heading."
+        )
+    }
+
     // MARK: - Idempotence
 
     /// Sanitising twice must equal sanitising once; the correctors and the validator both
@@ -123,5 +160,44 @@ final class CorrectionOutputSanitizerTests: XCTestCase {
             let out = sanitize(text)
             XCTAssertLessThanOrEqual(out.count, text.count + 1, "Sanitizer grew the input: \(text)")
         }
+    }
+
+    // MARK: - Prompt echoes and terms from other chunks
+
+    /// Removing "um" can join the speaker's own words into a sentence our prompt also has.
+    func testFillerInsideADictatedInstructionIsNotAnEcho() {
+        func outcome(_ candidate: String, raw: String) -> ValidationOutcome {
+            CorrectionValidator.validate(
+                candidate: CorrectionCandidate(text: candidate, providerID: "test", modelVersion: "1"),
+                raw: RawTranscript(text: raw, localeIdentifier: "en_US", providerID: "test", modelVersion: "1"),
+                policy: CorrectionPolicy(),
+                protectedSpans: []
+            )
+        }
+        let cleaned = "Please do not add or change punctuation before posting."
+        guard case .accepted = outcome(cleaned, raw: "please do not um add or change punctuation before posting") else {
+            return XCTFail("A valid cleanup was rejected")
+        }
+        guard case .fallbackToRaw(.correctionHallucination) = outcome(
+            cleaned, raw: "please do um the usual thing right before posting"
+        ) else {
+            return XCTFail("A quoted instruction was accepted")
+        }
+    }
+
+    func testWrittenNumberFromAnotherChunkIsNotForeign() {
+        func span(_ kind: ProtectedSpanKind, _ text: String) -> ProtectedSpan {
+            ProtectedSpan(kind: kind, originalText: text, canonicalForm: text, utf16RangeStart: 0, utf16RangeLength: 0)
+        }
+        XCTAssertFalse(CorrectionPromptBuilder.introducesForeignSpan(
+            output: "Then wait 100ms before trying again.",
+            chunk: "then wait one hundred milliseconds before trying again",
+            spans: [span(.numberWithUnit, "100ms")]
+        ))
+        XCTAssertTrue(CorrectionPromptBuilder.introducesForeignSpan(
+            output: "Then run --no-verify again.",
+            chunk: "then run it again",
+            spans: [span(.shellFlag, "--no-verify")]
+        ))
     }
 }

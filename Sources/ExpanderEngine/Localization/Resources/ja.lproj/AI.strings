@@ -118,6 +118,7 @@
 "ai.error.assets" = "オンデバイスモデルのアセットを利用できません。システム設定で Apple Intelligence を確認してください。";
 "ai.error.language" = "オンデバイスモデルはこの言語に対応していません。";
 "ai.error.decoding" = "モデルの応答をデコードできませんでした。";
+"ai.error.responseTruncated" = "回答が途中で切れたため、何も変更しませんでした。選択範囲を短くしてもう一度お試しください。";
 "ai.error.refusal" = "モデルがこのテキストの変換を拒否しました。";
 "ai.error.languageDrift" = "モデルが別の文字で応答したため、何も変更しませんでした。もう一度お試しください。";
 "ai.error.unexpectedRewrite" = "モデルが修正ではなく書き換えを行ったため、何も変更しませんでした。もう一度お試しください。";

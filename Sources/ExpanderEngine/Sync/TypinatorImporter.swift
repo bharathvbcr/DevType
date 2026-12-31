@@ -1039,7 +1039,10 @@ public enum TypinatorImporter {
                 accumulator.richTextCount += 1
             }
 
-            if itemKind == .script || itemKind == .appleScript {
+            let isScriptItem = itemKind == .script || itemKind == .appleScript
+            let hasInlineScript = adaptedResult?.hasExecutableScript == true
+                || !ScriptMacroExtractor.extract(from: replacementText).isEmpty
+            if isScriptItem || hasInlineScript {
                 accumulator.scriptCount += 1
                 accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: effectiveTrigger,

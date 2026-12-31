@@ -71,6 +71,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     private var state: SpeechSynthesisState = .idle
     private var activeTotalUTF16Length: Int = 0
     private var activeVoiceName: String = ""
+    private var activeVoiceFallback: SpeechVoiceFallbackInfo?
     private var activeUtteranceID: UUID?
     private var activeUtterance: ActiveUtterance?
     private var routeRecoveryTask: Task<Void, Never>?
@@ -92,7 +93,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
     private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
-    private var utteranceStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?) -> Void] = [:]
+    private var utteranceStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?, SpeechVoiceFallbackInfo?) -> Void] = [:]
     private var perUtteranceObservers: [UUID: @Sendable (SpeechUtteranceLifecycleState) -> Void] = [:]
     private var perUtteranceProgressObservers: [UUID: @Sendable (SpeechSynthesisProgress) -> Void] = [:]
     private var utteranceProgressObservers: [UUID: @Sendable (UUID, SpeechSynthesisProgress) -> Void] = [:]
@@ -156,6 +157,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     public var currentState: SpeechSynthesisState { state }
     public var currentGeneration: SessionGeneration { generation }
     public var currentVoiceName: String { activeVoiceName }
+    public var currentVoiceFallback: SpeechVoiceFallbackInfo? { activeVoiceFallback }
     var hasRetainedUtteranceForTesting: Bool { activeUtterance != nil }
     var registeredUtteranceObserverCountForTesting: Int { perUtteranceObservers.count }
     var registeredUtteranceProgressObserverCountForTesting: Int { perUtteranceProgressObservers.count }
@@ -184,6 +186,15 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     @discardableResult
     public func addUtteranceStateObserver(
         _ handler: @escaping @Sendable (SpeechSynthesisState, String, UUID?) -> Void
+    ) -> UUID {
+        addUtteranceStateObserver { state, voiceName, utteranceID, _ in
+            handler(state, voiceName, utteranceID)
+        }
+    }
+
+    @discardableResult
+    public func addUtteranceStateObserver(
+        _ handler: @escaping @Sendable (SpeechSynthesisState, String, UUID?, SpeechVoiceFallbackInfo?) -> Void
     ) -> UUID {
         let id = UUID()
         utteranceStateObservers[id] = handler
@@ -418,8 +429,9 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
         let resolvedVoiceIdentifier: String
         let resolvedVoiceName: String
+        let resolvedVoiceFallback: SpeechVoiceFallbackInfo?
         if backend.requiresAppleVoiceResolution {
-            let outcome: VoiceResolutionOutcome
+            let resolution: ConfiguredVoiceResolution
             switch voiceResolutionPolicy.resolveConfiguredVoice(
                 explicitVoiceIdentifier: voiceIdentifier,
                 localOverride: VoicePreferences.localSpeechVoiceOverride,
@@ -433,18 +445,45 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
                 privacyRoute: privacyRoute,
                 descriptor: activeDescriptor
             ) {
-            case .success(let resolution):
-                outcome = resolution.outcome
+            case .success(let resolved):
+                resolution = resolved
             case .failure(let failure):
                 recordFailure(failure)
                 failUtterance(utteranceID, failure: failure)
                 throw failure
             }
+            let outcome = resolution.outcome
             resolvedVoiceIdentifier = outcome.voice.identifier
             resolvedVoiceName = outcome.voice.name
+            if outcome.reason == .removedVoiceFallback,
+               let removedVoiceIdentifier = outcome.removedVoiceIdentifier,
+               resolution.source != .callerExplicit {
+                let fallbackInfo = SpeechVoiceFallbackInfo(
+                    removedVoiceIdentifier: removedVoiceIdentifier,
+                    fallbackVoiceName: outcome.voice.name,
+                    source: resolution.source
+                )
+                resolvedVoiceFallback = fallbackInfo
+                let sourceLabel: String
+                switch resolution.source {
+                case .synced:
+                    sourceLabel = "synced"
+                case .localOverride:
+                    sourceLabel = "localOverride"
+                case .callerExplicit:
+                    sourceLabel = "callerExplicit"
+                }
+                diagnosticsRecorder.record(
+                    "synthesis.voiceFallback",
+                    note: "source=\(sourceLabel) removed=\(removedVoiceIdentifier) fallback=\(outcome.voice.identifier)"
+                )
+            } else {
+                resolvedVoiceFallback = nil
+            }
         } else {
             resolvedVoiceIdentifier = voiceIdentifier ?? ""
             resolvedVoiceName = backend.activeVoiceDisplayName(explicitVoiceIdentifier: voiceIdentifier)
+            resolvedVoiceFallback = nil
         }
 
         routeRecoveryToken &+= 1
@@ -491,6 +530,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         let totalUTF16Length = text.utf16.count
         activeTotalUTF16Length = totalUTF16Length
         activeVoiceName = resolvedVoiceName
+        activeVoiceFallback = resolvedVoiceFallback
         activeUtterance = nil
 
         if state.isActive {
@@ -718,13 +758,14 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
                     in: utterance.fullText,
                     fromUTF16Location: utterance.latestUTF16Location
                 ) else {
+                    let finishedSession = claimedSessionGeneration
                     _ = backend.stopImmediately()
                     let stoppedGen = advanceLocalGeneration()
                     finishActiveUtterance(with: .finished)
                     clearVolatileState()
                     transition(to: .idle)
-                    await outputCoordinator.finishOutputSession(
-                        for: self,
+                    await finishClaimedOutputSession(
+                        finishedSession,
                         minimumGeneration: stoppedGen
                     )
                     return false
@@ -830,11 +871,18 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             clearVolatileState()
         }
 
-        await outputCoordinator.finishOutputSession(
-            for: self,
-            expectedGeneration: sparingNewerSessions ? stoppedSession : nil,
-            minimumGeneration: minimumGeneration
-        )
+        if sparingNewerSessions {
+            await finishClaimedOutputSession(
+                stoppedSession,
+                minimumGeneration: minimumGeneration
+            )
+        } else {
+            await outputCoordinator.finishOutputSession(
+                for: self,
+                expectedGeneration: nil,
+                minimumGeneration: minimumGeneration
+            )
+        }
     }
 
     // MARK: - Delegate Event Handling
@@ -926,15 +974,17 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
 
         case .didFinish, .didCancel:
             guard state.generation == eventGeneration else { return }
+            let finishedSession = claimedSessionGeneration
             cancelTransitionWatchdog()
             pendingControlIntent = nil
             finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(for: self)
+            await finishClaimedOutputSession(finishedSession)
 
         case .didFail(let failure):
             guard state.generation == eventGeneration else { return }
+            let finishedSession = claimedSessionGeneration
             cancelTransitionWatchdog()
             pendingControlIntent = nil
             finishActiveUtterance(with: .failed(failure))
@@ -942,7 +992,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             onPlaybackFailure?(failure)
             recordFailure(failure)
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(for: self)
+            await finishClaimedOutputSession(finishedSession)
         }
     }
 
@@ -1212,13 +1262,14 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             in: utterance.fullText,
             fromUTF16Location: utterance.latestUTF16Location
         ) else {
+            let finishedSession = claimedSessionGeneration
             _ = backend.stopImmediately()
             let stoppedGen = advanceLocalGeneration()
             finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
-            await outputCoordinator.finishOutputSession(
-                for: self,
+            await finishClaimedOutputSession(
+                finishedSession,
                 minimumGeneration: stoppedGen
             )
             return
@@ -1277,6 +1328,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
     }
 
     private func abortForRouteFailure(_ failure: SpeechSynthesisFailure) async {
+        let finishedSession = claimedSessionGeneration
         cancelTransitionWatchdog()
         pendingControlIntent = nil
         _ = backend.stopImmediately()
@@ -1286,8 +1338,8 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         onPlaybackFailure?(failure)
         recordFailure(failure)
         transition(to: .idle)
-        await outputCoordinator.finishOutputSession(
-            for: self,
+        await finishClaimedOutputSession(
+            finishedSession,
             minimumGeneration: stoppedGen
         )
     }
@@ -1417,6 +1469,18 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         }
     }
 
+    private func finishClaimedOutputSession(
+        _ sessionGeneration: SessionGeneration?,
+        minimumGeneration: SessionGeneration? = nil
+    ) async {
+        guard let sessionGeneration else { return }
+        await outputCoordinator.finishOutputSession(
+            for: self,
+            expectedGeneration: sessionGeneration,
+            minimumGeneration: minimumGeneration
+        )
+    }
+
     private func clearVolatileState() {
         routeRecoveryToken &+= 1
         routeRecoveryTask?.cancel()
@@ -1426,8 +1490,10 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
         pendingControlIntent = nil
         activeUtterance = nil
         activeUtteranceID = nil
+        claimedSessionGeneration = nil
         activeTotalUTF16Length = 0
         activeVoiceName = ""
+        activeVoiceFallback = nil
     }
 
     private func notifyActiveUtterance(_ playbackState: SpeechUtteranceLifecycleState) {
@@ -1510,7 +1576,7 @@ public actor SpeechSynthesisCoordinator: SpeechOutputEngine {
             observer(newState, activeVoiceName)
         }
         for observer in utteranceStateObservers.values {
-            observer(newState, activeVoiceName, activeUtteranceID)
+            observer(newState, activeVoiceName, activeUtteranceID, activeVoiceFallback)
         }
     }
 

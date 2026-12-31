@@ -316,7 +316,10 @@ public final class LiveSpeechStream: @unchecked Sendable {
             guard generation == taskGeneration else { return }
 
             if let result {
-                let text = result.bestTranscription.formattedString
+                let text = UtteranceBoundaryDetector.retained(
+                    previous: currentText,
+                    current: result.bestTranscription.formattedString
+                )
 
                 // The recognizer signals an utterance boundary by *replacing* its result
                 // rather than by reporting `isFinal`, so the boundary has to be inferred.

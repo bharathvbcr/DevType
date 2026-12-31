@@ -34,18 +34,21 @@ public final class VoiceInsertionService {
     private let liveModeOverride: VoicePreferences.LiveDeliveryMode?
     private let muteStore: AppMuteStore
     private let frontmostBundleIdentifierProvider: () -> String?
+    private let focusedField: (pid_t) -> AXElementHandle?
 
     private init(muteStore: AppMuteStore = .shared) {
         submitOverride = nil
         liveModeOverride = nil
         self.muteStore = muteStore
         frontmostBundleIdentifierProvider = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+        focusedField = { VoiceInsertionField.forInsertion(in: $0) }
     }
 
     /// Exercises actual delivery bookkeeping without a live document or user preferences.
     init(
         submit: @escaping InjectionSubmit,
         liveMode: VoicePreferences.LiveDeliveryMode = .insertAtEnd,
+        focusedField: @escaping (pid_t) -> AXElementHandle? = { _ in nil },
         muteStore: AppMuteStore = .shared,
         frontmostBundleIdentifierProvider: @escaping () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -53,6 +56,7 @@ public final class VoiceInsertionService {
     ) {
         submitOverride = submit
         liveModeOverride = liveMode
+        self.focusedField = focusedField
         self.muteStore = muteStore
         self.frontmostBundleIdentifierProvider = frontmostBundleIdentifierProvider
     }
@@ -134,6 +138,35 @@ public final class VoiceInsertionService {
 
     private func isTargetOrFrontmostMuted(leaseBundleID: String?) -> Bool {
         muteStore.isMuted(leaseBundleID) || muteStore.isMuted(frontmostBundleIdentifierProvider())
+    }
+
+    /// What the last finished dictation put into a document.
+    public struct LastInsertion: Equatable, Sendable {
+        public let text: String
+        public let processIdentifier: Int32
+        /// The field focused when the text landed, when the host named one.
+        public let field: AXElementHandle?
+
+        init(text: String, processIdentifier: Int32, field: AXElementHandle? = nil) {
+            self.text = text
+            self.processIdentifier = processIdentifier
+            self.field = field
+        }
+    }
+
+    /// Survives `beginSession`: "proofread final insertion" is itself a dictation, so by the
+    /// time it is parsed the session that typed the text is gone. Memory only.
+    public private(set) var lastInsertion: LastInsertion?
+
+    /// Also called for a voice command's result, which is then the newest text dictation put
+    /// down: keeping the older record would send the next command to the wrong text.
+    public func recordInsertion(_ text: String, processIdentifier: Int32) {
+        guard !text.isEmpty else { return }
+        lastInsertion = LastInsertion(
+            text: text,
+            processIdentifier: processIdentifier,
+            field: focusedField(processIdentifier)
+        )
     }
 
     /// Clears all ownership. Called when a dictation starts, so a new session never
@@ -388,6 +421,7 @@ public final class VoiceInsertionService {
                 VoiceDiagnosticsRecorder.shared.record("deliver.suppressed", cumulative: trimmed, suppressed: true)
                 return result(.failed)
             }
+            recordInsertion(reconciler.ownedText, processIdentifier: targetLease.processIdentifier)
             return result(.settledUnverifiedPaste, length: reconciler.ownedText.count)
         }
         VoiceDiagnosticsRecorder.shared.record("deliver.final", cumulative: trimmed,
@@ -399,6 +433,7 @@ public final class VoiceInsertionService {
         switch outcome {
         case .succeeded, .degradedAXOnly, .postedUnverified:
             reconciler.commitBoundary()
+            recordInsertion(reconciler.ownedText, processIdentifier: targetLease.processIdentifier)
             let quality: DeliveryEvidenceQuality = outcome == .postedUnverified ? .settledUnverifiedPaste : .verifiedDirectAX
             return result(quality, length: reconciler.ownedText.count)
         case .refused, .failedSilent:
