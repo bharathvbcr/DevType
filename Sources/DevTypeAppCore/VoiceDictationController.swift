@@ -291,6 +291,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
     private let audioArbitrator: VoiceAudioArbitrator
+    private let muteStore: AppMuteStore
     private var closeRecoveryPopoverForTesting: (@Sendable () -> Void)?
     private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
     private var preflight = VoiceDictationPreflightEnvironment()
@@ -298,6 +299,9 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var showErrorForTesting: (@Sendable (String, VoiceHUDActionKind?) -> Void)?
     private var showReadyNoticeForTesting: (@Sendable (String) -> Void)?
     private var preflightTerminalForTesting: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
+    private var targetBundleIdentifierOverrideForTesting: (@Sendable (NSRunningApplication?) -> String?)?
+    private var showMutedAppNoticeForTesting: (@Sendable (String?) -> Void)?
+    private var performAITextDeliveryForTesting: (@MainActor (String, NSRunningApplication?, SelectionReplacement?) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
     private var synthesisTask: Task<Void, Never>?
@@ -309,6 +313,7 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     init(
         audioArbitrator: VoiceAudioArbitrator = .shared,
+        muteStore: AppMuteStore = .shared,
         speechOutputCoordinator: SpeechOutputCoordinator? = nil,
         speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
@@ -318,6 +323,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         onSynthesisCancelled: (@Sendable () -> Void)? = nil
     ) {
         self.audioArbitrator = audioArbitrator
+        self.muteStore = muteStore
         if let speechOutputCoordinator {
             self.speechOutputCoordinator = speechOutputCoordinator
         } else if audioArbitrator === VoiceAudioArbitrator.shared {
@@ -358,6 +364,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     // MARK: - Testing
 
     static func makeForTesting(
+        muteStore: AppMuteStore = .shared,
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
         onHideHUD: (@Sendable () -> Void)? = nil,
         onCloseRecoveryPopover: (@Sendable () -> Void)? = nil,
@@ -366,9 +373,12 @@ public final class VoiceDictationController: @unchecked Sendable {
         onBeginSession: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode) -> Void)? = nil,
         onShowError: (@Sendable (String, VoiceHUDActionKind?) -> Void)? = nil,
         onShowReadyNotice: (@Sendable (String) -> Void)? = nil,
-        onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil
+        onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil,
+        targetBundleIdentifierOverride: (@Sendable (NSRunningApplication?) -> String?)? = nil,
+        onShowMutedAppNotice: (@Sendable (String?) -> Void)? = nil,
+        onPerformAITextDelivery: (@MainActor (String, NSRunningApplication?, SelectionReplacement?) -> Void)? = nil
     ) -> VoiceDictationController {
-        let controller = VoiceDictationController()
+        let controller = VoiceDictationController(muteStore: muteStore)
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
         controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
@@ -378,6 +388,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         controller.showErrorForTesting = onShowError
         controller.showReadyNoticeForTesting = onShowReadyNotice
         controller.preflightTerminalForTesting = onPreflightTerminal
+        controller.targetBundleIdentifierOverrideForTesting = targetBundleIdentifierOverride
+        controller.showMutedAppNoticeForTesting = onShowMutedAppNotice
+        controller.performAITextDeliveryForTesting = onPerformAITextDelivery
         return controller
     }
 
@@ -586,6 +599,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         mode: DictationMode,
         sourceApp: NSRunningApplication?
     ) {
+        let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
+        guard !refuseDictationIfMuted(attempt: attempt, app: app) else { return }
+
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         lock.withLock {
@@ -601,7 +617,6 @@ public final class VoiceDictationController: @unchecked Sendable {
             DictationHistoryWindowController.stopActivePlayback()
             NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
         }
-        let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         let engine = VoicePreferences.effectiveEngine
         let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
         // Speech output must be fully handed off before preflight can open the microphone.
@@ -979,6 +994,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         liveRecognitionRequested: Bool
     ) {
         guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else { return }
+        guard !refuseDictationIfMuted(attempt: attempt, app: app) else { return }
         lock.withLock { sessionSourceApp = app }
 
         // Fail before recording rather than after, so the user is not left speaking into
@@ -1932,12 +1948,24 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// confirms it is still selected (or puts it back) before writing, and refuses rather than
     /// landing the result beside it. Rollback restores and the other targets insert, so `nil`.
     @MainActor
-    private func deliverAIText(
+    func deliverAIText(
         _ text: String,
         to destination: NSRunningApplication?,
         replacing: SelectionReplacement? = nil
     ) {
         guard !text.isEmpty else { return }
+        let destinationBundleID = resolvedBundleIdentifier(for: destination)
+        if muteStore.isMuted(destinationBundleID) {
+            DevTypeLog.voice.notice(
+                "[Voice] AI delivery refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(destinationBundleID, label: "bundleID"), privacy: .public))"
+            )
+            showMutedAppNotice(bundleID: destinationBundleID)
+            return
+        }
+        if let performAITextDeliveryForTesting {
+            performAITextDeliveryForTesting(text, destination, replacing)
+            return
+        }
         SourceAppDelivery.perform(sourceApp: destination, onUnavailable: { _ in
             VoiceHUDPanel.shared.updateState(.error(
                 message: LocalizationManager.shared.s("voice.ai.targetUnavailable")
@@ -1954,6 +1982,42 @@ public final class VoiceDictationController: @unchecked Sendable {
                 replacingSelection: replacing
             )
         }
+    }
+
+    private func resolvedBundleIdentifier(for app: NSRunningApplication?) -> String? {
+        if let targetBundleIdentifierOverrideForTesting {
+            return targetBundleIdentifierOverrideForTesting(app)
+        }
+        return app?.bundleIdentifier
+    }
+
+    private func refuseDictationIfMuted(
+        attempt: VoiceDictationLifecycle.Attempt,
+        app: NSRunningApplication?
+    ) -> Bool {
+        let bundleID = resolvedBundleIdentifier(for: app)
+        guard muteStore.isMuted(bundleID) else { return false }
+        _ = finishAttempt(attempt)
+        EventTapEngine.shared.setVoiceSessionActive(false)
+        DevTypeLog.voice.notice(
+            "[Voice] dictation start refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public))"
+        )
+        showMutedAppNotice(bundleID: bundleID)
+        return true
+    }
+
+    private func showMutedAppNotice(bundleID: String?) {
+        let message = LocalizationManager.shared.s("palette.delivery.mutedRefused")
+        if let showMutedAppNoticeForTesting {
+            showMutedAppNoticeForTesting(bundleID)
+            return
+        }
+        ToastPanel.show(
+            message,
+            symbol: "speaker.slash.fill",
+            tone: .warning,
+            preempt: true
+        )
     }
 
     // MARK: - Messaging
