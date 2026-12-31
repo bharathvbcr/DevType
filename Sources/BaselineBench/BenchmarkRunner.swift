@@ -23,6 +23,15 @@ enum BenchmarkRunner {
             return runDryRun(options: options)
         case .live:
             return runLive(options: options)
+        case .dictationDryRun:
+            return DictationABBADriver.runDryRun(options: options)
+        case .dictationABBA:
+            return DictationABBADriver.runLive(options: options)
+        case .verifyDictationReport(let path):
+            return DictationABBADriver.runVerifyReport(
+                path: path,
+                thresholds: options.dictationThresholds
+            )
         }
     }
 

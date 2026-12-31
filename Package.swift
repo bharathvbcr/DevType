@@ -41,7 +41,7 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
     ),
     .testTarget(
         name: "BaselineBenchCoreTests",
-        dependencies: ["BaselineBenchCore", "TestWindowShield"]
+        dependencies: ["BaselineBenchCore", "VoiceEvalCore", "TestWindowShield"]
     ),
     .testTarget(
         name: "DevTypeMacrodTests",
@@ -62,6 +62,10 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
     .testTarget(
         name: "ResourceSoakCoreTests",
         dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "VoiceEvalCoreTests",
+        dependencies: ["VoiceEvalCore", "ExpanderEngine", "TestWindowShield"]
     )
 ]
 
@@ -228,19 +232,21 @@ let package = Package(
         // and JSON/Markdown report rendering).
         .target(
             name: "BaselineBenchCore",
-            dependencies: ["ExpanderEngine", "SafariHarnessCore"]
+            dependencies: ["ExpanderEngine", "SafariHarnessCore", "VoiceEvalCore"]
         ),
         // `Scripts/baseline-bench.sh`. Runs interleaved ABBA HID benchmarks against macOS
-        // built-in Text Replacement on an isolated self-hosted macOS GUI runner. Not part of
-        // the app bundle and never executed on GitHub-hosted headless runners.
+        // built-in Text Replacement and macOS built-in Dictation on an isolated self-hosted
+        // macOS GUI runner. Not part of the app bundle and never executed on GitHub-hosted
+        // headless runners.
         .executableTarget(
             name: "BaselineBench",
             // DevTypeSafety: its AppKit surface orders its window through the ObjC catch, like
             // every other window in Sources (DevTypeSafetyTests scans them all).
-            dependencies: ["BaselineBenchCore", "ExpanderEngine", "SafariHarnessCore", "DevTypeSafety"],
+            dependencies: ["BaselineBenchCore", "ExpanderEngine", "SafariHarnessCore", "VoiceEvalCore", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics")
             ]
@@ -297,6 +303,22 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("WebKit")
             ]
+        ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: committed 16 kHz mono
+        // WAV audio corpus with human-verified ground truth, pure WER/CER/span/dictionary scoring,
+        // empirical noise-floor gating, and fault-injected recovery checks.
+        .target(
+            name: "VoiceEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Headless CLI harness evaluating real on-device SpeechRecognizer adapters and
+        // CorrectionPipeline over the committed audio corpus. Not part of DevType.app.
+        .executableTarget(
+            name: "VoiceEvalHarness",
+            dependencies: ["VoiceEvalCore", "ExpanderEngine"]
         ),
         // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
         // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute
