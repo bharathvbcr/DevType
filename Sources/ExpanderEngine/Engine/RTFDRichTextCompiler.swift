@@ -524,7 +524,7 @@ public enum RTFDRichTextCompiler {
     }
 
     private static let delimitedPercentMacroPrefixes = [
-        "%filltext:", "%fillarea:", "%fillpopup:", "%filltop%",
+        "%filltext:", "%fillarea:", "%fillpopup:", "%filldate:", "%filltop%",
         "%date:", "%date%", "%time:", "%time%",
         "%snippet:", "%key:", "%clipboard%",
         "%uuid", "%random", "%counter",

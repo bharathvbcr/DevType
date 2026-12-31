@@ -225,6 +225,9 @@ final class FillInFormController: AccessiblePanelController,
     private var textViews: [Int: FocusObservableTextView] = [:]
     private var popups: [Int: FocusObservablePopUpButton] = [:]
     private var toggles: [Int: FocusObservableSwitch] = [:]
+    var datePickers: [Int: FocusObservableDatePicker] = [:]
+    var calendarDatePickers: [Int: FocusObservableDatePicker] = [:]
+    private var dateFormats: [Int: String] = [:]
     private var resetButtons: [Int: GlassIconButton] = [:]
     private var fieldContainers: [Int: NSView] = [:]
     private var controlFieldIDs: [ObjectIdentifier: Int] = [:]
@@ -262,6 +265,10 @@ final class FillInFormController: AccessiblePanelController,
                 }
             case .area:
                 if let control = textViews[field.id], KeyViewLoopCoordinator.isEligible(control) {
+                    return control
+                }
+            case .date:
+                if let control = datePickers[field.id], KeyViewLoopCoordinator.isEligible(control) {
                     return control
                 }
             default:
@@ -791,6 +798,13 @@ final class FillInFormController: AccessiblePanelController,
                 return popup
             }
             return nil
+        case .date(let format):
+            let resolvedDate = DateFormatLibrary.fillDatePickerDate(
+                for: value, format: format, defaultSpec: field.rawDefaultValue
+            )
+            datePickers[field.id]?.dateValue = resolvedDate
+            calendarDatePickers[field.id]?.dateValue = resolvedDate
+            return datePickers[field.id]
         case .part:
             toggles[field.id]?.state = (value.lowercased() != "no") ? .on : .off
             return toggles[field.id]
@@ -808,7 +822,7 @@ final class FillInFormController: AccessiblePanelController,
         switch field.kind {
         case .popup, .conditional, .part:
             updateConditionalFieldVisibility(resize: true)
-        case .text, .area:
+        case .text, .area, .date:
             break
         }
         if let targetControl, isViewLoaded {
@@ -833,6 +847,8 @@ final class FillInFormController: AccessiblePanelController,
             current = popup.titleOfSelectedItem ?? ""
         } else if let toggle = toggles[fieldID] {
             current = toggle.state == .on ? "yes" : "no"
+        } else if let datePicker = datePickers[fieldID], let format = dateFormats[fieldID] {
+            current = DateFormatLibrary.formatFillDate(datePicker.dateValue, format: format)
         } else {
             return
         }
@@ -853,6 +869,22 @@ final class FillInFormController: AccessiblePanelController,
         activeFieldID = sender.tag
         updateResetButtonVisibility(for: sender.tag)
         updateConditionalFieldVisibility(resize: true)
+        refreshPreview()
+    }
+
+    @objc func datePickerChanged(_ sender: NSDatePicker) {
+        let fieldID = sender.tag
+        guard let format = dateFormats[fieldID] else { return }
+        let picked = sender.dateValue
+        if let primary = datePickers[fieldID], primary !== sender {
+            primary.dateValue = picked
+        }
+        if let calendar = calendarDatePickers[fieldID], calendar !== sender {
+            calendar.dateValue = picked
+        }
+        values[fieldID] = DateFormatLibrary.formatFillDate(picked, format: format)
+        activeFieldID = fieldID
+        updateResetButtonVisibility(for: fieldID)
         refreshPreview()
     }
 
@@ -1003,6 +1035,11 @@ final class FillInFormController: AccessiblePanelController,
         for (id, view) in textViews { out[id] = view.string }
         for (id, popup) in popups { out[id] = popup.titleOfSelectedItem ?? "" }
         for (id, toggle) in toggles { out[id] = toggle.state == .on ? "yes" : "no" }
+        for (id, picker) in datePickers {
+            if let format = dateFormats[id] {
+                out[id] = DateFormatLibrary.formatFillDate(picker.dateValue, format: format)
+            }
+        }
         return out
     }
 
@@ -1015,6 +1052,12 @@ final class FillInFormController: AccessiblePanelController,
                 return field.defaultValue
             }
             return options.first ?? ""
+        case .date(let format):
+            if !field.defaultValue.isEmpty {
+                return field.defaultValue
+            }
+            let date = DateFormatLibrary.resolveFillDate(defaultSpec: field.rawDefaultValue, format: format)
+            return DateFormatLibrary.formatFillDate(date, format: format)
         case .part:
             return (field.defaultValue.lowercased() != "no") ? "yes" : "no"
         }
@@ -1184,7 +1227,13 @@ final class FillInFormController: AccessiblePanelController,
 
         var fieldResetButton: GlassIconButton?
         let isRemembered = rememberedValues?[field.id] != nil
-        let showsReset = field.hasDynamicDefault || isRemembered
+        let isDateField: Bool
+        if case .date = field.kind {
+            isDateField = true
+        } else {
+            isDateField = false
+        }
+        let showsReset = field.hasDynamicDefault || isRemembered || isDateField
 
         func makeResetButton() -> GlassIconButton {
             let accessibilityLabel = field.hasDynamicDefault
@@ -1416,6 +1465,80 @@ final class FillInFormController: AccessiblePanelController,
             }
             container.addArrangedSubview(popup)
             popup.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+        case .date(let format):
+            dateFormats[field.id] = format
+            let initialDate = DateFormatLibrary.fillDatePickerDate(
+                for: initialValue, format: format, defaultSpec: field.rawDefaultValue
+            )
+            let elements: NSDatePicker.ElementFlags = DateFormatLibrary.includesTimeComponent(format: format)
+                ? [.yearMonthDay, .hourMinute]
+                : [.yearMonthDay]
+
+            let picker = FocusObservableDatePicker()
+            picker.translatesAutoresizingMaskIntoConstraints = false
+            picker.datePickerStyle = .textFieldAndStepper
+            picker.datePickerMode = .single
+            picker.datePickerElements = elements
+            picker.dateValue = initialDate
+            picker.tag = field.id
+            picker.target = self
+            picker.action = #selector(datePickerChanged(_:))
+            picker.onFocus = { [weak self] in
+                self?.activeFieldID = field.id
+                self?.refreshPreview()
+            }
+            picker.setAccessibilityLabel(field.name)
+            picker.identifier = NSUserInterfaceItemIdentifier("fillin.datePicker.\(field.id)")
+            if field.hasDynamicDefault {
+                picker.setAccessibilityHelp(loc.s("fillin.dynamicDefault.tooltip", field.rawDefaultValue))
+            }
+
+            let calendarPicker = FocusObservableDatePicker()
+            calendarPicker.translatesAutoresizingMaskIntoConstraints = false
+            calendarPicker.datePickerStyle = .clockAndCalendar
+            calendarPicker.datePickerMode = .single
+            calendarPicker.datePickerElements = elements
+            calendarPicker.dateValue = initialDate
+            calendarPicker.tag = field.id
+            calendarPicker.target = self
+            calendarPicker.action = #selector(datePickerChanged(_:))
+            calendarPicker.onFocus = { [weak self] in
+                self?.activeFieldID = field.id
+                self?.refreshPreview()
+            }
+            calendarPicker.setAccessibilityLabel(loc.s("ax.fillin.calendarPicker", field.name))
+            calendarPicker.identifier = NSUserInterfaceItemIdentifier("fillin.calendarPicker.\(field.id)")
+
+            let calendarCard = ThemedSurfaceView(
+                background: { DevTypeTheme.editorWellBackground },
+                border: { DevTypeTheme.hairline },
+                borderWidth: 1,
+                cornerRadius: 10,
+                observesDisplayOptions: true
+            )
+            calendarCard.translatesAutoresizingMaskIntoConstraints = false
+            calendarCard.addSubview(calendarPicker)
+            NSLayoutConstraint.activate([
+                calendarPicker.topAnchor.constraint(equalTo: calendarCard.topAnchor, constant: 6),
+                calendarPicker.bottomAnchor.constraint(equalTo: calendarCard.bottomAnchor, constant: -6),
+                calendarPicker.leadingAnchor.constraint(greaterThanOrEqualTo: calendarCard.leadingAnchor, constant: 8),
+                calendarPicker.trailingAnchor.constraint(lessThanOrEqualTo: calendarCard.trailingAnchor, constant: -8),
+                calendarPicker.centerXAnchor.constraint(equalTo: calendarCard.centerXAnchor)
+            ])
+
+            values[field.id] = DateFormatLibrary.formatFillDate(initialDate, format: format)
+            datePickers[field.id] = picker
+            calendarDatePickers[field.id] = calendarPicker
+            controlFieldIDs[ObjectIdentifier(picker)] = field.id
+            controlFieldIDs[ObjectIdentifier(calendarPicker)] = field.id
+            orderedControls.append(picker)
+            orderedControls.append(calendarPicker)
+            if let fieldResetButton {
+                orderedControls.append(fieldResetButton)
+            }
+            container.addArrangedSubview(picker)
+            container.addArrangedSubview(calendarCard)
+            calendarCard.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
         case .part:
             let row = NSView()
             row.translatesAutoresizingMaskIntoConstraints = false

@@ -554,6 +554,24 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(blankCompiled.plainText, "Dear , welcome ! Ref: ")
     }
 
+    func testFillDateIsAskedForAndReplacedWithItsRunFormatting() {
+        let bold = NSFont.boldSystemFont(ofSize: 14)
+        let template = NSMutableAttributedString(string: "Due ")
+        template.append(NSAttributedString(
+            string: "%filldate:name=Due:format=yyyy-MM-dd HH:mm:default=+7d%",
+            attributes: [.font: bold]
+        ))
+
+        let probe = RTFDRichTextCompiler.compile(attributedString: template)
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(probe.fillFields.map(\.kind), [.date(format: "yyyy-MM-dd HH:mm")])
+
+        let output = RTFDRichTextCompiler.compile(attributedString: template, fillValues: [0: "2026-04-01 09:15"])
+        XCTAssertFalse(output.needsFillIn)
+        XCTAssertEqual(output.plainText, "Due 2026-04-01 09:15")
+        XCTAssertEqual(output.attributedString.attribute(.font, at: 6, effectiveRange: nil) as? NSFont, bold)
+    }
+
     func testCompilerRefusesUntilEveryFieldHasASubmittedValue() {
         let doc = NSAttributedString(
             string: "Dear %filltext:name=Client% (%filltext:name=Role:default=Owner%)"

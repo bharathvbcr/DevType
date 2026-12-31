@@ -12,7 +12,7 @@
 // engine behaviour changes, the palette's examples change with it.
 //
 // Every token below was verified against source, not guessed:
-//   • `MacroParser.delimitedKeywords`  — filltext, fillarea, fillpopup, fillpart,
+//   • `MacroParser.delimitedKeywords`  — filltext, fillarea, fillpopup, filldate, fillpart,
 //     snippet, key, date, random, counter, case, uuid   (`%keyword:body%`)
 //   • `MacroParser.bareKeywords`       — `%fillpartend%`, `%caseend%`, `%uuid%`
 //   • `MacroParser.parseDelimitedMacro` — `%@<offset>%` TextExpander date math
@@ -400,6 +400,15 @@ enum PaletteMacroTable {
                     defaultValue: "⟦Option A⟧"
                 ),
                 keywords: "fill fillpopup menu choice options select",
+                example: { PaletteMacroTable.teExample($0) }
+            ),
+            MacroDescriptor(
+                id: "fill.date",
+                category: .fillIns,
+                nameKey: "editor.macro.filldate",
+                detailKey: "macro.filldate.detail",
+                template: FillInBuilder.fillDate(name: "⟦Date⟧", format: "iso", defaultValue: ""),
+                keywords: "fill filldate date calendar picker due schedule",
                 example: { PaletteMacroTable.teExample($0) }
             ),
             MacroDescriptor(

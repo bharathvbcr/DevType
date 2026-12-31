@@ -32,6 +32,7 @@ public enum MacroToken: Equatable {
     case fillText(name: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillArea(name: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillPopup(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
+    case fillDate(name: String, format: String, defaultValue: String, rememberLastValue: Bool = false)
     case fillPartStart(name: String, defaultOn: Bool, rememberLastValue: Bool = false)
     case fillPartEnd
     case fillCondStart(name: String, options: [String], defaultValue: String, rememberLastValue: Bool = false)
@@ -87,6 +88,7 @@ public struct FillField: Identifiable, Equatable {
         case text
         case area
         case popup(options: [String])
+        case date(format: String)
         case part // optional section toggle
         case conditional(options: [String]) // multi-branch conditional section selector
     }
@@ -126,6 +128,8 @@ public struct FillField: Identifiable, Equatable {
         switch kind {
         case .text, .area:
             return rawDefaultValue != defaultValue || MacroRenderer.containsDynamicDefault(rawDefaultValue)
+        case .date:
+            return DateOffset.parse(rawDefaultValue) != nil
         case .popup, .part, .conditional:
             return false
         }
@@ -192,7 +196,7 @@ public enum MacroParser {
 
     /// Keywords using the `%keyword:body%` shape.
     private static let delimitedKeywords = [
-        "filltext", "fillarea", "fillpopup", "fillpart", "fillcond", "fillbranch",
+        "filltext", "fillarea", "fillpopup", "filldate", "fillpart", "fillcond", "fillbranch",
         "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
@@ -472,7 +476,7 @@ public enum MacroParser {
     /// anyone writes, while the case block around the selection is the documented composition.
     private static let sectionMarkersAfterBody = [
         "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
-        "filltext:", "fillarea:", "fillpopup:", "selection", "clipboard", "caseend%",
+        "filltext:", "fillarea:", "fillpopup:", "filldate:", "selection", "clipboard", "caseend%",
         "url%", "url:", "app%", "app_id%", "window%", "user%", "username%"
     ]
 
@@ -618,6 +622,14 @@ public enum MacroParser {
                 defaultValue: parsed.defaultValue,
                 rememberLastValue: parsed.rememberLastValue
             )
+        case "filldate":
+            let parsed = parseFillDateBody(body)
+            return .fillDate(
+                name: parsed.name,
+                format: parsed.format,
+                defaultValue: parsed.defaultValue,
+                rememberLastValue: parsed.rememberLastValue
+            )
         case "fillcond":
             // Same header grammar as a popup; a header that lists only a default
             // (`name=T:default=A`) still takes its options from the `%fillbranch:` labels.
@@ -742,6 +754,56 @@ public enum MacroParser {
         return body.range(of: ":" + token)
     }
 
+    private static let fillDateClausePrefixes = [
+        "name=", "format=", "default=", "remember=", "width=", "height="
+    ]
+
+    /// Parses a `%filldate:...%` body while preserving colons inside custom `format=` patterns
+    /// (such as `HH:mm` or `yyyy-MM-dd HH:mm:ss`) and ISO datetime `default=` values.
+    /// Splits only on `:` immediately followed by a recognized clause key.
+    static func parseFillDateBody(
+        _ body: String
+    ) -> (name: String, format: String, defaultValue: String, rememberLastValue: Bool) {
+        var name = ""
+        var format = ""
+        var defaultValue = ""
+        var rememberLastValue = false
+
+        var clauses: [String] = []
+        var clauseStart = body.startIndex
+        var cursor = body.startIndex
+        while cursor < body.endIndex {
+            if body[cursor] == ":" {
+                let afterColon = body.index(after: cursor)
+                let remainder = body[afterColon...]
+                if fillDateClausePrefixes.contains(where: { remainder.hasPrefix($0) }) {
+                    clauses.append(String(body[clauseStart..<cursor]))
+                    clauseStart = afterColon
+                }
+            }
+            cursor = body.index(after: cursor)
+        }
+        clauses.append(String(body[clauseStart..<body.endIndex]))
+
+        for clause in clauses {
+            if clause.hasPrefix("name=") {
+                name = String(clause.dropFirst("name=".count))
+            } else if clause.hasPrefix("format=") {
+                format = String(clause.dropFirst("format=".count))
+            } else if clause.hasPrefix("default=") {
+                defaultValue = String(clause.dropFirst("default=".count))
+            } else if clause.hasPrefix("remember=") {
+                rememberLastValue = String(clause.dropFirst("remember=".count)).lowercased() == "yes"
+            } else if clause.hasPrefix("width=") || clause.hasPrefix("height=") {
+                continue
+            }
+        }
+
+        let trimmedFormat = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFormat = trimmedFormat.isEmpty ? DateFormatLibrary.defaultFillDateFormat : trimmedFormat
+        return (name, resolvedFormat, defaultValue, rememberLastValue)
+    }
+
     // MARK: - Nested snippets
 
     /// Aggregate work bounds for one nested-snippet resolution pass.
@@ -863,6 +925,13 @@ public enum MacroParser {
             for o in opts { body += ":\(o)" }
             if !d.isEmpty { body += ":default=\(d)" }
             return "%fillpopup:\(body)%"
+        case .fillDate(let n, let f, let d, let remember):
+            let trimmedFormat = f.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveFormat = trimmedFormat.isEmpty ? DateFormatLibrary.defaultFillDateFormat : trimmedFormat
+            var body = "name=\(n):format=\(effectiveFormat)"
+            if remember { body += ":remember=yes" }
+            if !d.isEmpty { body += ":default=\(d)" }
+            return "%filldate:\(body)%"
         case .fillPartStart(let n, let on, let remember):
             var body = "name=\(n)"
             if remember { body += ":remember=yes" }
@@ -915,13 +984,14 @@ public enum MacroParser {
     /// reused with another kind is a different question for the user: collapsing it let the first
     /// occurrence win, so a popup reusing a text field's name lost its options.
     enum FillFieldKindClass: Hashable {
-        case text, area, popup, part, conditional
+        case text, area, popup, date, part, conditional
 
         init(_ kind: FillField.Kind) {
             switch kind {
             case .text: self = .text
             case .area: self = .area
             case .popup: self = .popup
+            case .date: self = .date
             case .part: self = .part
             case .conditional: self = .conditional
             }
@@ -1065,6 +1135,8 @@ public enum MacroParser {
                 descriptor = (name, .area, def, remember)
             case .fillPopup(let name, let options, let def, let remember):
                 descriptor = (name, .popup(options: options), def, remember)
+            case .fillDate(let name, let format, let def, let remember):
+                descriptor = (name, .date(format: format), def, remember)
             case .fillPartStart(let name, let on, let remember):
                 descriptor = (name, .part, on ? "yes" : "no", remember)
             case .fillCondStart(let name, let options, let def, let remember):
@@ -1144,7 +1216,7 @@ public enum MacroParser {
 
     private static func canonicalDefaultValue(for field: FillField) -> String {
         switch field.kind {
-        case .text, .area, .part:
+        case .text, .area, .date, .part:
             return field.defaultValue
         case .popup(let options), .conditional(let options):
             if !field.defaultValue.isEmpty, options.isEmpty || options.contains(field.defaultValue) {
@@ -1161,7 +1233,7 @@ public enum MacroParser {
     public static func hasFillIns(_ tokens: [MacroToken]) -> Bool {
         tokens.contains { token in
             switch token {
-            case .fillText, .fillArea, .fillPopup, .fillPartStart, .fillCondStart: return true
+            case .fillText, .fillArea, .fillPopup, .fillDate, .fillPartStart, .fillCondStart: return true
             default: return false
             }
         }
@@ -1175,7 +1247,7 @@ public enum MacroParser {
         switch token {
         case .text(let s):
             return !s.isEmpty
-        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
+        case .fillText, .fillArea, .fillPopup, .fillDate, .snippet, .clipboard, .selection,
              .cursor, .date, .textExpanderDateToken, .uuid, .random, .counter, .shell, .script,
              .url, .app, .appID, .window, .user, .username:
             return true
@@ -1561,6 +1633,30 @@ public enum MacroParser {
                 guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
                 let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
                 out.append(value, literal: true, fieldID: canonicalID)
+            case .fillDate(_, let format, _, _):
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value: String
+                if let provided = fillValues[canonicalID] {
+                    value = provided
+                } else if let evaluated = evaluatedDefaults[canonicalID] {
+                    value = evaluated
+                } else {
+                    let rawDefault = fieldPlan.fields[canonicalID].defaultValue
+                    let date = DateFormatLibrary.resolveFillDate(
+                        defaultSpec: rawDefault,
+                        format: format,
+                        now: now,
+                        locale: environment.locale,
+                        timeZone: environment.timeZone
+                    )
+                    value = DateFormatLibrary.formatFillDate(
+                        date,
+                        format: format,
+                        locale: environment.locale,
+                        timeZone: environment.timeZone
+                    )
+                }
+                out.append(value, literal: true, fieldID: canonicalID)
             case .snippet(let abbrev):
                 out.append("%snippet:\(abbrev)%", literal: true)
             case .clipboard:
@@ -1732,6 +1828,8 @@ public enum MacroParser {
                 appendSegment(.field(FillField(id: fieldID, name: name, kind: .area, defaultValue: def, rememberLastValue: remember)))
             case .fillPopup(let name, let options, let def, let remember):
                 appendSegment(.field(FillField(id: fieldID, name: name, kind: .popup(options: options), defaultValue: def, rememberLastValue: remember)))
+            case .fillDate(let name, let format, let def, let remember):
+                appendSegment(.field(FillField(id: fieldID, name: name, kind: .date(format: format), defaultValue: def, rememberLastValue: remember)))
             case .fillPartStart(let name, let defaultOn, let remember):
                 let field = FillField(id: fieldID, name: name, kind: .part, defaultValue: defaultOn ? "yes" : "no", rememberLastValue: remember)
                 sectionStack.append((field: field, segments: []))

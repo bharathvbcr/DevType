@@ -713,7 +713,7 @@ public enum MacroRenderer {
                 }
             case .shell, .script, .snippet, .key, .cursor,
                  .dateOffset, .caseChainStart,
-                 .fillText, .fillArea, .fillPopup,
+                 .fillText, .fillArea, .fillPopup, .fillDate,
                  .fillPartStart, .fillPartEnd,
                  .fillCondStart, .fillBranch, .fillCondEnd:
                 out.append(MacroParser.literal(of: token), literal: true)
@@ -776,6 +776,29 @@ public enum MacroRenderer {
                     visibilityPaths: field.visibilityPaths,
                     rememberLastValue: field.rememberLastValue
                 )
+            case .date(let format):
+                let date = DateFormatLibrary.resolveFillDate(
+                    defaultSpec: field.rawDefaultValue,
+                    format: format,
+                    now: context.now,
+                    locale: context.environment.locale,
+                    timeZone: context.environment.timeZone
+                )
+                let formatted = DateFormatLibrary.formatFillDate(
+                    date,
+                    format: format,
+                    locale: context.environment.locale,
+                    timeZone: context.environment.timeZone
+                )
+                return FillField(
+                    id: field.id,
+                    name: field.name,
+                    kind: field.kind,
+                    defaultValue: formatted,
+                    rawDefaultValue: field.rawDefaultValue,
+                    visibilityPaths: field.visibilityPaths,
+                    rememberLastValue: field.rememberLastValue
+                )
             case .popup, .part, .conditional:
                 return field
             }
@@ -784,8 +807,13 @@ public enum MacroRenderer {
 
     private static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
         var values: [Int: String] = [:]
-        for field in fields where field.kind == .text || field.kind == .area {
-            values[field.id] = field.defaultValue
+        for field in fields {
+            switch field.kind {
+            case .text, .area, .date:
+                values[field.id] = field.defaultValue
+            case .popup, .part, .conditional:
+                break
+            }
         }
         return values
     }

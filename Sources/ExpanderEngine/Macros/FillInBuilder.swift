@@ -21,6 +21,7 @@ public struct FillInSpec: Equatable {
         case popup
         case part
         case conditional
+        case date
     }
 
     public var kind: Kind
@@ -31,6 +32,7 @@ public struct FillInSpec: Equatable {
     public var content: String
     public var branches: [FillInBranch]
     public var rememberLastValue: Bool
+    public var dateFormat: String
 
     public init(
         kind: Kind = .text,
@@ -40,7 +42,8 @@ public struct FillInSpec: Equatable {
         includeByDefault: Bool = true,
         content: String = "",
         branches: [FillInBranch] = [],
-        rememberLastValue: Bool = false
+        rememberLastValue: Bool = false,
+        dateFormat: String = DateFormatLibrary.defaultFillDateFormat
     ) {
         self.kind = kind
         self.name = name
@@ -50,6 +53,7 @@ public struct FillInSpec: Equatable {
         self.content = content
         self.branches = branches
         self.rememberLastValue = rememberLastValue
+        self.dateFormat = dateFormat
     }
 
     public func buildToken() throws -> String {
@@ -85,6 +89,13 @@ public struct FillInSpec: Equatable {
                 name: name,
                 branches: branches,
                 defaultBranch: defaultValue,
+                rememberLastValue: rememberLastValue
+            )
+        case .date:
+            return FillInBuilder.fillDate(
+                name: name,
+                format: dateFormat,
+                defaultValue: defaultValue,
                 rememberLastValue: rememberLastValue
             )
         }
@@ -202,6 +213,24 @@ public enum FillInBuilder {
         return "%fillpopup:\(body)%"
     }
 
+    /// Builds an interactive date-picker fill-in macro (`%filldate:name=...:format=...%`).
+    /// Preserves colons inside custom `DateFormatter` patterns (such as `HH:mm`) while escaping `%`.
+    public static func fillDate(
+        name: String,
+        format: String = DateFormatLibrary.defaultFillDateFormat,
+        defaultValue: String = "",
+        rememberLastValue: Bool = false
+    ) -> String {
+        let n = sanitizeToken(name)
+        let trimmedFormat = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let f = sanitizeDefault(trimmedFormat.isEmpty ? DateFormatLibrary.defaultFillDateFormat : trimmedFormat)
+        let d = sanitizeDefault(defaultValue)
+        var body = "name=\(n):format=\(f)"
+        if rememberLastValue { body += ":remember=yes" }
+        if !d.isEmpty { body += ":default=\(d)" }
+        return "%filldate:\(body)%"
+    }
+
     /// Wraps `content` in a toggleable `%fillpart` section.
     ///
     /// - Throws: `BuilderError.contentNotRepresentable` when `content` contains a
@@ -290,7 +319,7 @@ public enum FillInBuilder {
     public static func locateToken(in text: String, caretUTF16: Int) -> LocatedFillInToken? {
         guard caretUTF16 >= 0, caretUTF16 <= text.utf16.count else { return nil }
 
-        let fillKeywords = ["filltext", "fillarea", "fillpopup", "fillpart", "fillcond", "fillbranch"]
+        let fillKeywords = ["filltext", "fillarea", "fillpopup", "filldate", "fillpart", "fillcond", "fillbranch"]
         let partEndLiteral = "%fillpartend%"
         let condEndLiteral = "%fillcondend%"
         var candidates: [LocatedFillInToken] = []
@@ -415,6 +444,19 @@ public enum FillInBuilder {
                             defaultValue: parsed.defaultValue,
                             options: parsed.options,
                             rememberLastValue: parsed.rememberLastValue
+                        )
+                    ))
+                case "filldate":
+                    let parsed = MacroParser.parseFillDateBody(body)
+                    let range = NSRange(i..<afterClose, in: text)
+                    candidates.append(LocatedFillInToken(
+                        range: range,
+                        spec: FillInSpec(
+                            kind: .date,
+                            name: parsed.name,
+                            defaultValue: parsed.defaultValue,
+                            rememberLastValue: parsed.rememberLastValue,
+                            dateFormat: parsed.format
                         )
                     ))
                 case "fillpart":
