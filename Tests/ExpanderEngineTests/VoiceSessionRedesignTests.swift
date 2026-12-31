@@ -139,6 +139,30 @@ final class VoiceSessionRedesignTests: XCTestCase {
         XCTAssertEqual(state.phase, .completed(.inserted(receipt)))
     }
 
+    func testReducerAbsorbsStopCaptureDuringPostCapturePhases() {
+        let snapshot = VoiceFixtures.snapshot()
+        let postCapturePhases: [SessionPhase] = [
+            .finalizingAudio,
+            .recognizing,
+            .validatingRaw,
+            .correcting,
+            .validatingCorrection,
+            .readyForDelivery,
+            .delivering
+        ]
+
+        for phase in postCapturePhases {
+            var state = VoiceSessionState(snapshot: snapshot, phase: phase)
+            let result = VoiceSessionReducer.reduce(
+                state: &state,
+                event: .stopCapture,
+                eventGeneration: snapshot.generation
+            )
+            XCTAssertEqual(result, .success([]), "Expected .stopCapture to be absorbed in \(phase)")
+            XCTAssertEqual(state.phase, phase, "Expected phase \(phase) to remain unchanged")
+        }
+    }
+
     func testReducerRejectsStaleGeneration() {
         let snapshot = VoiceSessionSnapshot(
             generation: SessionGeneration(rawValue: 5),

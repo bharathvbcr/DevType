@@ -596,6 +596,56 @@ final class VoiceCaptureRaceTests: XCTestCase {
         _ = await coordinator.cancelSession()
     }
 
+    func testStopSessionAfterAutomaticCaptureInterruptionPreservesInFlightSession() async throws {
+        let spy = CaptureSpy()
+        let finalizeGate = SuspensionGate()
+        let finalizeEntered = expectation(description: "audio finalization suspended")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoicePostCaptureStopRace_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        await spy.setDuringStop {
+            finalizeEntered.fulfill()
+            await finalizeGate.wait()
+        }
+        let coordinator = VoiceSessionCoordinator(
+            capture: spy,
+            store: VoiceSessionStore(baseDirectory: directory)
+        )
+        let reportedPhases = PhaseRecorder()
+        await coordinator.setOnPhaseChange { phase in reportedPhases.append(phase) }
+
+        let snapshot = makeSnapshot()
+        try await coordinator.startSession(
+            snapshot: snapshot,
+            mode: .hold,
+            enableLiveRecognition: false
+        )
+        let deadline = Date().addingTimeInterval(10)
+        while await spy.isCapturing == false, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        await coordinator.stopCaptureOnInterruption(.deviceChanged, generation: snapshot.generation)
+        await fulfillment(of: [finalizeEntered], timeout: 10)
+
+        let stopAccepted = await coordinator.stopSession()
+        let lockInAccepted = await coordinator.lockInHandsFree()
+        let stops = await spy.stopCount
+
+        XCTAssertTrue(stopAccepted, "A post-capture stopSession must succeed to preserve single-flight tracking")
+        XCTAssertFalse(lockInAccepted, "lockInHandsFree must be ignored once capture has ended")
+        XCTAssertEqual(stops, 1, "Late stopSession must not finalize audio capture a second time")
+        XCTAssertFalse(
+            reportedPhases.containsFailure(),
+            "Post-capture stopSession and lockInHandsFree must not fault the in-flight session"
+        )
+
+        _ = await coordinator.cancelSession()
+        await finalizeGate.open()
+    }
+
     /// A terminal cleanup is scheduled because reducer command execution is synchronous. A new
     /// generation must join that teardown; otherwise the old cancel can arrive after the new start
     /// and switch the microphone back off.
