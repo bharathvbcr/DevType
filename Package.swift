@@ -11,6 +11,7 @@ let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
     .testTarget(
         name: "ExpanderEngineTests",
         dependencies: [
+            "AIEvalCore",
             "ExpanderEngine",
             "LocalLLMWorkerXPC",
             .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
@@ -369,6 +370,7 @@ let package = Package(
         .testTarget(
             name: "DevTypeBenchmarkTests",
             dependencies: [
+                "AIEvalCore",
                 "ExpanderEngine",
                 "DevTypeAppCore",
                 "LocalLLMWorkerXPC",

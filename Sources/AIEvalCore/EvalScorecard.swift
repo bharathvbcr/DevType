@@ -85,6 +85,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
     public let kindSummaries: [KindScoreSummary]
     public let pipelineSummaries: [PipelineScoreSummary]
     public let latencyBenchmarks: [StreamingLatencyMetricResult]
+    public let placeholderIntegrity: PlaceholderIntegritySummary?
+    public let cloudDiagnostics: CloudDiagnosticsSummary?
     public let trials: [TrialOutcome]
 
     public init(
@@ -99,6 +101,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
         kindSummaries: [KindScoreSummary],
         pipelineSummaries: [PipelineScoreSummary] = [],
         latencyBenchmarks: [StreamingLatencyMetricResult] = [],
+        placeholderIntegrity: PlaceholderIntegritySummary? = nil,
+        cloudDiagnostics: CloudDiagnosticsSummary? = nil,
         trials: [TrialOutcome]
     ) {
         self.schemaVersion = schemaVersion
@@ -112,6 +116,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
         self.kindSummaries = kindSummaries
         self.pipelineSummaries = pipelineSummaries
         self.latencyBenchmarks = latencyBenchmarks
+        self.placeholderIntegrity = placeholderIntegrity
+        self.cloudDiagnostics = cloudDiagnostics
         self.trials = trials
     }
 
@@ -226,6 +232,61 @@ public enum EvalScorecardMarkdown {
                 lines.append(
                     "| `\(metric.id)` | \(measuredText) | \(baselineText) | \(allowedText) | \(deltaText) | \(metric.deferralRetries) | \(ampText) | \(status) |"
                 )
+            }
+        }
+
+        if let pii = scorecard.placeholderIntegrity {
+            lines.append("")
+            lines.append("## PII Placeholder Integrity")
+            lines.append("")
+            let passRateText = String(format: "%.1f%%", pii.passRate * 100.0)
+            let status = failedKinds.contains(EvalGateEvaluator.placeholderIntegrityKind) ? "FAIL" : "PASS"
+            lines.append("| Passed | Pass Rate | Integrity Warnings | Unexpected Errors | Retries | Status |")
+            lines.append("| --- | --- | --- | --- | --- | --- |")
+            lines.append(
+                "| \(pii.passedTrials)/\(pii.totalTrials) | \(passRateText) | \(pii.warningCount) | \(pii.unexpectedErrorCount) | \(pii.deferralRetryCount) | \(status) |"
+            )
+        }
+
+        if let cloud = scorecard.cloudDiagnostics {
+            lines.append("")
+            lines.append("## Cloud Diagnostics & Latency Summary")
+            lines.append("")
+            lines.append("- **Total Requests:** \(cloud.totalRequests) (estimated tokens: \(cloud.estimatedTokens))")
+            lines.append("- **Generation Calls:** \(cloud.totalGenerationCalls)")
+            lines.append("- **Soft Retries:** \(cloud.totalDeferralRetries) | **Policy Retries:** \(cloud.totalPolicyRetries)")
+            lines.append("- **On-Device Fallbacks:** \(cloud.fallbackToOnDeviceCount)")
+            lines.append("- **Placeholder Integrity Warnings:** \(cloud.placeholderIntegrityWarningCount)")
+            if let ttft = cloud.ttftMilliseconds {
+                lines.append(
+                    String(
+                        format: "- **TTFT (ms):** p50=%.1f | p95=%.1f | mean=%.1f | max=%.1f (n=%d)",
+                        ttft.p50Ms,
+                        ttft.p95Ms,
+                        ttft.meanMs,
+                        ttft.maxMs,
+                        ttft.sampleCount
+                    )
+                )
+            }
+            if let total = cloud.totalLatencyMilliseconds {
+                lines.append(
+                    String(
+                        format: "- **Total Latency (ms):** p50=%.1f | p95=%.1f | mean=%.1f | max=%.1f (n=%d)",
+                        total.p50Ms,
+                        total.p95Ms,
+                        total.meanMs,
+                        total.maxMs,
+                        total.sampleCount
+                    )
+                )
+            }
+            if !cloud.outcomeCounts.isEmpty {
+                let ordered = cloud.outcomeCounts
+                    .sorted { $0.key < $1.key }
+                    .map { "`\($0.key)`: \($0.value)" }
+                    .joined(separator: ", ")
+                lines.append("- **Outcomes:** \(ordered)")
             }
         }
 

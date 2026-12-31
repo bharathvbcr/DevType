@@ -395,6 +395,7 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -1094,6 +1095,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
         "BrowserAXURLBenchmarkTests",
+        "CloudAITransformBenchmarkTests",
         "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FillInMacroBenchmarkTests",
@@ -1211,6 +1213,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -1653,6 +1656,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "AppRulePacingBenchmarkTests",
             "AuditBenchmarkTests",
             "BrowserAXURLBenchmarkTests",
+            "CloudAITransformBenchmarkTests",
             "DeadKeyTapBenchmarkTests",
             "ExpansionHotPathBenchmarkTests",
             "FillInMacroBenchmarkTests",
@@ -1849,7 +1853,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             # A calibration may add rows a new benchmark emits, never drop one.
             self.assertGreaterEqual(len(baseline["metrics"]), 103, baseline_path.name)
             emitted_suites = sorted({entry["suite"] for entry in baseline["metrics"].values()})
-            self.assertEqual(len(emitted_suites), 23, baseline_path.name)
+            self.assertEqual(len(emitted_suites), 24, baseline_path.name)
             for suite in emitted_suites:
                 self.assertIn(
                     suite,
@@ -2180,7 +2184,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
         # VoiceDictationFinish suite, plus #505's PasteboardSnapshot suite,
         # plus VoiceSynthesisBenchmarkTests and 4 dedicated hot-path suites
         # (AppRulePacing, BrowserAXURL, DeadKeyTap, FillInMacro).
-        self.assertEqual(len(mapping), 23)
+        self.assertEqual(len(mapping), 24)
         self.assertEqual(
             mapping["PostPasteActionCoordinatorTests"],
             "PostPasteActionCoordinatorBenchmarkTests",

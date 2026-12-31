@@ -133,6 +133,17 @@ public struct LatencyBenchmarkBaseline: Codable, Equatable, Sendable {
     }
 }
 
+/// Quality threshold for `[[DT_*]]` PII placeholder preservation on cloud providers.
+public struct PlaceholderIntegrityBaseline: Codable, Equatable, Sendable {
+    public let minPassRate: Double
+    public let maxWarnings: Int
+
+    public init(minPassRate: Double = 1.0, maxWarnings: Int = 0) {
+        self.minPassRate = minPassRate
+        self.maxWarnings = maxWarnings
+    }
+}
+
 /// Committed baseline file (`Eval/baseline.json`) used to enforce regression gates across
 /// all 23 transforms, 3 non-transform pipelines, and streaming latency benchmarks.
 public struct EvalBaseline: Codable, Equatable, Sendable {
@@ -146,6 +157,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
     public let kinds: [String: KindBaseline]
     public let pipelines: [String: PipelineBaseline]?
     public let latencyBenchmarks: [String: LatencyBenchmarkBaseline]?
+    public let placeholderIntegrity: PlaceholderIntegrityBaseline?
 
     public init(
         schemaVersion: Int = 2,
@@ -157,7 +169,8 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         provenance: BaselineProvenance? = nil,
         kinds: [String: KindBaseline],
         pipelines: [String: PipelineBaseline]? = nil,
-        latencyBenchmarks: [String: LatencyBenchmarkBaseline]? = nil
+        latencyBenchmarks: [String: LatencyBenchmarkBaseline]? = nil,
+        placeholderIntegrity: PlaceholderIntegrityBaseline? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.corpusVersion = corpusVersion
@@ -169,6 +182,7 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         self.kinds = kinds
         self.pipelines = pipelines
         self.latencyBenchmarks = latencyBenchmarks
+        self.placeholderIntegrity = placeholderIntegrity
     }
 
     public static func load(from url: URL) throws -> EvalBaseline {
@@ -330,6 +344,10 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         )
     }
 
+    public var placeholderIntegrityThreshold: PlaceholderIntegrityBaseline {
+        placeholderIntegrity ?? PlaceholderIntegrityBaseline()
+    }
+
     /// False while `provenance.provisional` is set: unmeasured baselines gate latency on
     /// `ceilingMs` only, never on a regression bound computed from an unmeasured `baselineMs`.
     public var enforcesLatencyRegression: Bool {
@@ -488,12 +506,15 @@ public struct GateVerdict: Codable, Equatable, Sendable {
 /// benchmarks against absolute thresholds, baseline regression limits, judge subscore floors,
 /// and unexpected `AITransformError` counts.
 public enum EvalGateEvaluator {
+    /// `GateFailure.kind` for the PII placeholder gate; the scorecard status row matches on it.
+    static let placeholderIntegrityKind = "pii_placeholder_integrity"
     private static let epsilon = 1e-9
 
     public static func evaluate(
         summaries: [KindScoreSummary],
         pipelineSummaries: [PipelineScoreSummary] = [],
         latencyBenchmarks: [StreamingLatencyMetricResult] = [],
+        placeholderIntegrity: PlaceholderIntegritySummary? = nil,
         baseline: EvalBaseline,
         judgeEnabled: Bool
     ) -> GateVerdict {
@@ -661,6 +682,26 @@ public enum EvalGateEvaluator {
                 kind: metric.id,
                 reason: metric.failureReason ?? "Latency benchmark failed baseline gate"
             ))
+        }
+
+        if let pii = placeholderIntegrity, pii.totalTrials > 0 {
+            let rule = baseline.placeholderIntegrityThreshold
+            if pii.warningCount > rule.maxWarnings {
+                failures.append(GateFailure(
+                    kind: placeholderIntegrityKind,
+                    reason: "Detected \(pii.warningCount) placeholderIntegrityWarning occurrence(s) across \(pii.totalTrials) trial(s)"
+                ))
+            }
+            if pii.passRate + epsilon < rule.minPassRate {
+                failures.append(GateFailure(
+                    kind: placeholderIntegrityKind,
+                    reason: String(
+                        format: "Placeholder preservation rate %.1f%% dropped below minimum threshold %.1f%%",
+                        pii.passRate * 100.0,
+                        rule.minPassRate * 100.0
+                    )
+                ))
+            }
         }
 
         return GateVerdict(failures: failures, advisories: advisories)
