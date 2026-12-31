@@ -383,24 +383,20 @@ public final class AppMuteStore {
     }
 
     public func isMuted(_ bundleID: String?) -> Bool {
-        isMuted(bundleID ?? "")
-    }
-
-    public func isMuted(_ bundleID: String) -> Bool {
         if let backingRuleStore {
-            if bundleID.isEmpty {
-                return backingRuleStore.filterMode() == .onlyListed
-            }
             return backingRuleStore.isBlocked(bundleID)
         }
-        guard !isSelfBundleIdentifier(bundleID) else { return false }
+        let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty, isSelfBundleIdentifier(trimmed) {
+            return false
+        }
         lock.lock()
         defer { lock.unlock() }
-        if bundleID.isEmpty {
+        if trimmed.isEmpty {
             return filterMode == .allowlist
         }
-        let listed = mutedBundleIDs.contains(bundleID)
-            || mutedBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+        let listed = mutedBundleIDs.contains(trimmed)
+            || mutedBundleIDs.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
         switch filterMode {
         case .denylist:
             return listed

@@ -79,11 +79,12 @@ extension EventTapEngine {
         bundleID: String?,
         processID: pid_t?,
         executablePath: String? = nil,
-        appName: String? = nil
+        appName: String? = nil,
+        ruleStore: AppRuleStore = .shared
     ) {
         // Pure lookups behind `AppRuleStore`'s lock — no AppKit, so the tap thread never repeats them.
-        let muted = bundleID.map { AppRuleStore.shared.isBlocked($0) } ?? false
-        let expansionPolicyOverride = AppRuleStore.shared.expansionPolicy(for: bundleID)
+        let muted = ruleStore.isBlocked(bundleID)
+        let expansionPolicyOverride = ruleStore.expansionPolicy(for: bundleID)
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
         let canonical = bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
         contextLock.lock()
@@ -455,7 +456,7 @@ extension EventTapEngine {
         contextLock.lock()
         let bundleID = _frontmostContext.bundleID
         contextLock.unlock()
-        let muted = bundleID.map { ruleStore.isBlocked($0) } ?? false
+        let muted = ruleStore.isBlocked(bundleID)
         let policyOverride = ruleStore.expansionPolicy(for: bundleID)
         let compiledDelimiterSet = policyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
         var changed = false

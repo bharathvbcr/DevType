@@ -217,6 +217,93 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         )
     }
 
+    func testBundlelessFrontmostClearsCacheAndSkipsAXReadsWhenMuted() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-selmon-bundleless-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        ruleStore.setFilterMode(.onlyListed)
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+
+        for frontmost in [nil, "", "   "] as [String?] {
+            let reads = Reads()
+            let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
+            defaults.set(true, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
+            var environment = SelectionMonitor.Environment(
+                isSecureInputActive: { false },
+                isOwnProcessFrontmost: { false },
+                isMuted: { muteStore.isMuted($0) },
+                isTypedPathAllowed: { _ in true }
+            )
+            environment.frontmostBundleID = { frontmost }
+            environment.axReads = SelectionMonitor.AXReads(
+                isProcessTrusted: { reads.read("isProcessTrusted"); return true },
+                queryFocusedElement: { reads.read("queryFocusedElement"); return .available(self.element) },
+                isElementSecure: { _ in reads.read("isElementSecure"); return false },
+                ownerBundleID: { _ in reads.read("ownerBundleID"); return nil },
+                copySelectedText: { _, _ in reads.read("copySelectedText"); return "secret text" }
+            )
+            let monitor = SelectionMonitor(defaults: defaults, environment: environment)
+            seed(monitor, element: element)
+            XCTAssertNotNil(monitor.rawCachedSelection())
+
+            monitor.handleAXNotification()
+            monitor.waitForRefreshesForTesting()
+
+            XCTAssertNil(monitor.rawCachedSelection(), "Bundleless frontmost process must clear cached selection")
+            XCTAssertEqual(
+                reads.axReadsOffMain,
+                ["isProcessTrusted"],
+                "Refresh must stop before querying focused element or reading AX text"
+            )
+        }
+    }
+
+    func testBundlelessElementOwnerClearsCacheBeforeReadingSelectedText() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-selmon-owner-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        ruleStore.setFilterMode(.onlyListed)
+        ruleStore.setEnabled(true, for: "com.apple.Safari")
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+
+        let reads = Reads()
+        let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
+        defaults.set(true, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
+        var environment = SelectionMonitor.Environment(
+            isSecureInputActive: { false },
+            isOwnProcessFrontmost: { false },
+            isMuted: { muteStore.isMuted($0) },
+            isTypedPathAllowed: { _ in true }
+        )
+        environment.frontmostBundleID = { "com.apple.Safari" }
+        environment.axReads = SelectionMonitor.AXReads(
+            isProcessTrusted: { reads.read("isProcessTrusted"); return true },
+            queryFocusedElement: { reads.read("queryFocusedElement"); return .available(self.element) },
+            isElementSecure: { _ in reads.read("isElementSecure"); return false },
+            ownerBundleID: { _ in reads.read("ownerBundleID"); return "" },
+            copySelectedText: { _, _ in reads.read("copySelectedText"); return "secret text" }
+        )
+        let monitor = SelectionMonitor(defaults: defaults, environment: environment)
+        seed(monitor, element: element)
+        XCTAssertNotNil(monitor.rawCachedSelection())
+
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+
+        XCTAssertNil(monitor.rawCachedSelection(), "Bundleless element owner must clear cached selection")
+        XCTAssertEqual(
+            reads.axReadsOffMain,
+            ["isProcessTrusted", "queryFocusedElement", "isElementSecure", "ownerBundleID"],
+            "Refresh must stop before copySelectedText when element owner is muted"
+        )
+    }
+
     // MARK: - consumeSelection
 
     private func seed(_ monitor: SelectionMonitor, element: AXUIElement) {
