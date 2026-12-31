@@ -579,7 +579,7 @@
 "library.diff.choice.accessibility" = "%@ の解決方法";
 "library.diff.conflict.applyResolution" = "解決を適用";
 "library.diff.conflict.summary" = "%d 件の競合 · %d 件の自動マージ";
-"library.diff.conflict.twoWayNotice" = "以前の同期スナップショットが見つかりません。項目ごとにローカル・リモート・両方保持を選択してください。";
+"library.diff.conflict.twoWayNotice" = "双方に共通する以前のバージョンを利用できません。項目ごとにローカル・リモート・両方保持を選択してください。";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "library.banner.resolve" = "解決…";

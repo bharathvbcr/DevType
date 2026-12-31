@@ -602,7 +602,7 @@
 "library.diff.choice.accessibility" = "Resolution for %@";
 "library.diff.conflict.applyResolution" = "Apply Resolution";
 "library.diff.conflict.summary" = "%d conflict(s) · %d auto-merged";
-"library.diff.conflict.twoWayNotice" = "No prior sync snapshot found; choose Local, Remote, or Keep Both for each item.";
+"library.diff.conflict.twoWayNotice" = "No earlier version shared by both sides is available; choose Local, Remote, or Keep Both for each item.";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 "library.banner.resolve" = "Resolve…";

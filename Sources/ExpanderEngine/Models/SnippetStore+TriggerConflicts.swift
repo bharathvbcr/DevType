@@ -891,12 +891,15 @@ extension SnippetStore {
     }
 
     /// Computes the folded effective app scope of `snippet` using resolved ancestor `rules`,
-    /// returning `nil` if the ancestor chain is disabled or contradictory group + snippet app
-    /// limits make the snippet unreachable everywhere.
+    /// returning `nil` if contradictory group + snippet app limits make the snippet unreachable
+    /// everywhere. Callers skip disabled groups themselves: a candidate with no chosen group is
+    /// still checked when every group is disabled.
     private static func effectiveScope(of snippet: SnippetModel, rules: ResolvedGroupRules?) -> EffectiveAppScope? {
         var copy = snippet
         if let rules {
-            foldResolvedGroupRules(rules, into: &copy)
+            for scopeGroup in rules.activeScopeGroups {
+                foldGroupScope(of: scopeGroup, into: &copy)
+            }
         }
         guard copy.enabled else { return nil }
         let scope = EffectiveAppScope(scoped: copy)

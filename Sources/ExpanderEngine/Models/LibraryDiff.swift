@@ -322,7 +322,7 @@ public struct LibraryDiff: Equatable {
         case localModifiedRemoteDeleted
         /// Local deleted the item while remote modified it.
         case localDeletedRemoteModified
-        /// No common base snapshot was available, so the two-way difference requires selection.
+        /// No usable common base snapshot was available, so the two-way difference requires selection.
         case twoWayDifference
     }
 
@@ -534,7 +534,23 @@ public struct LibraryDiff: Equatable {
         )
     }
 
-    /// Two-way fallback used when no device-local base snapshot exists for the library.
+    /// Whether `base` can be the common ancestor of a sync conflict between `local` and `remote`.
+    ///
+    /// Sync tools leave a conflict copy only when both sides changed. When every edit or deletion
+    /// is on one side, `base` is just the other side's latest version, and a three-way merge would
+    /// silently drop that side's edits. Additions are ignored: merging them never loses anything.
+    static func bothSidesDiverged(
+        from base: SnippetDocument,
+        local: SnippetDocument,
+        remote: SnippetDocument
+    ) -> Bool {
+        let edits = mergeThreeWay(base: base, local: local, remote: remote).items.filter { $0.kind != .added }
+        guard !edits.isEmpty else { return true }
+        return !edits.allSatisfy { $0.status == .autoMerged(side: .remote) }
+            && !edits.allSatisfy { $0.status == .autoMerged(side: .local) }
+    }
+
+    /// Two-way fallback used when the library has no usable device-local base snapshot.
     ///
     /// Every differing snippet or secret between `local` and `remote` is classified as
     /// `.conflict(.twoWayDifference)` so the user can choose `.local`, `.remote`, or `.keepBoth`

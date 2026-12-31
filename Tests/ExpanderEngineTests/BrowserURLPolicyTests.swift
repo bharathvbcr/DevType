@@ -238,7 +238,13 @@ final class BrowserURLPolicyTests: XCTestCase {
         }
     }
 
-    func testEngineSkipsBrowserURLRefreshWhenMutedOrSecureInputActive() {
+    func testEngineSkipsBrowserURLRefreshWhenMutedOrSecureInputActive() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BrowserURLPolicyTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+
         var axCalls = 0
         var appleEventCalls = 0
         let bridge = BrowserURLBridge(
@@ -255,18 +261,37 @@ final class BrowserURLPolicyTests: XCTestCase {
 
         let engine = EventTapEngine()
         engine.browserURLBridge = bridge
+        engine.appRuleStore = ruleStore
         engine.isAIContextEnabledProvider = { true }
         engine.isSecureInputActiveProvider = { true }
         engine.setFrontmostContextForTesting(
             EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 901, isMuted: false)
         )
         engine.handleWindowTitleUpdate(pid: 901, title: "Gmail")
+        XCTAssertFalse(engine.frontmostContext.isMuted, "Only secure input may cause the first skip")
 
+        // A title update reads the mute state from the rule store again, so mute the app there.
+        ruleStore.setEnabled(false, for: "com.google.Chrome")
         engine.isSecureInputActiveProvider = { false }
         engine.setFrontmostContextForTesting(
             EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 902, isMuted: true)
         )
         engine.handleWindowTitleUpdate(pid: 902, title: "Gmail")
+        XCTAssertTrue(engine.frontmostContext.isMuted)
+
+        // An unreadable title could still match a rule that mutes the window.
+        ruleStore.setEnabled(true, for: "com.google.Chrome")
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.google.Chrome",
+            windowTitlePattern: "Private",
+            rule: AppRule(enabled: false)
+        )))
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 903, isMuted: false)
+        )
+        engine.handleWindowTitleUpdate(pid: 903, title: nil)
+        XCTAssertFalse(engine.frontmostContext.isMuted)
+        XCTAssertTrue(engine.frontmostContext.isMutedOrUndetermined)
 
         let settle = expectation(description: "settle")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }

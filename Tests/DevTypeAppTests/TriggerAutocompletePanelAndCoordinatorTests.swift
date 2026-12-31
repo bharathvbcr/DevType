@@ -183,7 +183,7 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
             coordinator.handleTapKeyDown(keyCode: Int64(kVK_Tab), flags: [], isAutorepeat: false),
             .consumeResetBuffer
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(lock.withLock { accepted.last?.0 }, third.snippetID)
         XCTAssertEqual(lock.withLock { accepted.last?.1 }, ";si")
@@ -198,7 +198,7 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
             ),
             .consumeResetBuffer
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(lock.withLock { accepted.last?.0 }, second.snippetID)
 
@@ -219,14 +219,14 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
             coordinator.handleTapKeyDown(keyCode: Int64(kVK_Escape), flags: [], isAutorepeat: false),
             .consumeResetBuffer
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(coordinator.lastDismissReason, .escapeKey)
 
         // Mouse down dismisses.
         coordinator.present(prefix: ";si", candidates: [first, second], context: context)
         coordinator.handleTapMouseDown()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(coordinator.lastDismissReason, .mouseDown)
     }
@@ -269,7 +269,7 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
 
         coordinator.handleBufferEvent(.updated(prefix: "br", candidates: candidates, context: context))
         assertKeysPassThrough("nothing is drawn yet")
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         assertKeysPassThrough("the caret position is still being resolved")
 
         pendingAnchor?(.unavailable(.noFocusedElement))
@@ -278,12 +278,12 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
         )
         assertKeysPassThrough("the panel still shows the list for the shorter prefix")
 
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertEqual(
             coordinator.handleTapKeyDown(keyCode: Int64(kVK_Return), flags: [], isAutorepeat: false),
             .consumeResetBuffer
         )
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        runMainLoop(for: 0.02)
         XCTAssertEqual(accepted, 1)
     }
 

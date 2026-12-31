@@ -332,6 +332,76 @@ final class ThreeWayMergeConflictTests: XCTestCase {
         )
     }
 
+    /// Saving a local edit refreshes the base snapshot to that edit. A conflict copy that arrives
+    /// afterwards must still be reviewed, not taken as a one-sided remote change.
+    func testConflictCopyAfterALocalSaveIsReviewedInsteadOfReplacingLocalEdits() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let suite = "devtype.savedbase.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let groupID = UUID()
+        let shared = SnippetModel(
+            title: "Shared", triggerKeyword: ";sh", replacementText: "v0",
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        var localShared = shared
+        localShared.replacementText = "local v1"
+        localShared.updatedAt = Date(timeIntervalSince1970: 300)
+        var remoteShared = shared
+        remoteShared.replacementText = "remote v1"
+        remoteShared.updatedAt = Date(timeIntervalSince1970: 200)
+        let localAdded = SnippetModel(title: "LocalNew", triggerKeyword: ";ln", replacementText: "from local")
+
+        func makeConflictedStore(_ name: String) throws -> SnippetStore {
+            let libraryDir = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+            let store = SnippetStore(
+                location: .init(
+                    fileURL: libraryDir.appendingPathComponent("snippets.json"),
+                    expectsExistingLibrary: false
+                ),
+                deviceDefaults: defaults,
+                localSupportDirectory: root.appendingPathComponent("\(name)-Support", isDirectory: true),
+                watcherFactory: { _ in nil }
+            )
+            XCTAssertTrue(store.saveGroups([
+                SnippetGroup(id: groupID, name: "General", snippets: [shared])
+            ]).didSave)
+            XCTAssertTrue(store.saveGroups([
+                SnippetGroup(id: groupID, name: "General", snippets: [localShared, localAdded])
+            ]).didSave)
+            let remote = SnippetDocument(groups: [
+                SnippetGroup(id: groupID, name: "General", snippets: [remoteShared])
+            ])
+            try JSONEncoder().encode(remote).write(
+                to: libraryDir.appendingPathComponent("snippets (MacBook's conflicted copy 2026-04-01).json"),
+                options: .atomic
+            )
+            return store
+        }
+
+        let selective = try makeConflictedStore("Selective")
+        let preview = try XCTUnwrap(selective.previewThreeWayConflictMerge())
+        XCTAssertEqual(Set(preview.conflicts.map(\.snippetID)), [shared.id, localAdded.id])
+        XCTAssertTrue(selective.resolveConflicts(keeping: .selective([
+            shared.id: .remote,
+            localAdded.id: .local
+        ])).didAdopt)
+        let chosen = selective.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(chosen.first(where: { $0.id == shared.id })?.replacementText, "remote v1")
+        XCTAssertNotNil(chosen.first(where: { $0.id == localAdded.id }))
+
+        // Merge keeps the newer edit and the snippet only this Mac has.
+        let merging = try makeConflictedStore("Merging")
+        XCTAssertTrue(merging.resolveConflicts(keeping: .merge).didAdopt)
+        let merged = merging.loadGroups().flatMap(\.snippets)
+        XCTAssertEqual(merged.first(where: { $0.id == shared.id })?.replacementText, "local v1")
+        XCTAssertNotNil(merged.first(where: { $0.id == localAdded.id }))
+    }
+
     func testBaseSnapshotInvalidatedOnBackupRestoreAndRelocation() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

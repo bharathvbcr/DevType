@@ -186,7 +186,8 @@ extension EventTapEngine {
             }
         }
 
-        installAXWindowObserver(for: processID)
+        // Reads the title at once and applies the rules again, so it needs the same store.
+        installAXWindowObserver(for: processID, ruleStore: ruleStore)
         scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: ruleStore)
         if !sameApp {
             dispatchFocusPrewarmOffMain(isMuted: muted)
@@ -232,7 +233,8 @@ extension EventTapEngine {
     /// snippet snapshot has an enabled URL-scoped rule for the frontmost browser.
     ///
     /// `nil` means the title could not be read; an empty string means the window has none.
-    func handleWindowTitleUpdate(pid: pid_t, title: String?) {
+    func handleWindowTitleUpdate(pid: pid_t, title: String?, ruleStore: AppRuleStore? = nil) {
+        let ruleStore = ruleStore ?? appRuleStore
         let hasBlankTitle = title?.isEmpty == true
         let normalizedTitle: String?
         if let title {
@@ -282,7 +284,7 @@ extension EventTapEngine {
                 windowTitle: normalizedTitle ?? (hasBlankTitle ? "" : nil),
                 browserURL: effectiveURL
             ),
-            ruleStore: appRuleStore
+            ruleStore: ruleStore
         )
         let muted = rules.isMuted
 
@@ -306,7 +308,7 @@ extension EventTapEngine {
         }
 
         if updated.browserURL == nil {
-            scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: appRuleStore)
+            scheduleBrowserURLRefreshIfNeeded(for: updated, snapshot: matchSnapshot, ruleStore: ruleStore)
         }
     }
 
@@ -334,7 +336,7 @@ extension EventTapEngine {
             bundleID: bundleID,
             snapshot: snapshot,
             isAIEnabled: isAIContextEnabledProvider(),
-            isMuted: context.isMuted,
+            isMuted: context.isMutedOrUndetermined,
             isSecureInputActive: isSecureInputActiveProvider(),
             hasURLAppRules: hasURLAppRules
         )
@@ -445,7 +447,7 @@ extension EventTapEngine {
         if notification == kAXFocusedWindowChangedNotification as String
             || notification == kAXMainWindowChangedNotification as String {
             browserURLBridge.invalidate(processID: pid)
-            attachTitleNotificationToFocusedWindow(pid: pid)
+            attachTitleNotificationToFocusedWindow(pid: pid, ruleStore: appRuleStore)
             return
         }
         if notification == kAXFocusedUIElementChangedNotification as String {
@@ -459,10 +461,10 @@ extension EventTapEngine {
         }
     }
 
-    private func installAXWindowObserver(for pid: pid_t?) {
+    private func installAXWindowObserver(for pid: pid_t?, ruleStore: AppRuleStore) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.installAXWindowObserver(for: pid)
+                self?.installAXWindowObserver(for: pid, ruleStore: ruleStore)
             }
             return
         }
@@ -473,7 +475,7 @@ extension EventTapEngine {
         }
 
         if axObservedPID == pid, axWindowObserver != nil {
-            attachTitleNotificationToFocusedWindow(pid: pid)
+            attachTitleNotificationToFocusedWindow(pid: pid, ruleStore: ruleStore)
             return
         }
 
@@ -495,10 +497,10 @@ extension EventTapEngine {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         axWindowObserver = observer
         axObservedPID = pid
-        attachTitleNotificationToFocusedWindow(pid: pid)
+        attachTitleNotificationToFocusedWindow(pid: pid, ruleStore: ruleStore)
     }
 
-    private func attachTitleNotificationToFocusedWindow(pid: pid_t) {
+    private func attachTitleNotificationToFocusedWindow(pid: pid_t, ruleStore: AppRuleStore) {
         guard let observer = axWindowObserver, axObservedPID == pid else { return }
         if let previousWindow = axObservedWindow {
             _ = AXObserverRemoveNotification(observer, previousWindow, kAXTitleChangedNotification as CFString)
@@ -517,7 +519,7 @@ extension EventTapEngine {
               let focusedWindowRef,
               CFGetTypeID(focusedWindowRef) == AXUIElementGetTypeID()
         else {
-            handleWindowTitleUpdate(pid: pid, title: status == .noValue ? "" : nil)
+            handleWindowTitleUpdate(pid: pid, title: status == .noValue ? "" : nil, ruleStore: ruleStore)
             return
         }
 
@@ -529,7 +531,7 @@ extension EventTapEngine {
         axObservedWindow = windowElement
 
         let title = Self.readAXTitle(of: windowElement)
-        handleWindowTitleUpdate(pid: pid, title: title)
+        handleWindowTitleUpdate(pid: pid, title: title, ruleStore: ruleStore)
     }
 
     /// `nil` when the app did not answer, empty when it answered that the window has no title.

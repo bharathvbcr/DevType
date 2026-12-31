@@ -482,6 +482,36 @@ final class MountedLibraryTests: XCTestCase {
         XCTAssertEqual(restoredGroups[0].snippets.first?.replacementText, "Remote Deploy")
     }
 
+    func testResolvingAPrimaryConflictLeavesMountedGroupsOutOfThePrimaryLibrary() throws {
+        let (primary, coordinator, _) = try makePrimaryAndCoordinator()
+        let shared = SnippetModel(title: "Shared", triggerKeyword: ";shared", replacementText: "Local")
+        let primaryGroup = SnippetGroup(name: "Own", snippets: [shared])
+        XCTAssertTrue(primary.saveGroups([primaryGroup]).didSave)
+
+        let mountURL = tempRoot.appendingPathComponent("SharedTeam/team.json")
+        let mounted = SnippetModel(title: "Mounted", triggerKeyword: ";mounted", replacementText: "Team text")
+        try writeSingleJSON(at: mountURL, groups: [SnippetGroup(name: "Team", snippets: [mounted])])
+        _ = try coordinator.mount(url: mountURL, displayName: "Shared Team", accessMode: .readWrite)
+        XCTAssertTrue(primary.loadGroups().contains { $0.name == "Team" })
+
+        var remote = primaryGroup
+        remote.snippets[0].replacementText = "Remote"
+        try writeSingleJSON(
+            at: tempRoot.appendingPathComponent("Primary/snippets (MacBook's conflicted copy 2026-12-29).json"),
+            groups: [remote]
+        )
+
+        let preview = try XCTUnwrap(primary.previewThreeWayConflictMerge())
+        XCTAssertEqual(preview.items.map(\.snippetID), [shared.id])
+        XCTAssertTrue(primary.resolveConflicts(keeping: .local).didAdopt)
+
+        let stored = try JSONDecoder().decode(
+            SnippetDocument.self,
+            from: Data(contentsOf: tempRoot.appendingPathComponent("Primary/snippets.json"))
+        )
+        XCTAssertEqual(stored.groups.flatMap(\.snippets).map(\.id), [shared.id])
+    }
+
     func testReadOnlyMountBlocksConflictResolutionAndBackupRestore() throws {
         let (_, coordinator, _) = try makePrimaryAndCoordinator()
 
