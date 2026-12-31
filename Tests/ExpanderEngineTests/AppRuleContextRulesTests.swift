@@ -384,6 +384,42 @@ final class AppRuleContextRulesTests: XCTestCase {
         XCTAssertFalse(engine.isExpanding)
     }
 
+    func testAutocompleteAcceptanceIsRefusedWhenAMutedSiteCannotBeRuledOut() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "bank.example.com", rule: AppRule(enabled: false))
+        ))
+
+        let engine = makeEngine(ruleStore: store, page: .timedOut)
+        engine.typeAheadReplayPoster = { _ in }
+        engine.swallowedKeyPoster = { _ in }
+        engine.liveSecureInputProbe = { false }
+        var env = EventTapEngine.ExpansionEnvironment()
+        env.permissionSnapshot = {
+            PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        }
+        env.recordInjectOutcome = { _, _, _ in }
+        engine.expansionEnvironment = env
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 4_100, windowTitle: "Tab")
+        )
+        engine.refreshAppRuleContext(from: store)
+        XCTAssertTrue(engine.frontmostContext.isMuteUndetermined)
+
+        XCTAssertTrue(engine.expandFromTriggerAutocomplete(
+            snippet: SnippetModel(title: "Hi", triggerKeyword: ";github", replacementText: "Hello"),
+            typedPrefix: ";gi"
+        ))
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while engine.isExpanding, Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertFalse(engine.isExpanding)
+        XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
+    }
+
     func testSiteRuleIsCheckedThroughAccessibilityWhenAutomationIsDenied() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

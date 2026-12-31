@@ -1035,8 +1035,8 @@ extension EventTapEngine {
             return false
         }
 
-        // The same site and scope rules as a typed trigger, including the check of an address that
-        // is not cached yet, which `performDeferredExpand` makes before it erases anything.
+        // The same app, site and scope rules as a typed trigger, including the check of an address or
+        // title that is not cached yet, which `performDeferredExpand` makes before it erases anything.
         let matchState = matchSnapshot
         let scopeContext = scopeMatchContext(for: effectiveContext, snapshot: matchState)
         guard snippet.appliesTo(
@@ -1045,9 +1045,9 @@ extension EventTapEngine {
         ) else {
             return false
         }
-        let pendingURLContext = snippet.requiresDeferredURLVerification(for: scopeContext)
-            ? effectiveContext
-            : nil
+        let needsVerification = snippet.requiresDeferredURLVerification(for: scopeContext)
+            || effectiveContext.needsAppRuleVerification
+        let pendingURLContext = needsVerification ? effectiveContext : nil
 
         let snapshot = expansionEnvironment.permissionSnapshot()
         let plan = InjectionPlanner().plan(

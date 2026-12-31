@@ -56,7 +56,7 @@
       "contentType": "text/event-stream",
       "sseChunks": [
         ": OPENROUTER PROCESSING\n\n",
-        "data: {\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The quick brown fox \"}],\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The quick brown fox \"},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"jumps over the lazy dog.\"},\"finish_reason\":null}]}\n\n",
         "data: [DONE]\n\n"
       ],

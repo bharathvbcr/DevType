@@ -56,6 +56,16 @@ final class CloudAIEvalTests: XCTestCase {
             let cassette = try XCTUnwrap(cassettes[provider], "Missing bundled cassette for \(provider.rawValue)")
             XCTAssertEqual(cassette.cloudProvider, provider)
             try CloudCassetteSanitizer.validate(cassette)
+            let payloads = cassette.entries.flatMap(\.sseChunks)
+                .flatMap { $0.components(separatedBy: "\n") }
+                .filter { $0.hasPrefix("data: {") }
+            XCTAssertFalse(payloads.isEmpty)
+            for payload in payloads {
+                XCTAssertNoThrow(
+                    try JSONSerialization.jsonObject(with: Data(payload.dropFirst(6).utf8)),
+                    "\(cassette.provider): \(payload)"
+                )
+            }
             XCTAssertFalse(cassette.entries.isEmpty)
         }
     }
