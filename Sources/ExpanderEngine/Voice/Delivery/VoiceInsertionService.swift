@@ -380,14 +380,13 @@ public final class VoiceInsertionService {
         if replacingOwnedText && !mayReplace {
             DevTypeLog.voice.error("[Voice] refusing destructive replacement — insufficient retained dictation")
             VoiceDiagnosticsRecorder.shared.record("deliver.replaceRefused", cumulative: trimmed, suppressed: true)
+            reconciler.commitBoundary()
+            return result(.failed)
         }
 
         let edit: VoiceReconciledEdit
         if mayReplace, !trimmed.isEmpty, trimmed != reconciler.ownedText {
-            let removed = reconciler.rollbackAll()
-            edit = VoiceReconciledEdit(eraseCount: removed.eraseCount, textToInject: trimmed,
-                                       resultingText: trimmed, erasedText: removed.erasedText)
-            _ = reconciler.reconcile(target: trimmed)
+            edit = reconciler.replaceOwned(with: trimmed)
         } else {
             edit = reconciler.reconcile(target: trimmed)
         }

@@ -1023,9 +1023,14 @@ public enum SessionPhase: Codable, Sendable, Equatable {
     case recoverable(lastPhase: String)
 }
 
+public enum SavedNotInsertedCause: String, Codable, Sendable, Equatable {
+    case targetChanged
+    case deliveryRefused
+}
+
 public enum SessionOutcome: Codable, Sendable, Equatable {
     case inserted(DeliveryReceipt)
-    case savedButNotInserted(reason: String)
+    case savedButNotInserted(reason: String, cause: SavedNotInsertedCause = .deliveryRefused)
     case copiedToClipboard(characterCount: Int)
     case voiceCommandExecuted(command: String)
 }

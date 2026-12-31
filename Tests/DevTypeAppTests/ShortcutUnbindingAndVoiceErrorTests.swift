@@ -244,6 +244,80 @@ final class ShortcutUnbindingAndVoiceErrorTests: XCTestCase {
         XCTAssertEqual(recorder.accessibilityValue() as? String, expectedShortcut.displayString)
     }
 
+    func testFailedDeliveryReceiptMapsToDeliveryRefusedMessageWhileTargetMismatchKeepsTargetChanged() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let snapshot = VoiceSessionSnapshotFactory.make(
+            bundleIdentifier: nil,
+            processIdentifier: 0,
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        var failedState = VoiceSessionState(snapshot: snapshot, phase: .readyForDelivery)
+        let failedReceipt = DeliveryReceipt(
+            sessionID: snapshot.sessionID,
+            generation: snapshot.generation,
+            targetLease: snapshot.targetLease,
+            deliveredTextLength: 0,
+            evidenceQuality: .failed
+        )
+        _ = try VoiceSessionReducer.reduce(
+            state: &failedState,
+            event: .deliveryCompleted(failedReceipt),
+            eventGeneration: snapshot.generation
+        ).get()
+
+        guard case .completed(.savedButNotInserted(_, let failedCause)) = failedState.phase else {
+            return XCTFail("Expected .savedButNotInserted for .failed delivery receipt")
+        }
+        XCTAssertEqual(failedCause, .deliveryRefused)
+        let failedMessage = VoiceDictationController.savedButNotInsertedMessage(
+            for: failedCause,
+            localization: loc
+        )
+        XCTAssertEqual(failedMessage, loc.s("voice.error.deliveryRefused"))
+        XCTAssertNotEqual(failedMessage, loc.s("voice.error.targetChanged"))
+
+        var mismatchState = VoiceSessionState(snapshot: snapshot, phase: .readyForDelivery)
+        let mismatchReceipt = DeliveryReceipt(
+            sessionID: snapshot.sessionID,
+            generation: snapshot.generation,
+            targetLease: snapshot.targetLease,
+            deliveredTextLength: 0,
+            evidenceQuality: .targetMismatch
+        )
+        _ = try VoiceSessionReducer.reduce(
+            state: &mismatchState,
+            event: .deliveryCompleted(mismatchReceipt),
+            eventGeneration: snapshot.generation
+        ).get()
+
+        guard case .completed(.savedButNotInserted(_, let mismatchCause)) = mismatchState.phase else {
+            return XCTFail("Expected .savedButNotInserted for .targetMismatch delivery receipt")
+        }
+        XCTAssertEqual(mismatchCause, .targetChanged)
+        XCTAssertEqual(
+            VoiceDictationController.savedButNotInsertedMessage(for: mismatchCause, localization: loc),
+            loc.s("voice.error.targetChanged")
+        )
+
+        var invalidatedState = VoiceSessionState(snapshot: snapshot, phase: .readyForDelivery)
+        _ = try VoiceSessionReducer.reduce(
+            state: &invalidatedState,
+            event: .targetLeaseInvalidated(reason: "Target application PID changed before delivery"),
+            eventGeneration: snapshot.generation
+        ).get()
+
+        guard case .completed(.savedButNotInserted(_, let invalidatedCause)) = invalidatedState.phase else {
+            return XCTFail("Expected .savedButNotInserted for .targetLeaseInvalidated")
+        }
+        XCTAssertEqual(invalidatedCause, .targetChanged)
+        XCTAssertEqual(
+            VoiceDictationController.savedButNotInsertedMessage(for: invalidatedCause, localization: loc),
+            loc.s("voice.error.targetChanged")
+        )
+    }
+
     private func descendants(of view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
