@@ -73,6 +73,12 @@ public struct MarkdownEvalBaseline: Codable, Equatable, Sendable {
             reason: "DevType renders images as offline alt text (never <img> tags) to prevent remote fetches and tracking pixels."
         ),
         MarkdownPolicyExclusion(
+            id: "security.gfm_disallowed_raw_html",
+            kind: .category,
+            category: "Disallowed Raw HTML (extension)",
+            reason: "DevType escapes all raw HTML rather than only the 9 GFM tagfilter tags to prevent XSS and attribute breakout."
+        ),
+        MarkdownPolicyExclusion(
             id: "security.disallowed_link_schemes",
             kind: .disallowedLinkSchemes,
             reason: "MarkdownLinkPolicy allowlists only explicit https, http, and mailto URI schemes; relative and unlisted schemes are intentionally stripped."

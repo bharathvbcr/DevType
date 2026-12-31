@@ -136,10 +136,12 @@ public struct MarkdownEvalScorecard: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let corpusVersion: String
     public let commonMarkSpecVersion: String
+    public let gfmSpecVersion: String?
     public let metadata: MarkdownEvalRunMetadata
     public let gate: MarkdownGateVerdict
     public let overall: MarkdownOverallSummary
     public let commonMark: MarkdownCommonMarkSummary?
+    public let gfmSpec: MarkdownCommonMarkSummary?
     public let categories: [MarkdownCategorySummary]
     public let docsCorpus: MarkdownDocsCorpusSummary?
     public let mermaidWebView: MarkdownMermaidWebViewSummary?
@@ -148,21 +150,25 @@ public struct MarkdownEvalScorecard: Codable, Equatable, Sendable {
         schemaVersion: Int,
         corpusVersion: String,
         commonMarkSpecVersion: String,
+        gfmSpecVersion: String? = nil,
         metadata: MarkdownEvalRunMetadata,
         gate: MarkdownGateVerdict,
         overall: MarkdownOverallSummary,
         categories: [MarkdownCategorySummary],
         docsCorpus: MarkdownDocsCorpusSummary? = nil,
         commonMark: MarkdownCommonMarkSummary? = nil,
+        gfmSpec: MarkdownCommonMarkSummary? = nil,
         mermaidWebView: MarkdownMermaidWebViewSummary? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.corpusVersion = corpusVersion
         self.commonMarkSpecVersion = commonMarkSpecVersion
+        self.gfmSpecVersion = gfmSpecVersion
         self.metadata = metadata
         self.gate = gate
         self.overall = overall
         self.commonMark = commonMark
+        self.gfmSpec = gfmSpec
         self.categories = categories
         self.docsCorpus = docsCorpus
         self.mermaidWebView = mermaidWebView
@@ -212,6 +218,9 @@ public enum MarkdownEvalScorecardMarkdown {
         lines.append("")
         lines.append("- **Gate Verdict:** \(statusBadge)")
         lines.append("- **CommonMark Spec Version:** `\(scorecard.commonMarkSpecVersion)`")
+        if let gfmVersion = scorecard.gfmSpecVersion {
+            lines.append("- **GFM Spec Version:** `\(gfmVersion)`")
+        }
         lines.append("- **Corpus Version:** `\(scorecard.corpusVersion)`")
         lines.append(String(
             format: "- **Overall Conformance:** %d / %d (%.1f%%) in %.1f ms",
@@ -233,6 +242,21 @@ public enum MarkdownEvalScorecardMarkdown {
                 cm.policyAdjustedTotalCases,
                 cm.policyAdjustedPassRate * 100.0,
                 cm.excludedCases
+            ))
+        }
+        if let gfm = scorecard.gfmSpec {
+            lines.append(String(
+                format: "- **GFM Spec Raw:** %d / %d (%.1f%%)",
+                gfm.rawPassedCases,
+                gfm.rawTotalCases,
+                gfm.rawPassRate * 100.0
+            ))
+            lines.append(String(
+                format: "- **GFM Spec Policy-Adjusted:** %d / %d (%.1f%%, %d security-excluded)",
+                gfm.policyAdjustedPassedCases,
+                gfm.policyAdjustedTotalCases,
+                gfm.policyAdjustedPassRate * 100.0,
+                gfm.excludedCases
             ))
         }
         if let webView = scorecard.mermaidWebView {

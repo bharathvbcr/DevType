@@ -123,9 +123,10 @@ public enum MarkdownEvalCorpusError: Error, LocalizedError, Equatable, Sendable 
     }
 }
 
-/// Loads bundled CommonMark, GFM, and Mermaid corpora and discovers repository `docs/**/*.md` files.
+/// Loads bundled CommonMark, GFM 0.29 spec, GFM extension fixtures, and Mermaid corpora and discovers repository `docs/**/*.md` files.
 public enum MarkdownEvalCorpus {
     public static let commonMarkSpecVersion = "0.31.2"
+    public static let gfmSpecVersion = "0.29"
     public static let corpusVersion = "1.0.0"
 
     public static func loadBundledCommonMarkSpec() throws -> [CommonMarkSpecCase] {
@@ -134,6 +135,16 @@ public enum MarkdownEvalCorpus {
         let cases = try JSONDecoder().decode([CommonMarkSpecCase].self, from: data)
         guard !cases.isEmpty else {
             throw MarkdownEvalCorpusError.emptyCorpus("commonmark-0.31.2.spec.json")
+        }
+        return cases
+    }
+
+    public static func loadBundledGFMSpec() throws -> [CommonMarkSpecCase] {
+        let url = try bundledResourceURL(name: "gfm-0.29.spec", ext: "json")
+        let data = try Data(contentsOf: url)
+        let cases = try JSONDecoder().decode([CommonMarkSpecCase].self, from: data)
+        guard !cases.isEmpty else {
+            throw MarkdownEvalCorpusError.emptyCorpus("gfm-0.29.spec.json")
         }
         return cases
     }

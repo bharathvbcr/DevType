@@ -104,6 +104,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
         .package(url: "https://github.com/apple/swift-markdown.git", "0.6.0"..<"0.7.0"),
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", from: "0.6.0"),
         .package(path: "Packages/LocalLLMRuntime")
     ],
     targets: [
@@ -142,6 +143,8 @@ let package = Package(
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Markdown", package: "swift-markdown"),
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
                 .product(name: "LocalLLMRuntime", package: "LocalLLMRuntime"),
                 "LocalLLMWorkerXPC",
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a

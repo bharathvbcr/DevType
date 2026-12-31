@@ -443,4 +443,54 @@ final class MarkdownEvalCoreTests: XCTestCase {
         XCTAssertFalse(emptyWebViewVerdict.passed)
         XCTAssertTrue(emptyWebViewVerdict.failures.contains { $0.category == "mermaid_webview" })
     }
+
+    func testBundledGFMSpecLoads24CasesAcross5ExtensionSections() throws {
+        let cases = try MarkdownEvalCorpus.loadBundledGFMSpec()
+        XCTAssertEqual(cases.count, 24)
+        let sections = Set(cases.map(\.section))
+        XCTAssertEqual(sections, [
+            "Tables (extension)",
+            "Task list items (extension)",
+            "Strikethrough (extension)",
+            "Autolinks (extension)",
+            "Disallowed Raw HTML (extension)"
+        ])
+    }
+
+    func testRunnerEvaluatesGFMSpecAndCommonMarkSoftBreaksViaPreviewHTML() throws {
+        let commonMarkCases = try MarkdownEvalCorpus.loadBundledCommonMarkSpec()
+        let gfmSpecCases = try MarkdownEvalCorpus.loadBundledGFMSpec()
+        let gfmFixtures = try MarkdownEvalCorpus.loadBundledGFMFixtures()
+        let baseline = MarkdownEvalBaseline(
+            schemaVersion: 2,
+            policyExclusions: MarkdownEvalBaseline.defaultPolicyExclusions,
+            categories: [:]
+        )
+
+        let scorecard = MarkdownEvalRunner.run(
+            commonMarkCases: commonMarkCases.filter { $0.section == "Soft line breaks" },
+            gfmSpecCases: gfmSpecCases,
+            gfmCases: gfmFixtures.cases,
+            mermaidCases: [],
+            baseline: baseline
+        )
+
+        let softBreaks = try XCTUnwrap(scorecard.categories.first { $0.category == "Soft line breaks" })
+        XCTAssertEqual(softBreaks.passRate, 1.0, accuracy: 1e-9)
+
+        let gfmAutolinksFixture = try XCTUnwrap(scorecard.categories.first { $0.category == "GFM Autolinks" })
+        XCTAssertEqual(gfmAutolinksFixture.passRate, 1.0, accuracy: 1e-9)
+
+        let gfmSummary = try XCTUnwrap(scorecard.gfmSpec)
+        XCTAssertEqual(scorecard.gfmSpecVersion, MarkdownEvalCorpus.gfmSpecVersion)
+        XCTAssertEqual(gfmSummary.rawTotalCases, 24)
+        XCTAssertEqual(gfmSummary.excludedCases, 2)
+        XCTAssertEqual(gfmSummary.policyAdjustedTotalCases, 22)
+        XCTAssertEqual(gfmSummary.policyAdjustedPassedCases, 22)
+        XCTAssertEqual(gfmSummary.policyAdjustedPassRate, 1.0, accuracy: 1e-9)
+
+        let rendered = MarkdownEvalScorecardMarkdown.render(scorecard)
+        XCTAssertTrue(rendered.contains("GFM Spec Version:"))
+        XCTAssertTrue(rendered.contains("GFM Spec Policy-Adjusted:"))
+    }
 }
