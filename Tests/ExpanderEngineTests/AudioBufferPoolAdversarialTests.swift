@@ -747,22 +747,23 @@ final class DurableVoiceCaptureAdversarialTests: XCTestCase {
 
         let start = Task { try await capture.startCapture(sessionDirectory: directory) }
         await fulfillment(of: [waiting], timeout: 10)
-        await capture.cancelCapture()
+        let cancel = Task { await capture.cancelCapture() }
+        try await Task.sleep(nanoseconds: 50_000_000)
         release.finish()
+        await cancel.value
         do {
             try await start.value
             XCTFail("a cancelled start reported success")
         } catch is CancellationError {
         }
-        XCTAssertEqual(settled.stopCount, settled.wasStarted ? 1 : 0, "an input opened after the cancel was left running")
+        XCTAssertFalse(settled.wasStarted, "cancel during start retry must stop retrying before opening the next input")
+        XCTAssertEqual(settled.stopCount, 0)
         let next = try makeDirectory(named: "after-cancel-during-settle")
         defer { try? FileManager.default.removeItem(at: next) }
-        do {
-            try await capture.startCapture(sessionDirectory: next)
-            XCTFail("the queue is exhausted; the start must fail rather than hang")
-        } catch is CancellationError {
-            // The fake queue throws CancellationError when empty: the actor accepted a new start.
-        }
+        try await capture.startCapture(sessionDirectory: next)
+        XCTAssertTrue(settled.wasStarted, "the actor must accept a new start once cancel finishes")
+        await capture.cancelCapture()
+        XCTAssertEqual(settled.stopCount, 1)
     }
 
     private final class InputQueue: @unchecked Sendable {

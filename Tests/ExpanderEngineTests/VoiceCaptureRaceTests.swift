@@ -714,6 +714,88 @@ final class VoiceCaptureRaceTests: XCTestCase {
         _ = await coordinator.cancelSession()
     }
 
+    func testCoordinatorCancelDuringRebuildAllowsImmediateReplacementSession() async throws {
+        let first = try FakeCaptureInput()
+        let failingRebuild = try FakeCaptureInput()
+        failingRebuild.failStart = true
+        let replacement = try FakeCaptureInput()
+
+        final class InputQueue: @unchecked Sendable {
+            private let lock = NSLock()
+            private var remaining: [FakeCaptureInput]
+
+            init(_ inputs: [FakeCaptureInput]) {
+                remaining = inputs
+            }
+
+            func next() throws -> any CaptureInput {
+                try lock.withLock {
+                    guard !remaining.isEmpty else {
+                        throw VoiceFailure(
+                            stage: .audioCapture,
+                            code: .noMicrophone,
+                            redactedDetail: "fake: no more inputs"
+                        )
+                    }
+                    return remaining.removeFirst()
+                }
+            }
+        }
+
+        let queue = InputQueue([first, failingRebuild, replacement])
+        let retryGate = SuspensionGate()
+        let rebuildSuspended = expectation(description: "rebuild suspended in input retry")
+        let reportedSuspension = LockedFlag()
+        let capture = DurableVoiceCapture(
+            makeInput: { try queue.next() },
+            hasInputDevice: { true },
+            waitBeforeInputRetry: { _ in
+                if reportedSuspension.markIfUnset() {
+                    rebuildSuspended.fulfill()
+                }
+                await retryGate.wait()
+            }
+        )
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceCoordinatorRebuildCancel_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = VoiceSessionCoordinator(
+            capture: capture,
+            store: VoiceSessionStore(baseDirectory: directory)
+        )
+
+        try await coordinator.startSession(
+            snapshot: makeSnapshot(generation: SessionGeneration(rawValue: 1)),
+            mode: .handsFree,
+            enableLiveRecognition: false
+        )
+        XCTAssertTrue(first.wasStarted)
+        try first.deliver(chunks: 2)
+
+        first.simulateDeviceChange()
+        await fulfillment(of: [rebuildSuspended], timeout: 10)
+
+        let cancelTask = Task { await coordinator.cancelSession() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await retryGate.open()
+        let cancelAccepted = await cancelTask.value
+        XCTAssertTrue(cancelAccepted)
+
+        try await coordinator.startSession(
+            snapshot: makeSnapshot(generation: SessionGeneration(rawValue: 2)),
+            mode: .handsFree,
+            enableLiveRecognition: false
+        )
+        XCTAssertTrue(replacement.wasStarted, "replacement session must open a fresh input")
+        try replacement.deliver(chunks: 3)
+
+        let artifact = try await capture.stopCapture()
+        XCTAssertEqual(artifact.frameCount, 3 * 1_600)
+        _ = await coordinator.cancelSession()
+    }
+
     /// The arm command is asynchronous because the watchdog is a separate actor. Terminal cleanup
     /// can retire the session while that actor hop is delayed; the late arm must observe retirement
     /// and leave no deadline behind for the dead generation.

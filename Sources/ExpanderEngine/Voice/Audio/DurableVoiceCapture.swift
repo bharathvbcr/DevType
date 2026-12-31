@@ -46,14 +46,16 @@ public actor DurableVoiceCapture {
     /// True while `stopCapture` owns the session across its awaits; start, cancel and a device
     /// rebuild must not take the writer out from under it.
     private var stopping = false
-    /// A device rebuild in flight. `stopCapture` joins it; `cancelCapture` (which cannot await)
-    /// leaves the teardown to it.
+    /// A device rebuild in flight. `stopCapture` and `cancelCapture` join it before touching the
+    /// session.
     private var rebuildTask: Task<Void, Never>?
     private var cancelRequestedDuringRebuild = false
     /// True while `startCapture` waits out a device that is still settling; a cancel in that
     /// window is honoured when the start resumes.
     private var starting = false
     private var cancelRequestedDuringStart = false
+    /// Continuations awaiting an in-flight start, stop, or rebuild transition to finish.
+    private var lifecycleWaiters: [CheckedContinuation<Void, Never>] = []
 
     private let makeInput: @Sendable () throws -> any CaptureInput
     private let hasInputDevice: @Sendable () -> Bool
@@ -76,7 +78,7 @@ public actor DurableVoiceCapture {
     /// above it (2.5× the documented 400 ms maximum tap period) the input sent nothing.
     static let minimumStallEvidenceSeconds: TimeInterval = 1
     private static let recordingSampleRate: Double = 16_000
-    /// `cancelCapture` cannot await, and the drain must still be joined. The drain queue never
+    /// Bounded timeout for joining the PCM drain queue on stop or cancel. The drain queue never
     /// takes this actor, so the bounded wait cannot deadlock the executor.
     public static let drainJoinTimeout: TimeInterval = 2
 
@@ -168,7 +170,6 @@ public actor DurableVoiceCapture {
     }
 
     public func startCapture(sessionDirectory: URL) async throws {
-        guard session == nil else { return }
         guard !stopping, rebuildTask == nil, !starting else {
             // The previous capture is still closing or another start is in flight. Opening
             // nothing while reporting success would leave the user speaking into no recording.
@@ -179,12 +180,17 @@ public actor DurableVoiceCapture {
                 redactedDetail: "The previous capture was still closing"
             )
         }
+        guard session == nil else { return }
 
         starting = true
         cancelRequestedDuringStart = false
         lastOutputRouteChangeAt = nil
         lastOutputRouteTransport = nil
-        defer { starting = false }
+        defer {
+            starting = false
+            cancelRequestedDuringStart = false
+            notifyLifecycleWaiters()
+        }
 
         let writer = try CAFSessionWriter(
             outputURL: sessionDirectory.appendingPathComponent("capture.caf"),
@@ -234,6 +240,7 @@ public actor DurableVoiceCapture {
             session = nil
             lastOutputRouteChangeAt = nil
             lastOutputRouteTransport = nil
+            notifyLifecycleWaiters()
         }
 
         if let segment = current.segment {
@@ -294,17 +301,24 @@ public actor DurableVoiceCapture {
         )
     }
 
-    public func cancelCapture() {
-        if stopping { return }
-        if starting {
-            cancelRequestedDuringStart = true
-            return
-        }
-        if rebuildTask != nil {
-            // The rebuild is joining the old drain; it tears the session down when it resumes
-            // instead of opening the new device.
-            cancelRequestedDuringRebuild = true
-            return
+    public func cancelCapture() async {
+        while stopping || starting || rebuildTask != nil {
+            if starting {
+                cancelRequestedDuringStart = true
+                await waitForLifecycleTransition()
+                continue
+            }
+            if let activeRebuild = rebuildTask {
+                // Cancel the rebuild task and wait for its teardown to close the prior session.
+                cancelRequestedDuringRebuild = true
+                activeRebuild.cancel()
+                await activeRebuild.value
+                continue
+            }
+            if stopping {
+                await waitForLifecycleTransition()
+                continue
+            }
         }
         guard let current = session else { return }
         session = nil
@@ -322,6 +336,21 @@ public actor DurableVoiceCapture {
         Self.finalizeQuietly(current.writer, context: "cancelled capture")
     }
 
+    private func waitForLifecycleTransition() async {
+        await withCheckedContinuation { continuation in
+            lifecycleWaiters.append(continuation)
+        }
+    }
+
+    private func notifyLifecycleWaiters() {
+        guard !lifecycleWaiters.isEmpty else { return }
+        let waiters = lifecycleWaiters
+        lifecycleWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
     // MARK: - Segments
 
     /// Waits between attempts to open an input. Verified on macOS 27.0.1: an engine started
@@ -336,8 +365,14 @@ public actor DurableVoiceCapture {
     private func openInput(writer: CAFSessionWriter) async throws -> Segment {
         var lastError: Error?
         for attempt in 0...Self.inputOpenRetryDelaysNanoseconds.count {
+            if cancelRequestedDuringStart || cancelRequestedDuringRebuild {
+                throw CancellationError()
+            }
             if attempt > 0 {
                 try await waitBeforeInputRetry(Self.inputOpenRetryDelaysNanoseconds[attempt - 1])
+                if cancelRequestedDuringStart || cancelRequestedDuringRebuild {
+                    throw CancellationError()
+                }
             }
             do {
                 let input = try makeInput()
@@ -349,6 +384,9 @@ public actor DurableVoiceCapture {
                 DevTypeLog.voice.error(
                     "[Voice] could not open the input attempt=\(attempt + 1, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
                 )
+                if cancelRequestedDuringStart || cancelRequestedDuringRebuild {
+                    throw CancellationError()
+                }
             }
         }
         throw lastError ?? CancellationError()
@@ -497,7 +535,11 @@ public actor DurableVoiceCapture {
         detectedAt: Double,
         coalesceWithOutputChange: Bool
     ) async {
-        defer { rebuildTask = nil }
+        defer {
+            rebuildTask = nil
+            cancelRequestedDuringRebuild = false
+            notifyLifecycleWaiters()
+        }
         let reopenStart = DispatchTime.now().uptimeNanoseconds
         let previous = await retire(old)
         guard let current = session else { return }
@@ -505,6 +547,8 @@ public actor DurableVoiceCapture {
         if cancelRequestedDuringRebuild {
             cancelRequestedDuringRebuild = false
             session = nil
+            lastOutputRouteChangeAt = nil
+            lastOutputRouteTransport = nil
             Self.finalizeQuietly(current.writer, context: "capture cancelled during device rebuild")
             return
         }
@@ -515,6 +559,8 @@ public actor DurableVoiceCapture {
             if cancelRequestedDuringRebuild {
                 cancelRequestedDuringRebuild = false
                 session = nil
+                lastOutputRouteChangeAt = nil
+                lastOutputRouteTransport = nil
                 Self.finalizeQuietly(
                     currentAfterSettle.writer,
                     context: "capture cancelled during route coalesce"
@@ -538,6 +584,8 @@ public actor DurableVoiceCapture {
                 segment.input.stop()
                 _ = segment.drain.stopAndJoin(timeout: Self.drainJoinTimeout)
                 session = nil
+                lastOutputRouteChangeAt = nil
+                lastOutputRouteTransport = nil
                 Self.finalizeQuietly(updated.writer, context: "capture cancelled during device rebuild")
                 return
             }
@@ -556,6 +604,19 @@ public actor DurableVoiceCapture {
                 "[Voice] reopened input after device change attempt=\(attempt, privacy: .public) reopenMs=\(reopenMs, privacy: .public) format=\(segment.formatSummary, privacy: .public)"
             )
         } catch {
+            if cancelRequestedDuringRebuild {
+                cancelRequestedDuringRebuild = false
+                if let cancelledSession = session {
+                    session = nil
+                    lastOutputRouteChangeAt = nil
+                    lastOutputRouteTransport = nil
+                    Self.finalizeQuietly(
+                        cancelledSession.writer,
+                        context: "capture cancelled during device rebuild"
+                    )
+                }
+                return
+            }
             // Nothing to record into: the session stops and delivers what was heard.
             session?.interruption = .deviceChanged
             VoiceDiagnosticsRecorder.shared.record(
