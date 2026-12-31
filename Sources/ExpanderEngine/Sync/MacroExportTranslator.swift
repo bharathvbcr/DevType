@@ -466,6 +466,13 @@ public enum MacroExportTranslator {
                     ))
                     formLayoutParts.append("\(name.isEmpty ? fieldName : name): [[\(fieldName)]]")
                     output += "{{\(rootName).\(fieldName)}}"
+                case .fillDate:
+                    output += reconstructPercentToken(token)
+                    losses.append(ExportMacroLoss(
+                        kind: .fillIn,
+                        macroName: "%filldate",
+                        snippetTrigger: snippetTrigger
+                    ))
                 case .fillPopup(let name, let options, let defaultValue, _):
                     guard !options.isEmpty else {
                         output += reconstructPercentToken(token)
@@ -709,6 +716,13 @@ public enum MacroExportTranslator {
                     output += "%key:\(keyName)%"
                 case .fillText, .fillArea, .fillPopup, .fillPartStart, .fillPartEnd:
                     output += reconstructPercentToken(token)
+                case .fillDate:
+                    output += reconstructPercentToken(token)
+                    losses.append(ExportMacroLoss(
+                        kind: .fillIn,
+                        macroName: "%filldate",
+                        snippetTrigger: snippetTrigger
+                    ))
                 case .date(let format):
                     appendTEDate(spec: format)
                 case .dateOffset(let spec):
@@ -1000,6 +1014,13 @@ public enum MacroExportTranslator {
                     appendRaycastArgument(name: name, defaultValue: defaultValue)
                 case .fillPopup(let name, let options, let defaultValue, _):
                     appendRaycastArgument(name: name, defaultValue: defaultValue, options: options)
+                case .fillDate:
+                    output += reconstructPercentToken(token)
+                    losses.append(ExportMacroLoss(
+                        kind: .fillIn,
+                        macroName: "%filldate",
+                        snippetTrigger: snippetTrigger
+                    ))
                 case .snippet(let abbreviation):
                     output += "{snippet name=\"\(escapeDoubleQuotes(abbreviation))\"}"
                 case .fillPartStart, .fillPartEnd:
@@ -1250,7 +1271,7 @@ public enum MacroExportTranslator {
                     appendAlfredRandom(spec: spec, rawLiteral: reconstructPercentToken(token))
                 case .snippet(let abbreviation):
                     output += "{snippet:\(abbreviation)}"
-                case .fillText, .fillArea, .fillPopup:
+                case .fillText, .fillArea, .fillPopup, .fillDate:
                     output += reconstructPercentToken(token)
                     losses.append(ExportMacroLoss(
                         kind: .fillIn,
@@ -1447,7 +1468,7 @@ public enum MacroExportTranslator {
             return ExportMacroLoss(kind: .selection, macroName: "%selection", snippetTrigger: snippetTrigger)
         case .date, .textExpanderDateToken, .dateOffset:
             return ExportMacroLoss(kind: .date, macroName: "%date", snippetTrigger: snippetTrigger)
-        case .fillText, .fillArea, .fillPopup:
+        case .fillText, .fillArea, .fillPopup, .fillDate:
             return ExportMacroLoss(kind: .fillIn, macroName: percentFillInMacroName(token), snippetTrigger: snippetTrigger)
         case .fillPartStart:
             return ExportMacroLoss(kind: .fillPart, macroName: "%fillpart", snippetTrigger: snippetTrigger)
@@ -1544,6 +1565,13 @@ public enum MacroExportTranslator {
                 defaultValue: defaultValue,
                 rememberLastValue: remember
             )
+        case .fillDate(let name, let format, let defaultValue, let remember):
+            return FillInBuilder.fillDate(
+                name: name,
+                format: format,
+                defaultValue: defaultValue,
+                rememberLastValue: remember
+            )
         case .fillPartStart(let name, let defaultOn, let remember):
             var body = "name=\(name)"
             if remember { body += ":remember=yes" }
@@ -1623,6 +1651,7 @@ public enum MacroExportTranslator {
         switch token {
         case .fillText: return "%filltext"
         case .fillArea: return "%fillarea"
+        case .fillDate: return "%filldate"
         case .fillPopup: return "%fillpopup"
         default: return "%fillin"
         }

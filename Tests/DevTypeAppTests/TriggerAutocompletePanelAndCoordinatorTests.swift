@@ -288,23 +288,32 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
     }
 
     func testProactiveCompletionCoordinatorIsSuppressedWhileTriggerAutocompleteIsActive() {
-        var autocompleteActive = true
-        var presentedCount = 0
+        let autocompleteActive = LockedValue(true)
+        let contextBuilds = LockedValue(0)
         let proactive = ProactiveCompletionCoordinator(
+            assembler: ProactiveCompletionContextAssembler(axPrefixReader: { _ in nil }),
+            snippetsProvider: {
+                contextBuilds.update { $0 += 1 }
+                return []
+            },
             caretBoundsProvider: { _ in nil },
-            presentChip: { _, _ in presentedCount += 1 },
+            presentChip: { _, _ in XCTFail("no completion was generated") },
             dismissChip: {},
-            isSuppressedByTriggerAutocomplete: { autocompleteActive }
+            isSuppressedByTriggerAutocomplete: { autocompleteActive.value }
+        )
+        // A blank tail stops an unsuppressed trigger before it reaches a model.
+        let request = ProactiveCompletionScheduleRequest(
+            generation: 1,
+            typedTail: "",
+            frontmostContext: EventTapEngine.FrontmostContext(bundleID: nil, processID: nil)
         )
 
-        proactive.stageSuggestionForTesting("world", prefix: "Hello ", sourcePID: 42)
-        XCTAssertTrue(proactive.isChipVisible)
+        proactive.handleScheduledTrigger(request)
+        XCTAssertEqual(contextBuilds.value, 0)
 
-        proactive.dismiss()
-        XCTAssertFalse(proactive.isChipVisible)
-        XCTAssertEqual(presentedCount, 0)
-        autocompleteActive = false
-        XCTAssertFalse(autocompleteActive)
+        autocompleteActive.update { $0 = false }
+        proactive.handleScheduledTrigger(request)
+        XCTAssertEqual(contextBuilds.value, 1)
     }
 
     @MainActor
@@ -339,5 +348,22 @@ final class TriggerAutocompletePanelAndCoordinatorTests: XCTestCase {
         let session = overlay.present(kind: .inlineSearch, panel: panel)
         XCTAssertFalse(shared.isActive, "Opening a modal interactive overlay must dismiss trigger autocomplete")
         overlay.dismiss(sessionID: session.id, kind: .inlineSearch)
+    }
+}
+
+private final class LockedValue<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) {
+        stored = value
+    }
+
+    var value: Value {
+        lock.withLock { stored }
+    }
+
+    func update(_ body: (inout Value) -> Void) {
+        lock.withLock { body(&stored) }
     }
 }

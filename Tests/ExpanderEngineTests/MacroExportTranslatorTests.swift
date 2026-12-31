@@ -51,6 +51,24 @@ final class MacroExportTranslatorTests: XCTestCase {
         XCTAssertEqual(StrftimeDateFormatConverter.formatDateOffset(try offset("-2w"), uppercaseUnits: true), "-2W")
     }
 
+    // MARK: - Date-picker fill-ins
+
+    func testDatePickerFillInIsKeptAndReportedByEveryTarget() {
+        let token = "%filldate:name=Due:format=HH:mm:default=+7d%"
+        let targets: [ExportMacroTarget] = [
+            .espanso, .textExpander, .raycast, .alfred, .csv, .tsv, .macOSTextReplacement
+        ]
+        for target in targets {
+            let result = MacroExportTranslator.translate("By \(token).", for: target, snippetTrigger: ";due")
+            XCTAssertTrue(result.text.contains(token), "\(target): \(result.text)")
+            XCTAssertEqual(
+                result.losses,
+                [ExportMacroLoss(kind: .fillIn, macroName: "%filldate", snippetTrigger: ";due")],
+                "\(target)"
+            )
+        }
+    }
+
     // MARK: - Espanso Translation
 
     func testEspansoTranslatesSupportedMacrosAndEmitsNativeVars() {
