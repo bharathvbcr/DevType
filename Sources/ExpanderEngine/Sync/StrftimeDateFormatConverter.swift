@@ -132,6 +132,18 @@ enum StrftimeDateFormatConverter {
                     index = strftime.index(after: next)
                     continue
                 }
+                if code == "-" {
+                    let afterFlag = strftime.index(after: next)
+                    if afterFlag < strftime.endIndex {
+                        let flagged = strftime[afterFlag]
+                        if let unpadded = unpaddedStrftimeFlagCodes[flagged] {
+                            flushLiteral()
+                            result += unpadded
+                            index = strftime.index(after: afterFlag)
+                            continue
+                        }
+                    }
+                }
                 if let mapped = textExpanderOneCharCodes[code] ?? extraStrftimeOneCharCodes[code] {
                     flushLiteral()
                     result += mapped
@@ -147,6 +159,200 @@ enum StrftimeDateFormatConverter {
         }
         flushLiteral()
         return result
+    }
+
+    // MARK: - Reverse Mapping (UTS #35 → strftime / TextExpander)
+
+    enum ExportDialect: Equatable, Sendable {
+        case espanso
+        case textExpander
+    }
+
+    struct ReverseFormatResult: Equatable, Sendable {
+        let pattern: String
+        let isExact: Bool
+    }
+
+    /// Flagged POSIX/chrono `%-` unpadded directives (`%-m`, `%-d`, `%-H`, `%-I`).
+    private static let unpaddedStrftimeFlagCodes: [Character: String] = [
+        "m": "M",
+        "d": "d",
+        "H": "H",
+        "I": "h"
+    ]
+
+    /// Resolves a DevType `DateFormatLibrary` preset name to a concrete UTS #35 pattern,
+    /// or returns the input unchanged when it is already a raw UTS #35 pattern.
+    static func resolvePresetToUTS35(_ spec: String) -> (pattern: String, isApproximate: Bool) {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ("MMM d, yyyy", true)
+        }
+        switch trimmed.lowercased() {
+        case "us": return ("MM/dd/yyyy", false)
+        case "uslong": return ("MMMM d, yyyy", false)
+        case "iso": return ("yyyy-MM-dd", false)
+        case "eu": return ("dd/MM/yyyy", false)
+        case "time24": return ("HH:mm", false)
+        case "weekday": return ("EEEE", false)
+        case "monthyear": return ("MMMM yyyy", false)
+        case "day": return ("dd", false)
+        case "year": return ("yyyy", false)
+        case "full": return ("EEEE, MMMM d, yyyy", true)
+        case "long": return ("MMMM d, yyyy", true)
+        case "medium": return ("MMM d, yyyy", true)
+        case "short": return ("M/d/yy", true)
+        case "datetime": return ("MMM d, yyyy, h:mm a", true)
+        case "time": return ("h:mm:ss a", true)
+        case "timeshort": return ("h:mm a", true)
+        default: return (trimmed, false)
+        }
+    }
+
+    /// Converts a UTS #35 `DateFormatter` pattern into an Espanso `strftime` or
+    /// TextExpander `%` token string.
+    ///
+    /// Single-quoted literals (`'at'`, `''`) are unquoted; unrecognized unquoted ASCII
+    /// pattern letters are kept verbatim with `isExact = false`.
+    static func convertDateFormatToStrftime(
+        _ pattern: String,
+        dialect: ExportDialect
+    ) -> ReverseFormatResult {
+        var result = ""
+        result.reserveCapacity(pattern.count)
+        var isExact = true
+        var index = pattern.startIndex
+
+        while index < pattern.endIndex {
+            let ch = pattern[index]
+
+            // Single-quoted UTS #35 literal text (`'...'` with `''` escaping `'`).
+            if ch == "'" {
+                let next = pattern.index(after: index)
+                if next < pattern.endIndex, pattern[next] == "'" {
+                    result.append("'")
+                    index = pattern.index(after: next)
+                    continue
+                }
+                index = next
+                while index < pattern.endIndex {
+                    if pattern[index] == "'" {
+                        let afterQuote = pattern.index(after: index)
+                        if afterQuote < pattern.endIndex, pattern[afterQuote] == "'" {
+                            result.append("'")
+                            index = pattern.index(after: afterQuote)
+                            continue
+                        }
+                        index = afterQuote
+                        break
+                    }
+                    let lit = pattern[index]
+                    if lit == "%", dialect == .espanso {
+                        result += "%%"
+                    } else {
+                        result.append(lit)
+                    }
+                    index = pattern.index(after: index)
+                }
+                continue
+            }
+
+            if isASCIIPatternLetter(ch) {
+                var runEnd = pattern.index(after: index)
+                while runEnd < pattern.endIndex, pattern[runEnd] == ch {
+                    runEnd = pattern.index(after: runEnd)
+                }
+                let run = String(pattern[index..<runEnd])
+                if let mapped = mapUTS35Run(run, dialect: dialect) {
+                    result += mapped
+                } else {
+                    result += run
+                    isExact = false
+                }
+                index = runEnd
+                continue
+            }
+
+            if ch == "%", dialect == .espanso {
+                result += "%%"
+            } else {
+                result.append(ch)
+            }
+            index = pattern.index(after: index)
+        }
+
+        return ReverseFormatResult(pattern: result, isExact: isExact)
+    }
+
+    /// Converts a `DateOffset` into an Espanso integer `offset` in seconds.
+    /// Weeks, days, hours, minutes, and seconds are exact; years and months use 365d/30d approximations.
+    static func offsetSeconds(from offset: DateOffset) -> (seconds: Int, isExact: Bool) {
+        let exactPart = (offset.weeks * 604_800)
+            + (offset.days * 86_400)
+            + (offset.hours * 3_600)
+            + (offset.minutes * 60)
+            + offset.seconds
+        if offset.years == 0, offset.months == 0 {
+            return (exactPart, true)
+        }
+        let approxPart = (offset.years * 365 * 86_400) + (offset.months * 30 * 86_400)
+        return (exactPart + approxPart, false)
+    }
+
+    /// Formats a `DateOffset` back into compact `[+-]<N><unit>` notation.
+    static func formatDateOffset(_ offset: DateOffset, uppercaseUnits: Bool = false) -> String {
+        var parts: [String] = []
+        func append(_ value: Int, lower: String, upper: String) {
+            guard value != 0 else { return }
+            let sign = value > 0 ? "+" : "-"
+            let unit = uppercaseUnits ? upper : lower
+            parts.append("\(sign)\(abs(value))\(unit)")
+        }
+        append(offset.years, lower: "y", upper: "Y")
+        append(offset.months, lower: "M", upper: "M")
+        append(offset.weeks, lower: "w", upper: "W")
+        append(offset.days, lower: "d", upper: "D")
+        append(offset.hours, lower: "h", upper: "H")
+        append(offset.minutes, lower: "m", upper: "m")
+        append(offset.seconds, lower: "s", upper: "S")
+        return parts.joined()
+    }
+
+    private static func isASCIIPatternLetter(_ ch: Character) -> Bool {
+        (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z")
+    }
+
+    /// Espanso formats with chrono, where `%e`, `%k` and `%l` pad with a space; the `%-` forms do
+    /// not pad, like UTS #35 `d`, `H` and `h`. TextExpander's `%1d` is also a URL escape, so its
+    /// other unpadded day, `%e`, is used.
+    private static func mapUTS35Run(_ run: String, dialect: ExportDialect) -> String? {
+        switch run {
+        case "yyyy", "YYYY": return "%Y"
+        case "yy", "YY": return "%y"
+        case "MMMM", "LLLL": return "%B"
+        case "MMM", "LLL": return "%b"
+        case "MM", "LL": return "%m"
+        case "M", "L":
+            return dialect == .textExpander ? "%1m" : "%-m"
+        case "dd": return "%d"
+        case "d":
+            return dialect == .textExpander ? "%e" : "%-d"
+        case "EEEE", "cccc": return "%A"
+        case "EEE", "EE", "E", "ccc": return "%a"
+        case "HH": return "%H"
+        case "H":
+            return dialect == .textExpander ? "%1H" : "%-H"
+        case "hh": return "%I"
+        case "h":
+            return dialect == .textExpander ? "%1I" : "%-I"
+        case "mm": return "%M"
+        case "ss": return "%S"
+        case "a": return "%p"
+        case "zzz", "zz", "z": return "%Z"
+        case "Z", "ZZ", "ZZZ": return "%z"
+        case "DDD": return "%j"
+        default: return nil
+        }
     }
 }
 

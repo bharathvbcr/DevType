@@ -57,9 +57,10 @@ public enum CSVImporter {
             text.removeFirst()
         }
 
+        let delimiter: Character = url.pathExtension.lowercased() == "tsv" ? "\t" : ","
         let rows: [[String]]
         do {
-            rows = try parseRFC4180(text)
+            rows = try parseRFC4180(text, delimiter: delimiter)
         } catch {
             throw SnippetImporter.ImportError.malformedSource(url.path)
         }
@@ -377,9 +378,9 @@ public enum CSVImporter {
         ch == "\r\n" || ch == "\n" || ch == "\r"
     }
 
-    /// Parses RFC 4180 CSV text supporting quoted fields, doubled quotes (`""`),
+    /// Parses RFC 4180 CSV/TSV text supporting quoted fields, doubled quotes (`""`),
     /// multiline quoted values, and CRLF / LF / CR line endings.
-    static func parseRFC4180(_ input: String) throws -> [[String]] {
+    static func parseRFC4180(_ input: String, delimiter: Character = ",") throws -> [[String]] {
         var rows: [[String]] = []
         var currentRow: [String] = []
         var currentField = ""
@@ -400,10 +401,10 @@ public enum CSVImporter {
                     }
                     inQuotes = false
                     index = next
-                    // After closing quote, only comma, newline, or EOF is valid in RFC 4180.
+                    // After closing quote, only delimiter, newline, or EOF is valid in RFC 4180.
                     if index < input.endIndex {
                         let trailing = input[index]
-                        if trailing != "," && !isLineBreak(trailing) {
+                        if trailing != delimiter && !isLineBreak(trailing) {
                             throw ParseError.unexpectedCharacterAfterQuote
                         }
                     }
@@ -421,7 +422,7 @@ public enum CSVImporter {
                 continue
             }
 
-            if ch == "," {
+            if ch == delimiter {
                 currentRow.append(currentField)
                 currentField = ""
                 atFieldStart = true

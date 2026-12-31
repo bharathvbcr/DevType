@@ -603,6 +603,14 @@
 "export.json" = "DevType JSON";
 "export.espansoDirectory" = "Espanso 폴더 (그룹당 파일 1개)";
 "export.espansoDirectory.file" = "devtype-espanso-match";
+"export.textExpander" = "TextExpander (.textexpander)";
+"export.textExpander.file" = "devtype-textexpander.textexpander";
+"export.raycastJSON" = "Raycast JSON (.json)";
+"export.raycastJSON.file" = "devtype-raycast.json";
+"export.alfred" = "Alfred (.alfredsnippets)";
+"export.alfred.file" = "devtype-alfred.alfredsnippets";
+"export.tsv" = "TSV (탭으로 구분)";
+"export.tsv.file" = "devtype-snippets.tsv";
 "export.json.file" = "devtype-snippets.json";
 "export.message" = "내보낸 스니펫 라이브러리를 저장할 위치를 선택하세요.";
 "export.inprogress.title" = "내보내기가 이미 진행 중";
@@ -624,7 +632,12 @@
 "export.notice.espansoYAML" = "Espanso YAML에서는 리치 텍스트 서식, 이미지 파일, AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
 "export.notice.espansoDirectory" = "Espanso 폴더에서는 리치 텍스트 서식과 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
 "export.notice.csv" = "CSV에서는 리치 텍스트 서식, 이미지 파일과 AI 변환, Markdown 서식, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.tsv" = "TSV에서는 리치 텍스트 서식, 이미지 파일과 AI 변환, Markdown 서식, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.textExpander" = "TextExpander 내보내기에서는 리치 텍스트 서식, 이미지 파일, Markdown 서식 및 AI 변환과 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.raycastJSON" = "Raycast JSON에서는 리치 텍스트 서식, 이미지 파일, Markdown 서식 및 AI 변환, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
+"export.notice.alfred" = "Alfred 내보내기에서는 리치 텍스트 서식, 이미지 파일, Markdown 서식 및 AI 변환, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다. 손실 없이 내보내려면 DevType 아카이브(.devtypelib)를 사용하세요.";
 "export.notice.macOSTextReplacement" = "macOS 텍스트 대치에는 이미지, 리치 텍스트 서식과 AI 변환, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다.";
+"export.notice.untranslatableMacros" = "일부 동적 매크로는 이 형식으로 변환할 수 없어 일반 텍스트로 내보내집니다: %@.";
 "export.notice.encryptedSyncVault" = "이 내보내기에는 암호화된 비밀 보관함(secrets.syncvault)이 포함됩니다. 동기화 암호 없이는 열 수 없지만, 파일을 공유받는 사람은 암호화된 사본을 받게 됩니다. 의도하지 않았다면 공유하기 전에 패키지에서 secrets.syncvault를 삭제하세요.";
 "manager.snippet.new" = "새 스니펫";
 "manager.context.duplicate" = "복제";

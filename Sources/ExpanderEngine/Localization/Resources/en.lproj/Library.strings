@@ -628,6 +628,14 @@
 "export.json" = "DevType JSON";
 "export.espansoDirectory" = "Espanso Folder (one file per group)";
 "export.espansoDirectory.file" = "devtype-espanso-match";
+"export.textExpander" = "TextExpander (.textexpander)";
+"export.textExpander.file" = "devtype-textexpander.textexpander";
+"export.raycastJSON" = "Raycast JSON (.json)";
+"export.raycastJSON.file" = "devtype-raycast.json";
+"export.alfred" = "Alfred (.alfredsnippets)";
+"export.alfred.file" = "devtype-alfred.alfredsnippets";
+"export.tsv" = "TSV (Tab-Separated)";
+"export.tsv.file" = "devtype-snippets.tsv";
 "export.json.file" = "devtype-snippets.json";
 "export.message" = "Choose where to write the exported snippet library.";
 "export.inprogress.title" = "Export Already Running";
@@ -649,7 +657,12 @@
 "export.notice.espansoYAML" = "Espanso YAML omits rich-text formatting, image files, and DevType-only settings (such as AI transforms and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
 "export.notice.espansoDirectory" = "Espanso Folder omits rich-text formatting and DevType-only settings (such as AI transforms and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
 "export.notice.csv" = "CSV omits rich-text formatting, image files, and DevType-only settings (such as AI transforms, Markdown formatting, case propagation, and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.tsv" = "TSV omits rich-text formatting, image files, and DevType-only settings (such as AI transforms, Markdown formatting, case propagation, and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.textExpander" = "TextExpander export omits rich-text formatting, image files, Markdown styling, and DevType-only settings (such as AI transforms and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.raycastJSON" = "Raycast JSON omits rich-text formatting, image files, Markdown styling, and DevType-only settings (such as AI transforms, case propagation, and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
+"export.notice.alfred" = "Alfred export omits rich-text formatting, image files, Markdown styling, and DevType-only settings (such as AI transforms, case propagation, and group policies). Use DevType Archive (.devtypelib) for a lossless export.";
 "export.notice.macOSTextReplacement" = "macOS Text Replacements omits images, rich text formatting, and DevType-only settings such as AI transforms, case propagation, and group policies.";
+"export.notice.untranslatableMacros" = "Some dynamic macros cannot be translated for this format and are exported as literal text: %@.";
 "export.notice.encryptedSyncVault" = "This export includes your encrypted secret vault (secrets.syncvault). It can only be opened with your sync passphrase, but anyone you share the file with receives the encrypted copy; delete secrets.syncvault from the package before sharing it if that is not intended.";
 "manager.snippet.new" = "New Snippet";
 "manager.context.duplicate" = "Duplicate";
