@@ -31,6 +31,7 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
     private let caretBoundsProvider: @Sendable (pid_t?) -> CGRect?
     private let presentChip: @Sendable (String, CGRect?) -> Void
     private let dismissChip: @Sendable () -> Void
+    private let isSuppressedByTriggerAutocomplete: @Sendable () -> Bool
 
     /// Invoked on the main queue when the user accepts a full completion (`Tab`) or
     /// the next word (`Option+Right`).
@@ -43,12 +44,16 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
         repetitionHintsProvider: @escaping @Sendable () -> [String] = { [] },
         caretBoundsProvider: (@Sendable (pid_t?) -> CGRect?)? = nil,
         presentChip: (@Sendable (String, CGRect?) -> Void)? = nil,
-        dismissChip: (@Sendable () -> Void)? = nil
+        dismissChip: (@Sendable () -> Void)? = nil,
+        isSuppressedByTriggerAutocomplete: @escaping @Sendable () -> Bool = {
+            TriggerAutocompleteCoordinator.shared.isActive
+        }
     ) {
         self.router = router
         self.assembler = assembler
         self.snippetsProvider = snippetsProvider
         self.repetitionHintsProvider = repetitionHintsProvider
+        self.isSuppressedByTriggerAutocomplete = isSuppressedByTriggerAutocomplete
         self.caretBoundsProvider = caretBoundsProvider ?? { pid in
             let screenHeight: CGFloat
             if Thread.isMainThread {
@@ -101,6 +106,9 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
 
     /// Called off `TapRunLoopThread` when `ProactiveCompletionScheduler` fires after a pause.
     func handleScheduledTrigger(_ request: ProactiveCompletionScheduleRequest) {
+        guard !isSuppressedByTriggerAutocomplete() else {
+            return
+        }
         lock.withLock {
             state.generation = request.generation
         }
@@ -132,6 +140,7 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
 
             let isStillCurrent: Bool = self.lock.withLock {
                 guard self.state.generation == request.generation else { return false }
+                guard !self.isSuppressedByTriggerAutocomplete() else { return false }
                 self.state.suggestion = suggestion
                 self.state.prefix = context.effectivePrefix
                 self.state.sourcePID = targetPID
@@ -141,7 +150,9 @@ final class ProactiveCompletionCoordinator: @unchecked Sendable {
 
             let caretBounds = self.caretBoundsProvider(targetPID)
             let stillVisible: Bool = self.lock.withLock {
-                self.state.generation == request.generation && self.state.suggestion == suggestion
+                self.state.generation == request.generation
+                    && self.state.suggestion == suggestion
+                    && !self.isSuppressedByTriggerAutocomplete()
             }
             guard stillVisible else { return }
             self.presentChip(suggestion, caretBounds)

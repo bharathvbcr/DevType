@@ -384,3 +384,7 @@
 "palette.nav.secrets.detail" = "저장된 비밀번호, 토큰, 키 열기";
 "palette.command.createSecret" = "비밀 추가";
 "palette.command.createSecret.detail" = "비밀번호, 토큰 또는 키를 보관함에 저장";
+
+/* Inline Trigger Autocomplete */
+"autocomplete.panel.a11y" = "트리거 자동완성 제안";
+"autocomplete.panel.hint" = "↑↓ 이동 · %@ 선택 · Esc 닫기";

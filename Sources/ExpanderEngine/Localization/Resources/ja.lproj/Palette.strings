@@ -384,3 +384,7 @@
 "palette.nav.secrets.detail" = "保存したパスワード、トークン、キーを開く";
 "palette.command.createSecret" = "シークレットを追加";
 "palette.command.createSecret.detail" = "パスワード、トークン、キーを保管庫に保存";
+
+/* Inline Trigger Autocomplete */
+"autocomplete.panel.a11y" = "トリガー自動補完の候補";
+"autocomplete.panel.hint" = "↑↓ 移動 · %@ 確定 · Esc 閉じる";

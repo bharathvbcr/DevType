@@ -268,6 +268,7 @@ final class InteractiveOverlayCoordinator {
             previous.onSuperseded?()
         }
         PassiveCaretOverlayCoordinator.shared.dismiss(reason: .modalOverlayOpened)
+        TriggerAutocompleteCoordinator.shared.dismiss(reason: .modalOverlayOpened)
         InlineRewriteBarPanel.close()
 
         let resolvedMode = presentationMode ?? kind.defaultPresentationMode

@@ -1021,3 +1021,14 @@
 "prefs.subscriptions.interval.sixHours" = "6時間ごと";
 "prefs.subscriptions.interval.daily" = "毎日";
 "prefs.subscriptions.interval.weekly" = "毎週";
+"prefs.snippets.autocomplete.card" = "インライントリガー自動補完";
+"prefs.snippets.autocomplete.enable" = "トリガー入力中にカーソル付近へ補完ポップアップを表示";
+"prefs.snippets.autocomplete.minPrefix" = "最小プレフィックス長";
+"prefs.snippets.autocomplete.minPrefix.option" = "%d 文字";
+"prefs.snippets.autocomplete.minPrefix.defaultOption" = "%d 文字（デフォルト）";
+"prefs.snippets.autocomplete.acceptKey" = "確定キー";
+"prefs.snippets.autocomplete.acceptKey.tab" = "Tab";
+"prefs.snippets.autocomplete.acceptKey.return" = "Return";
+"prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab または Return";
+"prefs.snippets.autocomplete.numberShortcuts" = "⌘1–⌘9 で候補を直接確定する";
+"prefs.snippets.autocomplete.hint" = "入力中に一致するスニペットのトリガーを非アクティブなポップアップで表示します。セキュア入力中、ミュート中のアプリ、シークレットスニペットでは表示されません。";

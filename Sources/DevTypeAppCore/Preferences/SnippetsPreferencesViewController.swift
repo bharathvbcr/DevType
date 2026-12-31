@@ -88,6 +88,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let repetitionSwitch = NSSwitch()
     private let triggerConflictPickerSwitch = NSSwitch()
     var triggerConflictPickerSwitchForTesting: NSSwitch { triggerConflictPickerSwitch }
+    private let triggerAutocompleteEnabledSwitch = NSSwitch()
+    private let triggerAutocompleteMinPrefixPopup = DevTypeTheme.makePopUpButton()
+    private let triggerAutocompleteAcceptKeyPopup = DevTypeTheme.makePopUpButton()
+    private let triggerAutocompleteNumberShortcutsSwitch = NSSwitch()
+    var triggerAutocompleteEnabledSwitchForTesting: NSSwitch { triggerAutocompleteEnabledSwitch }
+    var triggerAutocompleteMinPrefixPopupForTesting: NSPopUpButton { triggerAutocompleteMinPrefixPopup }
+    var triggerAutocompleteAcceptKeyPopupForTesting: NSPopUpButton { triggerAutocompleteAcceptKeyPopup }
+    var triggerAutocompleteNumberShortcutsSwitchForTesting: NSSwitch { triggerAutocompleteNumberShortcutsSwitch }
+    private static let autocompleteMinPrefixOptions: [Int] = [1, 2, 3, 4, 5, 6]
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -402,17 +411,21 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             views: [conflictPickerRow, conflictPickerHint, conflictsLabel, conflictButtons]
         )
 
+        let autocompleteCard = buildTriggerAutocompleteCard()
+
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(mountedCard)
         stack.addArrangedSubview(remoteSubscriptionsCard)
         stack.addArrangedSubview(repetitionCard)
+        stack.addArrangedSubview(autocompleteCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, mountedCard, remoteSubscriptionsCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, remoteSubscriptionsCard, repetitionCard, autocompleteCard, conflictCard], to: stack)
     }
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
+        refreshTriggerAutocompleteCard()
         refreshScriptMacrosCard()
         refreshSecretProtectionControls()
         refreshSecretCount()
@@ -2766,6 +2779,176 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// off revokes consent and forgets everything rather than merely pausing.
     @objc private func triggerConflictPickerChanged() {
         EventTapEngine.isTriggerConflictPickerEnabled = triggerConflictPickerSwitch.state == .on
+    }
+
+    // MARK: - Inline Trigger Autocomplete
+
+    private func buildTriggerAutocompleteCard() -> NSView {
+        let card = makeCard(
+            title: loc.s("prefs.snippets.autocomplete.card"),
+            symbol: "text.badge.checkmark"
+        )
+
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.snippets.autocomplete.enable"),
+            toggle: triggerAutocompleteEnabledSwitch,
+            action: #selector(triggerAutocompleteEnabledChanged)
+        )
+
+        triggerAutocompleteMinPrefixPopup.removeAllItems()
+        for length in Self.autocompleteMinPrefixOptions {
+            let title = length == TriggerAutocompletePreferences.defaultMinPrefixLength
+                ? loc.s("prefs.snippets.autocomplete.minPrefix.defaultOption", length)
+                : loc.s("prefs.snippets.autocomplete.minPrefix.option", length)
+            triggerAutocompleteMinPrefixPopup.addItem(withTitle: title)
+            triggerAutocompleteMinPrefixPopup.lastItem?.representedObject = length
+        }
+        triggerAutocompleteMinPrefixPopup.target = self
+        triggerAutocompleteMinPrefixPopup.action = #selector(triggerAutocompleteMinPrefixChanged)
+        triggerAutocompleteMinPrefixPopup.setAccessibilityLabel(loc.s("prefs.snippets.autocomplete.minPrefix"))
+        triggerAutocompleteMinPrefixPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let minPrefixLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.minPrefix"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        minPrefixLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let minPrefixRow = PreferenceRowView()
+        minPrefixRow.translatesAutoresizingMaskIntoConstraints = false
+        minPrefixRow.addSubview(minPrefixLabel)
+        minPrefixRow.addSubview(triggerAutocompleteMinPrefixPopup)
+        NSLayoutConstraint.activate([
+            minPrefixLabel.leadingAnchor.constraint(equalTo: minPrefixRow.leadingAnchor),
+            minPrefixLabel.centerYAnchor.constraint(equalTo: minPrefixRow.centerYAnchor),
+            triggerAutocompleteMinPrefixPopup.leadingAnchor.constraint(
+                greaterThanOrEqualTo: minPrefixLabel.trailingAnchor,
+                constant: 12
+            ),
+            triggerAutocompleteMinPrefixPopup.trailingAnchor.constraint(equalTo: minPrefixRow.trailingAnchor),
+            triggerAutocompleteMinPrefixPopup.topAnchor.constraint(equalTo: minPrefixRow.topAnchor),
+            triggerAutocompleteMinPrefixPopup.bottomAnchor.constraint(equalTo: minPrefixRow.bottomAnchor)
+        ])
+
+        triggerAutocompleteAcceptKeyPopup.removeAllItems()
+        for option in TriggerAutocompleteAcceptKey.allCases {
+            let title: String
+            switch option {
+            case .tab:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.tab")
+            case .returnKey:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.return")
+            case .tabOrReturn:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.tabOrReturn")
+            }
+            triggerAutocompleteAcceptKeyPopup.addItem(withTitle: title)
+            triggerAutocompleteAcceptKeyPopup.lastItem?.representedObject = option.rawValue
+        }
+        triggerAutocompleteAcceptKeyPopup.target = self
+        triggerAutocompleteAcceptKeyPopup.action = #selector(triggerAutocompleteAcceptKeyChanged)
+        triggerAutocompleteAcceptKeyPopup.setAccessibilityLabel(loc.s("prefs.snippets.autocomplete.acceptKey"))
+        triggerAutocompleteAcceptKeyPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let acceptKeyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.acceptKey"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        acceptKeyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let acceptKeyRow = PreferenceRowView()
+        acceptKeyRow.translatesAutoresizingMaskIntoConstraints = false
+        acceptKeyRow.addSubview(acceptKeyLabel)
+        acceptKeyRow.addSubview(triggerAutocompleteAcceptKeyPopup)
+        NSLayoutConstraint.activate([
+            acceptKeyLabel.leadingAnchor.constraint(equalTo: acceptKeyRow.leadingAnchor),
+            acceptKeyLabel.centerYAnchor.constraint(equalTo: acceptKeyRow.centerYAnchor),
+            triggerAutocompleteAcceptKeyPopup.leadingAnchor.constraint(
+                greaterThanOrEqualTo: acceptKeyLabel.trailingAnchor,
+                constant: 12
+            ),
+            triggerAutocompleteAcceptKeyPopup.trailingAnchor.constraint(equalTo: acceptKeyRow.trailingAnchor),
+            triggerAutocompleteAcceptKeyPopup.topAnchor.constraint(equalTo: acceptKeyRow.topAnchor),
+            triggerAutocompleteAcceptKeyPopup.bottomAnchor.constraint(equalTo: acceptKeyRow.bottomAnchor)
+        ])
+
+        let numberShortcutsRow = makeToggleRow(
+            title: loc.s("prefs.snippets.autocomplete.numberShortcuts"),
+            toggle: triggerAutocompleteNumberShortcutsSwitch,
+            action: #selector(triggerAutocompleteNumberShortcutsChanged)
+        )
+
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshTriggerAutocompleteCard()
+        stackInCard(card, views: [enableRow, minPrefixRow, acceptKeyRow, numberShortcutsRow, note])
+        return card
+    }
+
+    private func refreshTriggerAutocompleteCard() {
+        let enabled = TriggerAutocompletePreferences.storedEnabled(defaults: defaults)
+        triggerAutocompleteEnabledSwitch.state = enabled ? .on : .off
+        triggerAutocompleteMinPrefixPopup.isEnabled = enabled
+        triggerAutocompleteAcceptKeyPopup.isEnabled = enabled
+        triggerAutocompleteNumberShortcutsSwitch.isEnabled = enabled
+        triggerAutocompleteNumberShortcutsSwitch.state =
+            TriggerAutocompletePreferences.storedNumberShortcutsEnabled(defaults: defaults) ? .on : .off
+
+        let currentMin = TriggerAutocompletePreferences.storedMinPrefixLength(defaults: defaults)
+        if let idx = Self.autocompleteMinPrefixOptions.firstIndex(of: currentMin) {
+            triggerAutocompleteMinPrefixPopup.selectItem(at: idx)
+        } else if let defaultIdx = Self.autocompleteMinPrefixOptions.firstIndex(
+            of: TriggerAutocompletePreferences.defaultMinPrefixLength
+        ) {
+            triggerAutocompleteMinPrefixPopup.selectItem(at: defaultIdx)
+        }
+
+        let currentAcceptKey = TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults)
+        if let idx = TriggerAutocompleteAcceptKey.allCases.firstIndex(of: currentAcceptKey) {
+            triggerAutocompleteAcceptKeyPopup.selectItem(at: idx)
+        }
+    }
+
+    @objc private func triggerAutocompleteEnabledChanged() {
+        let enabled = triggerAutocompleteEnabledSwitch.state == .on
+        TriggerAutocompletePreferences.setEnabled(enabled, defaults: defaults)
+        if !enabled {
+            TriggerAutocompleteCoordinator.shared.dismiss(reason: .disabled)
+        }
+        refreshTriggerAutocompleteCard()
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteMinPrefixChanged() {
+        guard let length = triggerAutocompleteMinPrefixPopup.selectedItem?.representedObject as? Int else {
+            return
+        }
+        TriggerAutocompletePreferences.setMinPrefixLength(length, defaults: defaults)
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteAcceptKeyChanged() {
+        guard let raw = triggerAutocompleteAcceptKeyPopup.selectedItem?.representedObject as? String,
+              let key = TriggerAutocompleteAcceptKey(rawValue: raw) else {
+            return
+        }
+        TriggerAutocompletePreferences.setAcceptKey(key, defaults: defaults)
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteNumberShortcutsChanged() {
+        TriggerAutocompletePreferences.setNumberShortcutsEnabled(
+            triggerAutocompleteNumberShortcutsSwitch.state == .on,
+            defaults: defaults
+        )
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc private func repetitionChanged() {
