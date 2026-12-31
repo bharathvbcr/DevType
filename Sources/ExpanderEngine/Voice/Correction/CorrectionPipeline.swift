@@ -26,12 +26,27 @@ public enum CorrectionPipeline {
             )
         }
 
-        let spans = ProtectedSpanExtractor.extract(from: rawTranscript.text, dictionaryTerms: vocabulary.terms)
+        let shouldApplyDictionary = policy.tone != .exact && !vocabulary.replacements.isEmpty
+        let normalizedText: String
+        if shouldApplyDictionary {
+            normalizedText = CustomDictionaryApplier.apply(
+                in: rawTranscript.text,
+                vocabulary: vocabulary,
+                preserveProtectedSpans: policy.preserveProtectedSpans
+            )
+        } else {
+            normalizedText = rawTranscript.text
+        }
+
+        let dictionaryTerms = shouldApplyDictionary
+            ? vocabulary.terms + vocabulary.replacements.values.sorted()
+            : vocabulary.terms
+        let spans = ProtectedSpanExtractor.extract(from: normalizedText, dictionaryTerms: dictionaryTerms)
 
         let request = CorrectionRequest(
             sessionID: sessionID,
             generation: generation,
-            rawTranscript: rawTranscript.text,
+            rawTranscript: normalizedText,
             locale: Locale(identifier: rawTranscript.localeIdentifier),
             dictationLanguage: dictationLanguage,
             policy: policy,
@@ -41,10 +56,53 @@ public enum CorrectionPipeline {
             privacyRoute: privacyRoute
         )
 
+        let validationBaseline: RawTranscript
+        if normalizedText == rawTranscript.text {
+            validationBaseline = rawTranscript
+        } else {
+            validationBaseline = RawTranscript(
+                text: normalizedText,
+                localeIdentifier: rawTranscript.localeIdentifier,
+                confidence: rawTranscript.confidence,
+                providerID: rawTranscript.providerID,
+                modelVersion: rawTranscript.modelVersion,
+                latencyMs: rawTranscript.latencyMs,
+                audioSHA256: rawTranscript.audioSHA256,
+                isFinal: rawTranscript.isFinal
+            )
+        }
+
         do {
-            let candidate = try await corrector.correct(request)
-            let outcome = validator?(candidate, rawTranscript, policy, spans)
-                ?? CorrectionValidator.validate(candidate: candidate, raw: rawTranscript, policy: policy, protectedSpans: spans)
+            let rawCandidate = try await corrector.correct(request)
+            let candidate: CorrectionCandidate
+            if shouldApplyDictionary {
+                let postProcessedText = CustomDictionaryApplier.apply(
+                    in: rawCandidate.text,
+                    vocabulary: vocabulary,
+                    preserveProtectedSpans: policy.preserveProtectedSpans
+                )
+                if postProcessedText == rawCandidate.text {
+                    candidate = rawCandidate
+                } else {
+                    candidate = CorrectionCandidate(
+                        text: postProcessedText,
+                        providerID: rawCandidate.providerID,
+                        modelVersion: rawCandidate.modelVersion,
+                        edits: rawCandidate.edits,
+                        latencyMs: rawCandidate.latencyMs,
+                        promptVersion: rawCandidate.promptVersion,
+                        refusalDetected: rawCandidate.refusalDetected,
+                        modelStopIsComplete: rawCandidate.modelStopIsComplete,
+                        totalChunks: rawCandidate.totalChunks,
+                        fallbackChunks: rawCandidate.fallbackChunks
+                    )
+                }
+            } else {
+                candidate = rawCandidate
+            }
+
+            let outcome = validator?(candidate, validationBaseline, policy, spans)
+                ?? CorrectionValidator.validate(candidate: candidate, raw: validationBaseline, policy: policy, protectedSpans: spans)
 
             switch outcome {
             case .accepted:

@@ -238,6 +238,267 @@ final class VoiceDictionaryPipelineTests: XCTestCase {
         }
     }
 
+    // MARK: - CorrectionPipeline LLM Dictionary Normalization
+
+    func testCorrectionPipelineAppliesDictionaryAndProtectsTermsForLLMCorrector() async {
+        let capturedInstructions = LockedStringBox()
+        let capturedTranscript = LockedStringBox()
+        let corrector = FoundationLanguageModelCorrector(chunkResponder: { instructions, transcript, _ in
+            capturedInstructions.set(instructions)
+            capturedTranscript.set(transcript)
+            return "Deploy DevType on Kubernetes today."
+        })
+        let vocabulary = VocabularySnapshot(
+            terms: ["DevType", "Kubernetes"],
+            replacements: [
+                "dev type": "DevType",
+                "k8s": "Kubernetes"
+            ]
+        )
+        let raw = RawTranscript(
+            text: "deploy dev type on k8s today",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(capturedTranscript.value, "deploy DevType on Kubernetes today")
+        XCTAssertTrue(capturedInstructions.value?.contains("`DevType`") == true)
+        XCTAssertTrue(capturedInstructions.value?.contains("`Kubernetes`") == true)
+        XCTAssertEqual(final.text, "Deploy DevType on Kubernetes today.")
+        XCTAssertEqual(final.rawTranscript, raw)
+        if case .accepted = final.validationOutcome {
+            // Expected
+        } else {
+            XCTFail("Expected accepted outcome, got \(final.validationOutcome)")
+        }
+    }
+
+    func testCorrectionPipelinePostLLMPassCatchesDisfluencySplitSpokenKey() async {
+        let corrector = StubCorrector(
+            id: "mock.llm",
+            behavior: .returns("Deploy dev type on Kubernetes.")
+        )
+        let vocabulary = VocabularySnapshot(
+            terms: ["DevType", "Kubernetes"],
+            replacements: [
+                "dev type": "DevType",
+                "k8s": "Kubernetes"
+            ]
+        )
+        let raw = RawTranscript(
+            text: "deploy dev um type on k8s",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(corrector.lastRequest?.rawTranscript, "deploy dev um type on Kubernetes")
+        XCTAssertEqual(final.text, "Deploy DevType on Kubernetes.")
+        XCTAssertEqual(final.rawTranscript, raw)
+        if case .accepted = final.validationOutcome {
+            // Expected
+        } else {
+            XCTFail("Expected accepted outcome, got \(final.validationOutcome)")
+        }
+    }
+
+    func testCorrectionPipelineSkipsDictionaryInVerbatimModeForLLMCorrector() async {
+        let capturedTranscript = LockedStringBox()
+        let corrector = FoundationLanguageModelCorrector(chunkResponder: { _, transcript, _ in
+            capturedTranscript.set(transcript)
+            return transcript
+        })
+        let vocabulary = VocabularySnapshot(
+            terms: ["DevType", "Kubernetes"],
+            replacements: [
+                "dev type": "DevType",
+                "k8s": "Kubernetes"
+            ]
+        )
+        let verbatimPolicy = CorrectionPolicy(
+            tone: .exact,
+            allowDisfluencyRemoval: false,
+            allowFalseStartRemoval: false,
+            allowSpokenPunctuation: false,
+            allowNumberFormatting: false,
+            preserveProtectedSpans: true
+        )
+        let raw = RawTranscript(
+            text: "use dev type with k8s",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: verbatimPolicy,
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(capturedTranscript.value, "use dev type with k8s")
+        XCTAssertEqual(final.text, "use dev type with k8s")
+        XCTAssertEqual(final.rawTranscript, raw)
+        if case .accepted = final.validationOutcome {
+            // Expected
+        } else {
+            XCTFail("Expected accepted outcome, got \(final.validationOutcome)")
+        }
+    }
+
+    func testCorrectionPipelineProtectsURLsAndFilePathsWhileApplyingDictionaryForLLMCorrector() async {
+        let capturedInstructions = LockedStringBox()
+        let capturedTranscript = LockedStringBox()
+        let corrector = FoundationLanguageModelCorrector(chunkResponder: { instructions, transcript, _ in
+            capturedInstructions.set(instructions)
+            capturedTranscript.set(transcript)
+            return "Check https://k8s.io/dev and /usr/local/dev/k8s for Kubernetes."
+        })
+        let vocabulary = VocabularySnapshot(
+            terms: ["Kubernetes", "DevType"],
+            replacements: [
+                "k8s": "Kubernetes",
+                "dev": "DevType"
+            ]
+        )
+        let raw = RawTranscript(
+            text: "check https://k8s.io/dev and /usr/local/dev/k8s for k8s",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(
+            capturedTranscript.value,
+            "check https://k8s.io/dev and /usr/local/dev/k8s for Kubernetes"
+        )
+        XCTAssertTrue(capturedInstructions.value?.contains("`https://k8s.io/dev`") == true)
+        XCTAssertTrue(capturedInstructions.value?.contains("`/usr/local/dev/k8s`") == true)
+        XCTAssertTrue(capturedInstructions.value?.contains("`Kubernetes`") == true)
+        XCTAssertEqual(
+            final.text,
+            "Check https://k8s.io/dev and /usr/local/dev/k8s for Kubernetes."
+        )
+        XCTAssertEqual(final.rawTranscript, raw)
+        if case .accepted = final.validationOutcome {
+            // Expected
+        } else {
+            XCTFail("Expected accepted outcome, got \(final.validationOutcome)")
+        }
+    }
+
+    func testCorrectionPipelineRejectsLLMOutputThatCorruptsSubstitutedDictionaryTerm() async {
+        let corrector = StubCorrector(
+            id: "mock.llm",
+            behavior: .returns("Deploy DevType on Kubernets today.")
+        )
+        let vocabulary = VocabularySnapshot(
+            terms: ["DevType", "Kubernetes"],
+            replacements: [
+                "dev type": "DevType",
+                "k8s": "Kubernetes"
+            ]
+        )
+        let raw = RawTranscript(
+            text: "deploy dev type on k8s today",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(final.text, raw.text)
+        XCTAssertEqual(final.rawTranscript, raw)
+        XCTAssertEqual(final.validationOutcome, .fallbackToRaw(reason: .correctionProtectedSpanAltered))
+    }
+
+    func testCorrectionPipelineValidatesMultiWordDictionaryExpansionAgainstNormalizedBaseline() async {
+        let corrector = StubCorrector(
+            id: "mock.llm",
+            behavior: .returns("Open DevType Desktop App now.")
+        )
+        let vocabulary = VocabularySnapshot(
+            terms: ["DevType Desktop App"],
+            replacements: [
+                "dt": "DevType Desktop App"
+            ]
+        )
+        let raw = RawTranscript(
+            text: "open dt now",
+            localeIdentifier: "en_US",
+            providerID: "test.speech",
+            modelVersion: "1"
+        )
+
+        let final = await CorrectionPipeline.execute(
+            rawTranscript: raw,
+            corrector: corrector,
+            policy: CorrectionPolicy(),
+            vocabulary: vocabulary,
+            deadline: Date().addingTimeInterval(5),
+            privacyRoute: .onDeviceOnly,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+
+        XCTAssertEqual(final.text, "Open DevType Desktop App now.")
+        XCTAssertEqual(final.rawTranscript, raw)
+        if case .accepted = final.validationOutcome {
+            // Expected
+        } else {
+            XCTFail("Expected accepted outcome, got \(final.validationOutcome)")
+        }
+    }
+
     // MARK: - Gemini Speech Adapter Steering Prompt
 
     func testGeminiAdapterForwardsSpokenReplacementPairsAndFallsBackToTerms() async throws {
