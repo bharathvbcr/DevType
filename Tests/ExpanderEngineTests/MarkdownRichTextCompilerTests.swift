@@ -1040,6 +1040,16 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     /// The preview has to show the lines the paste will produce. The spec's bare newline, which a
     /// web view collapses to a space, is available to the conformance runner on request.
+    func testPreviewLinkPolicyJudgesTheDestinationAsWritten() {
+        XCTAssertEqual(
+            PreviewHTMLRenderer.render("<https://foo.bar.`baz>`"),
+            "<p><a href=\"https://foo.bar.%60baz\">https://foo.bar.`baz</a>`</p>\n"
+        )
+        for source in ["[a](<java script:x>)", "[a](\u{1}javascript:x)", "[a](//evil.example)", "[a](%6Aavascript:x)"] {
+            XCTAssertFalse(PreviewHTMLRenderer.render(source).contains("<a "), source)
+        }
+    }
+
     func testPreviewHTMLKeepsSingleLineBreaksLikePasteboard() throws {
         for source in ["Best regards,\nAlex\nDevType", "- one\n  two", "> a\n> **b**\nc", "foo  \nbar\\\nbaz"] {
             let compiled = MarkdownRichTextCompiler.compile(source)

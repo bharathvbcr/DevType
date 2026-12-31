@@ -119,6 +119,22 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
 
     // MARK: - RecentSecretFingerprintLedger
 
+    func testLedgerFindsAnEmbeddedSecretAtEveryOffsetWithoutInventingMatches() {
+        let ledger = RecentSecretFingerprintLedger()
+        let secrets = ["p\u{e9} word", "aaaa", "correct horse battery staple"]
+        secrets.forEach(ledger.record(secret:))
+        for secret in secrets {
+            for offset in 0..<40 {
+                let text = String(repeating: "x", count: offset) + secret + "yz"
+                XCTAssertTrue(ledger.containsRecordedSecret(in: text), "offset \(offset)")
+            }
+            XCTAssertFalse(ledger.containsRecordedSecret(in: "xx" + secret.dropLast() + "!yz"))
+        }
+
+        ledger.clear()
+        XCTAssertFalse(ledger.containsRecordedSecret(in: "xx" + secrets[0]))
+    }
+
     func testSecretLedgerMatchesRecordedSecretAndClearsOnLock() {
         let clock = SendableBox(Date(timeIntervalSince1970: 1_700_000_000))
         let ledger = RecentSecretFingerprintLedger(ttl: 900, nowProvider: { clock.value })

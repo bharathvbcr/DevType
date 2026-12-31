@@ -101,7 +101,7 @@ public enum PreviewHTMLRenderer {
             case CMARK_NODE_LINK:
                 sanitizeSubtree(current)
                 let destination = cmark_node_get_url(current).map { String(cString: $0) } ?? ""
-                if !MarkdownLinkPolicy.isAllowed(destination) {
+                if !MarkdownLinkPolicy.isAllowed(escapedDestination(destination)) {
                     unwrapNode(current)
                 }
 
@@ -141,6 +141,23 @@ public enum PreviewHTMLRenderer {
                 sanitizeSubtree(current)
             }
             child = next
+        }
+    }
+
+    /// Bytes `cmark_render_html` writes into an `href` without percent-escaping them.
+    private static let unescapedHrefBytes = Set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.+!*'(),%#@?=;:/&$~".utf8
+    )
+
+    /// The destination as `cmark_render_html` will write it. The policy has to judge this form:
+    /// whether `URL(string:)` accepts an unescaped byte in a host differs between macOS versions.
+    private static func escapedDestination(_ destination: String) -> String {
+        destination.utf8.reduce(into: "") { escaped, byte in
+            if unescapedHrefBytes.contains(byte) {
+                escaped.unicodeScalars.append(Unicode.Scalar(byte))
+            } else {
+                escaped += String(format: "%%%02X", byte)
+            }
         }
     }
 

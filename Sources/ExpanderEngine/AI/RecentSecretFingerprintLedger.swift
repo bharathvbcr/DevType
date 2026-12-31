@@ -23,6 +23,9 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
 
     private struct Entry {
         let digest: Data
+        /// 16 bits of a keyed rolling hash, so the sliding window runs HMAC only on likely matches.
+        /// Kept this short on purpose: it says next to nothing about the secret by itself.
+        let windowTag: UInt16
         let utf8ByteCount: Int
         let expiresAt: Date
     }
@@ -31,6 +34,7 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
     private let ttl: TimeInterval
     private let nowProvider: @Sendable () -> Date
     private var key: SymmetricKey
+    private var rollingMultiplier: UInt64
     private var entries: [Entry] = []
 
     public init(
@@ -40,6 +44,7 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
         self.ttl = max(1, ttl)
         self.nowProvider = nowProvider
         self.key = SymmetricKey(size: .bits256)
+        self.rollingMultiplier = Self.randomRollingMultiplier()
     }
 
     /// Number of currently active (non-expired) fingerprints in RAM.
@@ -72,7 +77,12 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
                 let bytes = Data(candidate.utf8)
                 let digest = Self.hmacDigest(for: bytes, key: key)
                 entries.removeAll { $0.digest == digest }
-                entries.append(Entry(digest: digest, utf8ByteCount: bytes.count, expiresAt: expiresAt))
+                entries.append(Entry(
+                    digest: digest,
+                    windowTag: Self.windowTag(Self.rollingHash(of: candidate.utf8, multiplier: rollingMultiplier)),
+                    utf8ByteCount: bytes.count,
+                    expiresAt: expiresAt
+                ))
             }
             if entries.count > Self.maximumEntries {
                 entries.removeFirst(entries.count - Self.maximumEntries)
@@ -88,44 +98,43 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
     public func containsRecordedSecret(in text: String) -> Bool {
         guard text.utf8.count >= Self.minimumSecretLength else { return false }
         let now = nowProvider()
-        let snapshot: (key: SymmetricKey, digests: Set<Data>, lengths: [Int]) = lock.withLock {
+        let snapshot: (key: SymmetricKey, multiplier: UInt64, entries: [Entry]) = lock.withLock {
             pruneExpiredLocked(now: now)
-            guard !entries.isEmpty else {
-                return (key, [], [])
-            }
-            let digestSet = Set(entries.map(\.digest))
-            let uniqueLengths = Array(Set(entries.map(\.utf8ByteCount))).sorted()
-            return (key, digestSet, uniqueLengths)
+            return (key, rollingMultiplier, entries)
         }
-        guard !snapshot.digests.isEmpty else { return false }
+        guard !snapshot.entries.isEmpty else { return false }
+        let digests = Set(snapshot.entries.map(\.digest))
+        let lengths = Set(snapshot.entries.map(\.utf8ByteCount))
 
         let utf8 = Array(text.utf8)
         let textCount = utf8.count
 
         // 1. Exact full-text match.
-        if snapshot.lengths.contains(textCount) {
+        if lengths.contains(textCount) {
             let fullDigest = Self.hmacDigest(for: Data(utf8), key: snapshot.key)
-            if snapshot.digests.contains(fullDigest) {
+            if digests.contains(fullDigest) {
                 return true
             }
         }
 
         // 2. Token-boundary scan (fast path for secrets pasted in sentences, JSON, env vars, etc.).
-        if matchByTokens(utf8: utf8, key: snapshot.key, digests: snapshot.digests, lengths: Set(snapshot.lengths)) {
+        if matchByTokens(utf8: utf8, key: snapshot.key, digests: digests, lengths: lengths) {
             return true
         }
 
         // 3. Bounded sliding window for secrets containing spaces or embedded without delimiters.
         // Cap total scanned bytes so pathological 200 KB inputs stay well below 15 ms.
-        let maxScanBytes = min(textCount, 16_384)
-        for length in snapshot.lengths where length <= Self.maximumSlidingWindowLength && length <= maxScanBytes {
-            let lastStart = maxScanBytes - length
-            if lastStart < 0 { continue }
-            for start in 0...lastStart {
-                let slice = Data(utf8[start..<(start + length)])
-                if snapshot.digests.contains(Self.hmacDigest(for: slice, key: snapshot.key)) {
-                    return true
-                }
+        let scanned = utf8.prefix(16_384)
+        for length in lengths.sorted() where length <= Self.maximumSlidingWindowLength && length <= scanned.count {
+            let tags = Set(snapshot.entries.lazy.filter { $0.utf8ByteCount == length }.map(\.windowTag))
+            if Self.matchByWindow(
+                utf8: scanned,
+                length: length,
+                tags: tags,
+                multiplier: snapshot.multiplier,
+                isRecorded: { digests.contains(Self.hmacDigest(for: Data($0), key: snapshot.key)) }
+            ) {
+                return true
             }
         }
 
@@ -137,6 +146,7 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
         lock.withLock {
             entries.removeAll(keepingCapacity: false)
             key = SymmetricKey(size: .bits256)
+            rollingMultiplier = Self.randomRollingMultiplier()
         }
     }
 
@@ -147,6 +157,58 @@ public final class RecentSecretFingerprintLedger: @unchecked Sendable {
     private static func hmacDigest(for data: Data, key: SymmetricKey) -> Data {
         let code = HMAC<SHA256>.authenticationCode(for: data, using: key)
         return Data(code)
+    }
+
+    // MARK: - Rolling window prefilter
+
+    /// Odd, so no byte of the window is ever multiplied out of the hash.
+    private static func randomRollingMultiplier() -> UInt64 {
+        UInt64.random(in: UInt64.min...UInt64.max) | 1
+    }
+
+    private static func rollingHash<Bytes: Sequence>(
+        of bytes: Bytes,
+        multiplier: UInt64
+    ) -> UInt64 where Bytes.Element == UInt8 {
+        bytes.reduce(0) { $0 &* multiplier &+ UInt64($1) &+ 1 }
+    }
+
+    private static func windowTag(_ hash: UInt64) -> UInt16 {
+        UInt16(truncatingIfNeeded: hash >> 48)
+    }
+
+    /// Slides a `length`-byte window over `utf8`, hashing each position in constant time. A tag
+    /// match is only a hint; `isRecorded` compares the real HMAC, so the filter can cost a wasted
+    /// digest but never a missed or invented match.
+    private static func matchByWindow(
+        utf8: ArraySlice<UInt8>,
+        length: Int,
+        tags: Set<UInt16>,
+        multiplier: UInt64,
+        isRecorded: (ArraySlice<UInt8>) -> Bool
+    ) -> Bool {
+        var tagIsRecorded = [Bool](repeating: false, count: Int(UInt16.max) + 1)
+        for tag in tags {
+            tagIsRecorded[Int(tag)] = true
+        }
+        var outgoingWeight: UInt64 = 1
+        for _ in 1..<length {
+            outgoingWeight = outgoingWeight &* multiplier
+        }
+
+        var start = utf8.startIndex
+        var end = start + length
+        var hash = rollingHash(of: utf8[start..<end], multiplier: multiplier)
+        while true {
+            if tagIsRecorded[Int(windowTag(hash))], isRecorded(utf8[start..<end]) {
+                return true
+            }
+            guard end < utf8.endIndex else { return false }
+            hash = hash &- (UInt64(utf8[start]) &+ 1) &* outgoingWeight
+            hash = hash &* multiplier &+ UInt64(utf8[end]) &+ 1
+            start += 1
+            end += 1
+        }
     }
 
     private func matchByTokens(
