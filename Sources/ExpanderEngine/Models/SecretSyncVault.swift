@@ -1398,7 +1398,7 @@ public enum SecretSyncVault {
     ) {
         let revertibleWrites = state.appliedWrites.filter { item in
             !state.previousSnapshot.unreadableIDs.contains(item.id)
-                && secretStore.secret(for: item.id) == item.value
+                && secretStore.holdsValue(item.value, for: item.id)
         }
         let previousByID = Dictionary(state.previousSecrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let committedByID = Dictionary(state.committedSecrets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

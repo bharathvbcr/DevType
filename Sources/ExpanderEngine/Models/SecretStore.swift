@@ -306,12 +306,18 @@ public final class SecretStore {
         return ValueSnapshot(values: resolved, absentIDs: absent, unreadableIDs: unreadable)
     }
 
+    /// Whether the store currently holds exactly `value` for `id`. Answers yes or no so rollback
+    /// can compare without handing the stored secret to its caller.
+    func holdsValue(_ value: String, for id: UUID) -> Bool {
+        backing.value(account: Self.account(for: id)) == value
+    }
+
     /// Undoes one staged write, but only while the store still holds exactly what was staged. A
     /// value the user saved in the meantime is newer than both and is left alone.
     /// `previous == nil` removes the staged value. Callers hold an orphan-purge lease for `id`.
     func revertStagedValue(_ staged: String, to previous: String?, for id: UUID) {
         let revert = {
-            guard self.secret(for: id) == staged else { return }
+            guard self.holdsValue(staged, for: id) else { return }
             if let previous {
                 _ = self.store(previous, for: id)
             } else {
@@ -2710,8 +2716,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         }
         if case .entries(let existing) = archive, let blob = existing.entries[account]?.blob {
             guard let key = vaultKey(createIfNeeded: false) else {
-                diagnostics.note("sealed value but master key unavailable", account: account)
-                diagnostics.record(.failed(errSecInteractionNotAllowed))
+                recordSealedValueWithoutKey(account: account)
                 return .unreadable
             }
             guard keyMatchesArchive(key, existing) else {
@@ -2743,6 +2748,13 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         return .present(value)
     }
 
+    /// Sealed value present but no key: locked keychain (recoverable via the unlock flow) or a
+    /// deleted master key (not). The trail + report tell them apart.
+    private func recordSealedValueWithoutKey(account: String) {
+        diagnostics.note("sealed value but master key unavailable", account: account)
+        diagnostics.record(.failed(errSecInteractionNotAllowed))
+    }
+
     /// Caller holds the archive transaction. Instance `lock` covers the cached key and the
     /// consolidation timestamp only; it is not the cross-process lease.
     private func readHoldingArchiveLock(account: String) -> String? {
@@ -2757,10 +2769,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         }
         if case .entries(let existing) = archive, let blob = existing.entries[account]?.blob {
             guard let key = vaultKey(createIfNeeded: false) else {
-                // Sealed value present but no key: locked keychain (recoverable via the unlock
-                // flow) or a deleted master key (not). The trail + report tell them apart.
-                diagnostics.note("sealed value but master key unavailable", account: account)
-                diagnostics.record(.failed(errSecInteractionNotAllowed))
+                recordSealedValueWithoutKey(account: account)
                 return nil
             }
             guard keyMatchesArchive(key, existing) else {
