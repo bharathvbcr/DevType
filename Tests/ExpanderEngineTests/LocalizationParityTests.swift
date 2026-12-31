@@ -218,6 +218,7 @@ final class LocalizationParityTests: XCTestCase {
             "voice.error.transcriptValidation",
             "voice.error.correctionRejected",
             "voice.error.targetChanged",
+            "voice.error.deliveryRefused",
             "voice.error.secureInput",
             "voice.error.sessionSave",
             "voice.error.superseded",

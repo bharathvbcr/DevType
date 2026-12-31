@@ -244,4 +244,194 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
         service.applyLiveSegment(SpeechSegment(segmentID: "new", text: "new session"))
         XCTAssertEqual(count, 2)
     }
+
+    @MainActor
+    func testDeterministicCleanupReplacesCommittedLiveTextWithVerifiedSuffixErase() async {
+        var edits: [VoiceReconciledEdit] = []
+        let service = VoiceInsertionService(submit: { edit, completion in
+            edits.append(edit)
+            completion(.succeeded)
+        }, liveMode: .typeAsYouSpeak)
+        let lease = TargetLease(bundleIdentifier: nil, processIdentifier: 0)
+        let speech = SpeechProviderDescriptor(
+            id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+            displayName: "Apple Speech",
+            modelVersion: "1",
+            privacyRoute: .onDeviceOnly,
+            supportsStreaming: true,
+            supportsContextualStrings: true
+        )
+        let deterministic = CorrectionProviderDescriptor(
+            id: DeterministicCorrector.providerID,
+            displayName: "Deterministic",
+            modelVersion: "rules-v1",
+            privacyRoute: .onDeviceOnly,
+            supportsStructuredOutput: false
+        )
+        let snapshot = VoiceSessionSnapshot(
+            speechProvider: speech,
+            resolvedSpeechProvider: speech,
+            correctionProvider: deterministic,
+            resolvedCorrectionProvider: deterministic,
+            correctionFallbackProviderIDs: [],
+            privacyRoute: .onDeviceOnly,
+            targetLease: lease
+        )
+        let raw = RawTranscript(
+            text: "um open dev type now",
+            localeIdentifier: "en_US",
+            providerID: speech.id,
+            modelVersion: "1"
+        )
+        let finalTranscript = FinalTranscript(
+            text: "Open DevType now.",
+            rawTranscript: raw,
+            correctionCandidate: CorrectionCandidate(
+                text: "Open DevType now.",
+                providerID: DeterministicCorrector.providerID,
+                modelVersion: "rules-v1"
+            ),
+            validationOutcome: .accepted(metrics: [:])
+        )
+
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "s1", text: "um open dev type now", finality: .final))
+
+        let shouldReplace = VoiceSessionCoordinator.shouldReplaceOwnedText(
+            finalTranscript: finalTranscript,
+            snapshot: snapshot
+        )
+        XCTAssertTrue(shouldReplace)
+
+        let receipt = await service.deliver(
+            text: finalTranscript.text,
+            targetLease: lease,
+            sessionID: snapshot.sessionID,
+            generation: snapshot.generation,
+            replacingOwnedText: shouldReplace,
+            maxDeletionRatio: snapshot.correctionPolicy.maxDeletionRatio
+        )
+
+        XCTAssertEqual(receipt.evidenceQuality, .verifiedDirectAX)
+        XCTAssertEqual(service.ownedText, "Open DevType now.")
+        XCTAssertEqual(edits.count, 2)
+        XCTAssertEqual(edits.last?.erasedText, "um open dev type now")
+        XCTAssertEqual(edits.last?.eraseCount, "um open dev type now".count)
+        XCTAssertEqual(edits.last?.textToInject, "Open DevType now.")
+    }
+
+    @MainActor
+    func testNonAppleFinalTranscriptUsesMinimalSuffixEditAndStillRefusesTruncatedReplacement() async {
+        var edits: [VoiceReconciledEdit] = []
+        let service = VoiceInsertionService(submit: { edit, completion in
+            edits.append(edit)
+            completion(.succeeded)
+        }, liveMode: .typeAsYouSpeak)
+        let lease = TargetLease(bundleIdentifier: nil, processIdentifier: 0)
+        let whisper = SpeechProviderDescriptor(
+            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+            displayName: "Whisper",
+            modelVersion: "base",
+            privacyRoute: .onDeviceOnly,
+            supportsStreaming: false,
+            supportsContextualStrings: true
+        )
+        let noCorrection = CorrectionProviderDescriptor(
+            id: "deterministic.none",
+            displayName: "None",
+            modelVersion: "1",
+            privacyRoute: .onDeviceOnly,
+            supportsStructuredOutput: false
+        )
+        let snapshot = VoiceSessionSnapshot(
+            speechProvider: whisper,
+            resolvedSpeechProvider: whisper,
+            correctionProvider: noCorrection,
+            resolvedCorrectionProvider: noCorrection,
+            correctionFallbackProviderIDs: [],
+            privacyRoute: .onDeviceOnly,
+            targetLease: lease
+        )
+
+        let liveCommitted = "Deploy the service to cube control cluster in production today"
+        let refinedText = "Deploy the service to kubectl cluster in production today."
+        let refinedFinal = FinalTranscript(
+            text: refinedText,
+            rawTranscript: RawTranscript(
+                text: refinedText,
+                localeIdentifier: "en_US",
+                providerID: whisper.id,
+                modelVersion: "base"
+            ),
+            correctionCandidate: nil,
+            validationOutcome: .notApplicable
+        )
+
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "s1", text: liveCommitted, finality: .final))
+
+        let shouldReplaceRefined = VoiceSessionCoordinator.shouldReplaceOwnedText(
+            finalTranscript: refinedFinal,
+            snapshot: snapshot
+        )
+        XCTAssertTrue(shouldReplaceRefined)
+
+        let refinedReceipt = await service.deliver(
+            text: refinedFinal.text,
+            targetLease: lease,
+            sessionID: snapshot.sessionID,
+            generation: snapshot.generation,
+            replacingOwnedText: shouldReplaceRefined,
+            maxDeletionRatio: snapshot.correctionPolicy.maxDeletionRatio
+        )
+
+        XCTAssertEqual(refinedReceipt.evidenceQuality, .verifiedDirectAX)
+        XCTAssertEqual(service.ownedText, refinedText)
+        XCTAssertEqual(edits.count, 2)
+        // Leading "Deploy the service to " stays untouched; only the diverging suffix is erased.
+        XCTAssertEqual(edits.last?.erasedText, "cube control cluster in production today")
+        XCTAssertEqual(edits.last?.eraseCount, "cube control cluster in production today".count)
+        XCTAssertEqual(edits.last?.textToInject, "kubectl cluster in production today.")
+
+        // A truncated final transcript losing two thirds of the dictated content must be refused.
+        edits.removeAll()
+        let longCommitted = """
+        Voice typing has been the most unreliable thing so badly use it because it needs a \
+        major fix and even the speech recognition is not that great right now
+        """
+        let truncatedText = "Even the speech recognition is not that great right now."
+        let truncatedFinal = FinalTranscript(
+            text: truncatedText,
+            rawTranscript: RawTranscript(
+                text: truncatedText,
+                localeIdentifier: "en_US",
+                providerID: whisper.id,
+                modelVersion: "base"
+            ),
+            correctionCandidate: nil,
+            validationOutcome: .notApplicable
+        )
+
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "s2", text: longCommitted, finality: .final))
+
+        let shouldReplaceTruncated = VoiceSessionCoordinator.shouldReplaceOwnedText(
+            finalTranscript: truncatedFinal,
+            snapshot: snapshot
+        )
+        XCTAssertTrue(shouldReplaceTruncated)
+
+        let truncatedReceipt = await service.deliver(
+            text: truncatedFinal.text,
+            targetLease: lease,
+            sessionID: snapshot.sessionID,
+            generation: snapshot.generation,
+            replacingOwnedText: shouldReplaceTruncated,
+            maxDeletionRatio: snapshot.correctionPolicy.maxDeletionRatio
+        )
+
+        XCTAssertEqual(truncatedReceipt.evidenceQuality, .failed)
+        XCTAssertEqual(edits.count, 1, "Refused destructive replacement must not submit a second edit")
+        XCTAssertEqual(service.ownedText, longCommitted)
+    }
 }

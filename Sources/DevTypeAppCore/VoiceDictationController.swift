@@ -1553,7 +1553,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                         VoiceHUDPanel.shared.updateState(.success(text: text))
                         self.showCorrectionDiff(for: text, attempt: attempt)
                     }
-                case .savedButNotInserted:
+                case .savedButNotInserted(_, let cause):
                     let recoveryAction: VoiceHUDActionKind? = self.lock.withLock {
                         guard let metadata = self.pendingRecoverableMetadata else { return nil }
                         self.pendingRecoverableMetadata = nil
@@ -1565,7 +1565,7 @@ public final class VoiceDictationController: @unchecked Sendable {
                     }
                     VoiceHUDPanel.shared.updateState(
                         .error(
-                            message: LocalizationManager.shared.s("voice.error.targetChanged"),
+                            message: Self.savedButNotInsertedMessage(for: cause),
                             action: recoveryAction
                         )
                     )
@@ -2101,6 +2101,20 @@ public final class VoiceDictationController: @unchecked Sendable {
         .buildLacksSpeechAnalyzer,
         .microphoneStalled
     ]
+
+    /// Maps a `.savedButNotInserted` cause to the localized HUD error message so target app
+    /// switches are kept distinct from suppressed or refused final edits.
+    static func savedButNotInsertedMessage(
+        for cause: SavedNotInsertedCause,
+        localization: LocalizationManager = .shared
+    ) -> String {
+        switch cause {
+        case .targetChanged:
+            return localization.s("voice.error.targetChanged")
+        case .deliveryRefused:
+            return localization.s("voice.error.deliveryRefused")
+        }
+    }
 
     /// Maps a structured failure to something the user can act on. The failure already
     /// carries a `userAction`, so the message names the fix rather than the fault.

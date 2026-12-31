@@ -27,6 +27,7 @@
 "voice.error.transcriptValidation" = "Transcription failed validation";
 "voice.error.correctionRejected" = "Cleanup was rejected — inserted the raw transcript";
 "voice.error.targetChanged" = "The target app changed before insertion";
+"voice.error.deliveryRefused" = "Could not update text — transcript saved for recovery";
 "voice.error.secureInput" = "Secure input is active — text cannot be inserted here";
 "voice.error.sessionSave" = "Could not save the session";
 "voice.error.superseded" = "Session superseded";

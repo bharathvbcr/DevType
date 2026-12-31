@@ -27,6 +27,7 @@
 "voice.error.transcriptValidation" = "文字起こしの検証に失敗しました";
 "voice.error.correctionRejected" = "整形結果を採用せず、元の文字起こしを挿入しました";
 "voice.error.targetChanged" = "挿入前に対象アプリが変わりました";
+"voice.error.deliveryRefused" = "テキストを更新できませんでした — 復元用に文字起こしを保存しました";
 "voice.error.secureInput" = "セキュア入力が有効なため、ここにはテキストを挿入できません";
 "voice.error.sessionSave" = "セッションを保存できませんでした";
 "voice.error.superseded" = "セッションは新しいリクエストに置き換えられました";

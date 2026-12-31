@@ -229,6 +229,37 @@ public final class VoiceTranscriptReconciler: @unchecked Sendable {
         }
     }
 
+    /// Computes a minimal-suffix cross-barrier edit from the full currently owned text to `target`.
+    ///
+    /// Unlike `reconcile(target:)`, this may erase behind the commit barrier for an authoritative
+    /// final transcript while leaving any unchanged leading prefix untouched. Still respects
+    /// `maxOwnedLength` so a runaway session never mass-erases.
+    func replaceOwned(with target: String) -> VoiceReconciledEdit {
+        lock.withLock {
+            let owned = _committed + _volatile
+            if target == owned { return .noop(owned) }
+            if owned.utf8.count >= maxOwnedLength, owned.count >= maxOwnedLength {
+                return .noop(owned, suppressed: true)
+            }
+
+            let common = Self.longestCommonPrefixCount(owned, target)
+            let erased = String(owned.dropFirst(common))
+            let erase = erased.isEmpty ? 0 : erased.count
+            let inject = String(target.dropFirst(common))
+
+            _committed = ""
+            _volatile = target
+
+            return VoiceReconciledEdit(
+                eraseCount: erase,
+                textToInject: inject,
+                resultingText: target,
+                suppressedCommittedRevision: false,
+                erasedText: erased
+            )
+        }
+    }
+
     /// Puts the volatile tail back after an edit the injector *refused* to apply.
     ///
     /// Without this the reconciler's model and the document diverge on a refusal: the model

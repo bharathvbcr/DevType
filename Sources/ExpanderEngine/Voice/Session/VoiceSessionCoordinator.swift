@@ -1813,18 +1813,45 @@ public actor VoiceSessionCoordinator {
         }
     }
 
-    /// A final transcript may cross the live-typing commit barrier only when an accepted
-    /// rewriting provider actually produced its candidate. The requested preference is not
-    /// evidence: readiness resolution may have selected deterministic rules instead.
+    /// Any authoritative final transcript may request guarded cross-barrier replacement at the end
+    /// of a session:
+    /// - Accepted corrections (deterministic cleanup/dictionary rules, local LLM correctors, or
+    ///   Apple Intelligence transforms) with a concrete correction provider.
+    /// - Raw final transcripts (`.notApplicable` or `.fallbackToRaw`) produced by a non-Apple
+    ///   speech engine (such as Whisper or Gemini), which supersede the live Apple Speech preview.
+    ///
+    /// Actual transcript provenance (`correctionCandidate.providerID` / `rawTranscript.providerID`)
+    /// takes precedence over the requested provider in the snapshot. Destructive-replacement safety
+    /// is enforced downstream by `VoiceInsertionService.replacementPreservesDictatedText` and a
+    /// minimal-suffix verified `ErasePlan`.
     static func shouldReplaceOwnedText(
         finalTranscript: FinalTranscript,
         snapshot: VoiceSessionSnapshot
     ) -> Bool {
-        guard case .accepted = finalTranscript.validationOutcome else { return false }
-        let actualProviderID = finalTranscript.correctionCandidate?.providerID
-            ?? snapshot.resolvedCorrectionProvider?.id
-        guard let actualProviderID else { return false }
-        return AITransformCorrector.isTransformProvider(actualProviderID)
+        switch finalTranscript.validationOutcome {
+        case .accepted:
+            let actualProviderID = finalTranscript.correctionCandidate?.providerID
+                ?? snapshot.resolvedCorrectionProvider?.id
+            guard let actualProviderID,
+                  !actualProviderID.isEmpty,
+                  actualProviderID != "deterministic.none" else {
+                return false
+            }
+            return true
+        case .notApplicable, .fallbackToRaw:
+            let actualSpeechProviderID = finalTranscript.rawTranscript.providerID.isEmpty
+                ? (snapshot.resolvedSpeechProvider?.id ?? snapshot.speechProvider.id)
+                : finalTranscript.rawTranscript.providerID
+            guard !actualSpeechProviderID.isEmpty else { return false }
+            return !isAppleSpeechProvider(actualSpeechProviderID)
+        case .rejected:
+            return false
+        }
+    }
+
+    private static func isAppleSpeechProvider(_ providerID: String) -> Bool {
+        providerID == VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy
+            || providerID == VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer
     }
 
     private func handlePersistenceFailure(

@@ -471,15 +471,24 @@ final class VoiceProviderProvenanceTests: XCTestCase {
             id: DeterministicCorrector.providerID,
             route: .onDeviceOnly
         )
+        let appleSpeech = speechDescriptor(
+            id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+            route: .onDeviceOnly
+        )
+        let whisperSpeech = speechDescriptor(
+            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+            route: .onDeviceOnly
+        )
         let snapshot = makeSnapshot(
-            requestedSpeech: speechDescriptor(id: "speech", route: .onDeviceOnly),
+            requestedSpeech: appleSpeech,
+            resolvedSpeech: appleSpeech,
             requestedCorrection: requestedTransform,
             resolvedCorrection: deterministic
         )
         let raw = RawTranscript(
             text: "hello world",
             localeIdentifier: "en_US",
-            providerID: "speech",
+            providerID: appleSpeech.id,
             modelVersion: "1"
         )
         let deterministicFinal = FinalTranscript(
@@ -502,30 +511,71 @@ final class VoiceProviderProvenanceTests: XCTestCase {
             ),
             validationOutcome: .accepted(metrics: [:])
         )
+        let rejectedFinal = FinalTranscript(
+            text: "hello world",
+            rawTranscript: raw,
+            correctionCandidate: CorrectionCandidate(
+                text: "bad rewrite",
+                providerID: AITransformCorrector.id(for: .proofread),
+                modelVersion: "system-language-model"
+            ),
+            validationOutcome: .rejected(reasons: [.correctionRefusal])
+        )
+        let appleRawFallback = FinalTranscript(
+            text: "hello world",
+            rawTranscript: raw,
+            correctionCandidate: nil,
+            validationOutcome: .fallbackToRaw(reason: .correctionTimeout)
+        )
+        let whisperRawFinal = FinalTranscript(
+            text: "Hello world.",
+            rawTranscript: RawTranscript(
+                text: "Hello world.",
+                localeIdentifier: "en_US",
+                providerID: whisperSpeech.id,
+                modelVersion: "base"
+            ),
+            correctionCandidate: nil,
+            validationOutcome: .notApplicable
+        )
 
-        XCTAssertFalse(
+        XCTAssertTrue(
             VoiceSessionCoordinator.shouldReplaceOwnedText(
                 finalTranscript: deterministicFinal,
                 snapshot: snapshot
             )
-        )
-        let selectedTransformButDeterministicCandidate = makeSnapshot(
-            requestedSpeech: speechDescriptor(id: "speech", route: .onDeviceOnly),
-            requestedCorrection: requestedTransform,
-            resolvedCorrection: requestedTransform
-        )
-        XCTAssertFalse(
-            VoiceSessionCoordinator.shouldReplaceOwnedText(
-                finalTranscript: deterministicFinal,
-                snapshot: selectedTransformButDeterministicCandidate
-            ),
-            "A candidate's provider is stronger evidence than an outer adapter that internally fell back."
         )
         XCTAssertTrue(
             VoiceSessionCoordinator.shouldReplaceOwnedText(
                 finalTranscript: transformFinal,
                 snapshot: snapshot
             )
+        )
+        XCTAssertFalse(
+            VoiceSessionCoordinator.shouldReplaceOwnedText(
+                finalTranscript: rejectedFinal,
+                snapshot: snapshot
+            )
+        )
+        let requestedWhisperButResolvedApple = makeSnapshot(
+            requestedSpeech: whisperSpeech,
+            resolvedSpeech: appleSpeech,
+            requestedCorrection: deterministic,
+            resolvedCorrection: deterministic
+        )
+        XCTAssertFalse(
+            VoiceSessionCoordinator.shouldReplaceOwnedText(
+                finalTranscript: appleRawFallback,
+                snapshot: requestedWhisperButResolvedApple
+            ),
+            "Raw transcript provenance (Apple Speech) takes precedence over the requested speech engine."
+        )
+        XCTAssertTrue(
+            VoiceSessionCoordinator.shouldReplaceOwnedText(
+                finalTranscript: whisperRawFinal,
+                snapshot: requestedWhisperButResolvedApple
+            ),
+            "A non-Apple final raw transcript may supersede the live Apple Speech preview."
         )
     }
 

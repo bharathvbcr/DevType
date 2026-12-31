@@ -27,6 +27,7 @@
 "voice.error.transcriptValidation" = "전사 검증에 실패했습니다";
 "voice.error.correctionRejected" = "정리 결과가 거부되어 원본 전사문을 삽입했습니다";
 "voice.error.targetChanged" = "삽입 전에 대상 앱이 변경되었습니다";
+"voice.error.deliveryRefused" = "텍스트를 업데이트할 수 없습니다 — 복구할 수 있도록 전사문을 저장했습니다";
 "voice.error.secureInput" = "보안 입력이 활성화되어 여기에 텍스트를 삽입할 수 없습니다";
 "voice.error.sessionSave" = "세션을 저장할 수 없습니다";
 "voice.error.superseded" = "세션이 새 요청으로 교체되었습니다";

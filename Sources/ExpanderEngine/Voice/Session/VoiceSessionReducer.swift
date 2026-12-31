@@ -293,9 +293,17 @@ public enum VoiceSessionReducer {
             switch receipt.evidenceQuality {
             case .verifiedDirectAX, .settledUnverifiedPaste:
                 outcome = .inserted(receipt)
-            case .clipboardOnly, .targetMismatch, .secureInputRefused, .permissionDenied,
+            case .targetMismatch:
+                outcome = .savedButNotInserted(
+                    reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))",
+                    cause: .targetChanged
+                )
+            case .clipboardOnly, .secureInputRefused, .permissionDenied,
                  .timedOut, .cancelled, .failed:
-                outcome = .savedButNotInserted(reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))")
+                outcome = .savedButNotInserted(
+                    reason: "Delivery did not insert text (\(receipt.evidenceQuality.rawValue))",
+                    cause: .deliveryRefused
+                )
             }
             state.phase = .completed(outcome)
             commands.append(.persistReceipt(receipt))
@@ -311,7 +319,7 @@ public enum VoiceSessionReducer {
             commands.append(.cleanupResources)
 
         case (.readyForDelivery, .targetLeaseInvalidated(let reason)):
-            let outcome: SessionOutcome = .savedButNotInserted(reason: reason)
+            let outcome: SessionOutcome = .savedButNotInserted(reason: reason, cause: .targetChanged)
             state.phase = .completed(outcome)
             commands.append(.notifyHUD(phase: state.phase))
             commands.append(.persistManifest(phase: state.phase))
