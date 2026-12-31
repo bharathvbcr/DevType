@@ -609,6 +609,64 @@ final class PaletteToolRoutingTests: XCTestCase {
         XCTAssertFalse(called.value, "A .blockAI app must never invoke the routing engine.")
     }
 
+    /// A Block AI rule for one window or page must not switch the palette's AI off everywhere else, and
+    /// must still apply when the title or address is unknown.
+    func testBlockAIWindowAndPageRulesOnlyRefuseWhereTheyApply() async throws {
+        let (ruleStore, dir) = try makeRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.apple.Notes",
+            windowTitlePattern: "Journal",
+            rule: AppRule(aiEgressPolicy: .blockAI)
+        )))
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.apple.Safari",
+            urlPattern: "example.com/admin/*",
+            rule: AppRule(aiEgressPolicy: .blockAI)
+        )))
+
+        func allowsNotes(_ title: String?) -> Bool {
+            let isBlockedForLappi = LappiPaletteRouting.Environment.live(
+                sourceAppBundleID: "com.apple.Notes",
+                windowTitle: title,
+                appRuleStore: ruleStore
+            ).isAppPolicyBlocked()
+            let allowed = PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: "com.apple.Notes",
+                windowTitle: title,
+                appRuleStore: ruleStore
+            )
+            XCTAssertEqual(isBlockedForLappi, !allowed)
+            return allowed
+        }
+        XCTAssertTrue(allowsNotes("Groceries"))
+        XCTAssertFalse(allowsNotes("Journal"))
+        XCTAssertFalse(allowsNotes(nil))
+
+        func allowsSafari(_ url: String?) -> Bool {
+            PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: "com.apple.Safari",
+                pageHost: "example.com",
+                browserURL: url,
+                appRuleStore: ruleStore
+            )
+        }
+        XCTAssertTrue(allowsSafari("https://example.com/blog/post"))
+        XCTAssertFalse(allowsSafari("https://example.com/admin/users"))
+        XCTAssertFalse(allowsSafari(nil))
+
+        let routed = await PaletteToolRouter.route(
+            query: "date three weeks out",
+            engine: { _ in "2026-09-22" },
+            sourceAppBundleID: "com.apple.Notes",
+            windowTitle: "Groceries",
+            appRuleStore: ruleStore
+        )
+        XCTAssertEqual(routed?.text, "2026-09-22")
+    }
+
     func testLocalOnlyAndAllowCloudAppsStillAllowRouting() async throws {
         let (ruleStore, dir) = try makeRuleStore()
         defer { try? FileManager.default.removeItem(at: dir) }

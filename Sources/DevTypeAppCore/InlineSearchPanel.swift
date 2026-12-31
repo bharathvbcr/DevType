@@ -1001,6 +1001,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
             environment: .live(
                 sourceAppBundleID: resolvedBundleID,
                 pageHost: resolvedPageHost,
+                windowTitle: scopeContext?.windowTitle,
+                browserURL: scopeContext?.browserURL,
                 wasSourceFocusSecure: isSourceFocusSecure,
                 appRuleStore: appRuleStore
             )
@@ -1014,6 +1016,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
             localeDisabledReason: AILocaleSupport.disabledReason(loc: loc),
             sourceAppBundleID: resolvedBundleID,
             sourcePageHost: resolvedPageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL,
             appRuleStore: appRuleStore,
             loc: loc
         )
@@ -1023,7 +1027,9 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private var isSourceAppAIBlocked: Bool {
         appRuleStore.resolvedAIEgressPolicy(
             for: sourceAppBundleID,
-            pageHost: sourcePageHost
+            pageHost: sourcePageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL
         ) == .blockAI
     }
 
@@ -1033,6 +1039,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         localeDisabledReason: String?,
         sourceAppBundleID: String?,
         sourcePageHost: String?,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         appRuleStore: AppRuleStore = .shared,
         loc: LocalizationManager = .shared
     ) -> String? {
@@ -1041,7 +1049,9 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         }
         if appRuleStore.resolvedAIEgressPolicy(
             for: sourceAppBundleID,
-            pageHost: sourcePageHost
+            pageHost: sourcePageHost,
+            windowTitle: windowTitle,
+            browserURL: browserURL
         ) == .blockAI {
             return loc.s("ai.error.egressBlocked.appPolicyBlocked")
         }
@@ -1378,6 +1388,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
             localeDisabledReason: AILocaleSupport.disabledReason(loc: loc),
             sourceAppBundleID: sourceAppBundleID,
             sourcePageHost: sourcePageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL,
             appRuleStore: appRuleStore,
             loc: loc
         )
@@ -1517,6 +1529,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
                   query: query,
                   sourceAppBundleID: sourceAppBundleID,
                   pageHost: sourcePageHost,
+                  windowTitle: scopeContext?.windowTitle,
+                  browserURL: scopeContext?.browserURL,
                   appRuleStore: appRuleStore
               ) else {
             return
@@ -1526,6 +1540,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         let engineProvider = routingEngineProvider
         let bundleID = sourceAppBundleID
         let pageHost = sourcePageHost
+        let windowTitle = scopeContext?.windowTitle
+        let browserURL = scopeContext?.browserURL
         let ruleStore = appRuleStore
         let lappi = self.lappi
 
@@ -1557,6 +1573,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
                 engine: engine,
                 sourceAppBundleID: bundleID,
                 pageHost: pageHost,
+                windowTitle: windowTitle,
+                browserURL: browserURL,
                 appRuleStore: ruleStore
             )
             let attempt = await asked

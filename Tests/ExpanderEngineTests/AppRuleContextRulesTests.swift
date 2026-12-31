@@ -420,6 +420,68 @@ final class AppRuleContextRulesTests: XCTestCase {
         XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
     }
 
+    /// An unrelated site rule sends every match through the re-check once the address is unknown. The
+    /// re-check must see the same executable path the match did, or the snippet is refused.
+    func testExecutableScopedSnippetSurvivesTheSiteRuleRecheckOnAColdAddress() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(in: dir)
+        XCTAssertTrue(store.upsertContextRule(
+            AppContextRule(urlPattern: "bank.example.com", rule: AppRule(enabled: false))
+        ))
+
+        func drops(includeExecPatterns: [String]) -> EventTapEngine.MatchDropCounters {
+            let engine = makeEngine(ruleStore: store, page: .url("https://news.example.com/a"))
+            var env = EventTapEngine.ExpansionEnvironment()
+            env.permissionSnapshot = {
+                PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+            }
+            // The next gate after the re-check. Stopping there keeps the test off the real pasteboard.
+            env.secureInputActive = { true }
+            env.recordInjectOutcome = { _, _, _ in }
+            engine.expansionEnvironment = env
+            engine.setFrontmostContextForTesting(EventTapEngine.FrontmostContext(
+                bundleID: "com.apple.Safari",
+                processID: 4_100,
+                executablePath: "/Applications/Safari.app/Contents/MacOS/Safari",
+                windowTitle: "Tab"
+            ))
+            engine.refreshAppRuleContext(from: store)
+            let context = engine.frontmostContext
+            XCTAssertTrue(context.needsAppRuleVerification)
+
+            XCTAssertTrue(engine.tryBeginExpansion())
+            let swallowed = SwallowedKey(didSwallow: true, unicode: "h", keyCode: 4, flags: [])
+            engine.pipeline.oweSwallowedKey(swallowed)
+            engine.performDeferredExpand(
+                snippet: SnippetModel(
+                    title: "Hi",
+                    triggerKeyword: ":gh",
+                    replacementText: "Hello",
+                    includeExecPatterns: includeExecPatterns
+                ),
+                triggerUTF16Length: 3,
+                lastEventUTF16Count: 1,
+                swallowed: swallowed,
+                terminator: "",
+                eraseCountOverride: nil,
+                erasePlan: ErasePlan(text: ":gh", caseInsensitive: true),
+                armedFocusPID: 4_100,
+                pendingURLContext: context
+            )
+            XCTAssertFalse(engine.isExpanding)
+            return engine.matchDropCounters
+        }
+
+        let safari = drops(includeExecPatterns: ["Safari"])
+        XCTAssertEqual(safari.urlScopeMismatch, 0)
+        XCTAssertEqual(safari.secureInputLive, 1)
+
+        let other = drops(includeExecPatterns: ["Firefox"])
+        XCTAssertEqual(other.urlScopeMismatch, 1)
+        XCTAssertEqual(other.secureInputLive, 0)
+    }
+
     func testSiteRuleIsCheckedThroughAccessibilityWhenAutomationIsDenied() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

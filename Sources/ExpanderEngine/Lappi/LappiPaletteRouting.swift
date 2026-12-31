@@ -93,6 +93,8 @@ public final class LappiPaletteRouting: @unchecked Sendable {
         public static func live(
             sourceAppBundleID: String? = nil,
             pageHost: String? = nil,
+            windowTitle: String? = nil,
+            browserURL: String? = nil,
             wasSourceFocusSecure: Bool = false,
             appRuleStore: AppRuleStore = .shared
         ) -> Environment {
@@ -109,7 +111,9 @@ public final class LappiPaletteRouting: @unchecked Sendable {
                 isAppPolicyBlocked: {
                     appRuleStore.resolvedAIEgressPolicy(
                         for: sourceAppBundleID,
-                        pageHost: pageHost
+                        pageHost: pageHost,
+                        windowTitle: windowTitle,
+                        browserURL: browserURL
                     ) == .blockAI
                 },
                 wasSourceFocusSecure: wasSourceFocusSecure

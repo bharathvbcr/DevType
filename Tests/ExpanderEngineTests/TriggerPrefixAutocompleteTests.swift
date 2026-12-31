@@ -162,6 +162,92 @@ final class TriggerPrefixAutocompleteTests: XCTestCase {
         XCTAssertTrue(xcodeCandidates.contains(where: { $0.trigger == ";hexcode" }))
     }
 
+    /// Each level of a nested group can add its own allowlist. The popup must check all of them, like a
+    /// typed trigger does, or it lists a snippet that accepting then refuses.
+    func testPrefixCandidatesCheckEveryNestedGroupAllowlist() throws {
+        func listed(
+            root: SnippetGroup,
+            leaf: SnippetGroup,
+            context: ScopeMatchContext
+        ) throws -> Bool {
+            let snippet = try XCTUnwrap(SnippetStore.expandableSnippets(in: [root, leaf]).first)
+            let snapshot = SnippetMatchSnapshot(snippets: [snippet])
+            let isListed = !snapshot.prefixCandidates(for: ";lg", context: context).isEmpty
+            XCTAssertEqual(
+                isListed,
+                snippet.appliesTo(context: context, compiledScope: snapshot.compiledScopeRules[snippet.id]),
+                "The popup and a typed trigger must agree."
+            )
+            return isListed
+        }
+
+        // Literal titles only, so nothing is compiled.
+        let titleRoot = SnippetGroup(name: "Root", includeWindowTitles: ["GitHub"])
+        let titleLeaf = SnippetGroup(
+            name: "Leaf",
+            includeWindowTitles: ["PR"],
+            snippets: [SnippetModel(
+                title: "LGTM",
+                triggerKeyword: ";lgtm",
+                replacementText: "Looks good",
+                includeWindowTitles: ["Files changed"]
+            )],
+            parentID: titleRoot.id
+        )
+        XCTAssertFalse(try listed(
+            root: titleRoot,
+            leaf: titleLeaf,
+            context: ScopeMatchContext(bundleID: "com.apple.Safari", windowTitle: "GitHub - Files changed")
+        ))
+        XCTAssertTrue(try listed(
+            root: titleRoot,
+            leaf: titleLeaf,
+            context: ScopeMatchContext(bundleID: "com.apple.Safari", windowTitle: "GitHub - PR 42 - Files changed")
+        ))
+
+        // A title regex and executable patterns, which are compiled, plus addresses.
+        let mixedRoot = SnippetGroup(
+            name: "Root",
+            includeWindowTitles: ["GitHub"],
+            includeURLs: ["github.com"],
+            includeExecPatterns: ["Safari|Chrome"]
+        )
+        let mixedLeaf = SnippetGroup(
+            name: "Leaf",
+            includeWindowTitleRegexes: ["PR [0-9]+"],
+            includeURLs: ["github.com/org/repo"],
+            includeExecPatterns: ["Safari"],
+            snippets: [SnippetModel(
+                title: "LGTM",
+                triggerKeyword: ";lgtm",
+                replacementText: "Looks good",
+                includeWindowTitles: ["Files changed"],
+                includeURLs: ["*/pull/*"],
+                includeExecPatterns: ["Applications"]
+            )],
+            parentID: mixedRoot.id
+        )
+        let matching = ScopeMatchContext(
+            bundleID: "com.apple.Safari",
+            windowTitle: "GitHub - PR 42 - Files changed",
+            browserURL: "https://github.com/org/repo/pull/42",
+            executablePath: "/Applications/Safari.app/Contents/MacOS/Safari"
+        )
+        XCTAssertTrue(try listed(root: mixedRoot, leaf: mixedLeaf, context: matching))
+
+        var wrongTitle = matching
+        wrongTitle.windowTitle = "GitHub - Issues - Files changed"
+        XCTAssertFalse(try listed(root: mixedRoot, leaf: mixedLeaf, context: wrongTitle))
+
+        var wrongURL = matching
+        wrongURL.browserURL = "https://github.com/other/repo/pull/42"
+        XCTAssertFalse(try listed(root: mixedRoot, leaf: mixedLeaf, context: wrongURL))
+
+        var wrongExecutable = matching
+        wrongExecutable.executablePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        XCTAssertFalse(try listed(root: mixedRoot, leaf: mixedLeaf, context: wrongExecutable))
+    }
+
     func testPrefixCandidatesRespectCaseSensitivityAndExactMatchFlag() {
         let caseSensitive = SnippetModel(
             title: "Upper Sig",

@@ -87,9 +87,11 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         let includeWindowTitles: [String]
         let excludeWindowTitles: [String]
         let foldedGroupIncludeWindowTitles: [String]?
+        let foldedGroupIncludeWindowTitleLayers: [FoldedWindowTitleIncludeLayer]
         let includeURLs: [String]
         let excludeURLs: [String]
         let foldedGroupIncludeURLs: [String]?
+        let foldedGroupIncludeURLLayers: [[String]]
 
         init?(snippet: SnippetModel, compiledScope: CompiledScopeRules?) {
             let resolvedCompiled: CompiledScopeRules?
@@ -104,9 +106,11 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
             let hasWindowLiterals = !snippet.includeWindowTitles.isEmpty
                 || !snippet.excludeWindowTitles.isEmpty
                 || !(snippet.foldedGroupIncludeWindowTitles?.isEmpty ?? true)
+                || snippet.foldedGroupIncludeWindowTitleLayers.contains(where: { !$0.isEmpty })
             let hasURLs = !snippet.includeURLs.isEmpty
                 || !snippet.excludeURLs.isEmpty
                 || !(snippet.foldedGroupIncludeURLs?.isEmpty ?? true)
+                || snippet.foldedGroupIncludeURLLayers.contains(where: { !$0.isEmpty })
 
             guard resolvedCompiled != nil || hasWindowLiterals || hasURLs else {
                 return nil
@@ -116,9 +120,13 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
             self.includeWindowTitles = resolvedCompiled == nil ? snippet.includeWindowTitles : []
             self.excludeWindowTitles = resolvedCompiled == nil ? snippet.excludeWindowTitles : []
             self.foldedGroupIncludeWindowTitles = resolvedCompiled == nil ? snippet.foldedGroupIncludeWindowTitles : nil
+            self.foldedGroupIncludeWindowTitleLayers = resolvedCompiled == nil
+                ? snippet.foldedGroupIncludeWindowTitleLayers
+                : []
             self.includeURLs = snippet.includeURLs
             self.excludeURLs = snippet.excludeURLs
             self.foldedGroupIncludeURLs = snippet.foldedGroupIncludeURLs
+            self.foldedGroupIncludeURLLayers = snippet.foldedGroupIncludeURLLayers
         }
 
         func appliesTo(context: ScopeMatchContext) -> Bool {
@@ -164,6 +172,18 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
                     guard matchedLiteral || matchedRegex else { return false }
                 }
 
+                for layer in compiled.foldedGroupIncludeWindowTitleLayers
+                    where !layer.literals.isEmpty || !layer.regexes.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = layer.literals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    })
+                    let matchedRegex = layer.regexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    })
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
+
                 if !compiled.excludeExecRegexes.isEmpty, let executablePath, !executablePath.isEmpty {
                     if compiled.excludeExecRegexes.contains(where: {
                         ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
@@ -182,6 +202,14 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
                 if let foldedExec = compiled.foldedGroupIncludeExecRegexes, !foldedExec.isEmpty {
                     guard let executablePath, !executablePath.isEmpty else { return false }
                     guard foldedExec.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                for layer in compiled.foldedGroupIncludeExecRegexLayers where !layer.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard layer.contains(where: {
                         ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
                     }) else {
                         return false
@@ -206,6 +234,15 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
                 if let foldedTitles = foldedGroupIncludeWindowTitles, !foldedTitles.isEmpty {
                     guard let windowTitle, !windowTitle.isEmpty else { return false }
                     guard foldedTitles.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                // A layer with a regex always compiles, so only literals reach this branch.
+                for layer in foldedGroupIncludeWindowTitleLayers where !layer.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    guard layer.literals.contains(where: {
                         ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
                     }) else {
                         return false
@@ -238,6 +275,14 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
                     }
                 } else {
                     return context.allowPendingURLVerification
+                }
+            }
+            for layer in foldedGroupIncludeURLLayers where !layer.isEmpty {
+                guard let browserURL, !browserURL.isEmpty else {
+                    return context.allowPendingURLVerification
+                }
+                guard layer.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
+                    return false
                 }
             }
 

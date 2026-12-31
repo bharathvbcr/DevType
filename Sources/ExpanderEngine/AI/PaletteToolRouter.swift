@@ -122,10 +122,17 @@ public enum PaletteToolRouter {
         query: String,
         sourceAppBundleID: String? = nil,
         pageHost: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         appRuleStore: AppRuleStore = .shared
     ) -> Bool {
         guard AIPreferences.isEnabled, AIPreferences.isSemanticRoutingEnabled else { return false }
-        if appRuleStore.resolvedAIEgressPolicy(for: sourceAppBundleID, pageHost: pageHost) == .blockAI {
+        if appRuleStore.resolvedAIEgressPolicy(
+            for: sourceAppBundleID,
+            pageHost: pageHost,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ) == .blockAI {
             return false
         }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,6 +175,8 @@ public enum PaletteToolRouter {
         timeout: Double = timeoutSeconds,
         sourceAppBundleID: String? = nil,
         pageHost: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
         appRuleStore: AppRuleStore = .shared
     ) async -> Routed? {
         guard let engine,
@@ -175,6 +184,8 @@ public enum PaletteToolRouter {
                   query: query,
                   sourceAppBundleID: sourceAppBundleID,
                   pageHost: pageHost,
+                  windowTitle: windowTitle,
+                  browserURL: browserURL,
                   appRuleStore: appRuleStore
               ) else {
             return nil

@@ -119,6 +119,7 @@ extension EventTapEngine {
                     bundleID: pendingBundleID,
                     windowTitle: pendingTitle,
                     browserURL: resolvedURL,
+                    executablePath: pendingURLContext.executablePath,
                     allowPendingURL: false
                 )
             }

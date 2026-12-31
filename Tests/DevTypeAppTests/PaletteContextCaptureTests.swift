@@ -91,6 +91,37 @@ final class PaletteContextCaptureTests: XCTestCase {
         )
     }
 
+    /// A Block AI rule for one window leaves the palette's AI on in the app's other windows.
+    func testBlockAIWindowRuleDisablesThePaletteOnlyInThatWindow() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePaletteAIWindowRule-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.apple.Notes",
+            windowTitlePattern: "Journal",
+            rule: AppRule(aiEgressPolicy: .blockAI)
+        )))
+        let loc = LocalizationManager.shared
+        let blocked = loc.s("ai.error.egressBlocked.appPolicyBlocked")
+
+        func reason(windowTitle: String?) -> String? {
+            InlineSearchController.resolvedAIDisabledReason(
+                localeDisabledReason: nil,
+                sourceAppBundleID: "com.apple.Notes",
+                sourcePageHost: nil,
+                windowTitle: windowTitle,
+                appRuleStore: ruleStore,
+                loc: loc
+            )
+        }
+        XCTAssertNil(reason(windowTitle: "Groceries"))
+        XCTAssertEqual(reason(windowTitle: "Journal"), blocked)
+        XCTAssertEqual(reason(windowTitle: nil), blocked, "An unread title still fails closed.")
+    }
+
     @MainActor
     func testBlockAIAppDisablesModelBackedAIRowsAndSkipsRoutingAndLappi() throws {
         _ = NSApplication.shared
