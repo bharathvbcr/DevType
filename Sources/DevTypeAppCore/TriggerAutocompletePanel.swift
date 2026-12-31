@@ -46,7 +46,7 @@ final class TriggerAutocompletePanel: NSPanel {
             )
 
             super.init(frame: .zero)
-            layer?.cornerRadius = DevTypeTheme.Radius.chip
+            layer?.cornerRadius = DevTypeTheme.Radius.control
             layer?.masksToBounds = true
             startObservingDisplayOptions()
 
