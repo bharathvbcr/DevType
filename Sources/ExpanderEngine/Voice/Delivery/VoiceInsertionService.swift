@@ -56,6 +56,7 @@ public final class VoiceInsertionService {
     ) {
         submitOverride = submit
         liveModeOverride = liveMode
+        self.focusedField = focusedField
         self.muteStore = muteStore
         self.frontmostBundleIdentifierProvider = frontmostBundleIdentifierProvider
         self.focusedField = focusedField
