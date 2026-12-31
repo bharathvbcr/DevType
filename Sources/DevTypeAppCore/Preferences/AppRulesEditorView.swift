@@ -14,8 +14,9 @@ extension PasteShortcut {
 
 /// Native AppKit editor consolidating global app filter mode (`allExcept` vs. `onlyListed`),
 /// global delivery defaults, and per-app rules (enablement, optional trigger/delimiter override,
-/// optional delivery policy, and optional post-paste settle delay) in a single preferences card.
-final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
+/// optional delivery policy including keystroke/backspace pacing delays, and optional post-paste
+/// settle delay) in a single preferences card.
+final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, ThemeReactive {
 
     private let ruleStore: AppRuleStore
     private let legacyPolicyStore: AppInjectionPolicyStore?
@@ -53,6 +54,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
     let appAIEgressPolicyPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
+    let appKeystrokeDelayField = NSTextField()
+    let appBackspaceDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
     private(set) var saveRuleButton: CapsuleButton!
@@ -81,6 +84,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
     private var tableHeightConstraint: NSLayoutConstraint?
     private var settleDelayWidthConstraint: NSLayoutConstraint?
+    private var keystrokeDelayWidthConstraint: NSLayoutConstraint?
+    private var backspaceDelayWidthConstraint: NSLayoutConstraint?
     private var rules: [(bundleID: String, rule: AppRule)] = []
     /// Bundle ID of the stored rule whose values the form is showing, if any.
     private var formRuleBundleID: String?
@@ -92,6 +97,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
     var feedbackLabelForTesting: NSTextField { feedbackLabel }
     var tableHeightConstraintForTesting: NSLayoutConstraint? { tableHeightConstraint }
     var settleDelayWidthConstraintForTesting: NSLayoutConstraint? { settleDelayWidthConstraint }
+    var keystrokeDelayWidthConstraintForTesting: NSLayoutConstraint? { keystrokeDelayWidthConstraint }
+    var backspaceDelayWidthConstraintForTesting: NSLayoutConstraint? { backspaceDelayWidthConstraint }
     var flowRowsForTesting: [AdaptiveFlowRow] { flowRows }
     var appDelimiterRowForTesting: AdaptiveFlowRow? { appDelimiterRow }
 
@@ -182,6 +189,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         feedbackBanner.layer?.borderWidth = snapshot.borderWidth
         tableHeightConstraint?.constant = snapshot.scaled(120)
         settleDelayWidthConstraint?.constant = snapshot.scaled(110)
+        keystrokeDelayWidthConstraint?.constant = snapshot.scaled(110)
+        backspaceDelayWidthConstraint?.constant = snapshot.scaled(110)
         applyDynamicLayerColors()
         updateLabelColumnWidth()
         needsLayout = true
@@ -380,6 +389,7 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         bundleIDField.setAccessibilityLabel(loc.s("prefs.general.mutedApps.bundleID"))
         bundleIDField.target = self
         bundleIDField.action = #selector(saveRuleTapped)
+        bundleIDField.delegate = self
         bundleIDField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         bundleIDField.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
 
@@ -491,6 +501,37 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             controls: [appSettleDelayField]
         )
 
+        appKeystrokeDelayField.translatesAutoresizingMaskIntoConstraints = false
+        appKeystrokeDelayField.dtBindFont(style: .footnote)
+        appKeystrokeDelayField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.appKeystrokeDelay"))
+        appKeystrokeDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.keystrokeDelay.help"))
+        appKeystrokeDelayField.target = self
+        appKeystrokeDelayField.action = #selector(saveRuleTapped)
+        let keystrokeDelayWidth = appKeystrokeDelayField.widthAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        keystrokeDelayWidth.isActive = true
+        keystrokeDelayWidthConstraint = keystrokeDelayWidth
+
+        let appKeystrokeDelayRow = makeSettingRow(
+            "prefs.general.deliveryRules.keystrokeDelay",
+            controls: [appKeystrokeDelayField]
+        )
+
+        appBackspaceDelayField.translatesAutoresizingMaskIntoConstraints = false
+        appBackspaceDelayField.dtBindFont(style: .footnote)
+        appBackspaceDelayField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.appBackspaceDelay"))
+        appBackspaceDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.backspaceDelay.help"))
+        appBackspaceDelayField.target = self
+        appBackspaceDelayField.action = #selector(saveRuleTapped)
+        let backspaceDelayWidth = appBackspaceDelayField.widthAnchor.constraint(equalToConstant: lastSnapshot.scaled(110))
+        backspaceDelayWidth.isActive = true
+        backspaceDelayWidthConstraint = backspaceDelayWidth
+
+        let appBackspaceDelayRow = makeSettingRow(
+            "prefs.general.deliveryRules.backspaceDelay",
+            controls: [appBackspaceDelayField]
+        )
+        updateDelayPlaceholders(for: nil)
+
         configureForcePlainTextPopup(
             appForcePlainTextPopup,
             includeInheritDefault: true,
@@ -568,6 +609,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             appShortcutRow,
             appPostPasteRow,
             appSettleDelayRow,
+            appKeystrokeDelayRow,
+            appBackspaceDelayRow,
             appForcePlainTextRow,
             appAIEgressPolicyRow,
             actionRow,
@@ -1014,6 +1057,40 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         return (true, clamped)
     }
 
+    private func parseDelayInput(
+        from field: NSTextField,
+        floor: Int,
+        ceiling: Int
+    ) -> (valid: Bool, milliseconds: Int?) {
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (true, nil)
+        }
+        guard let milliseconds = Int(trimmed),
+              milliseconds >= floor,
+              milliseconds <= ceiling else {
+            return (false, nil)
+        }
+        return (true, milliseconds)
+    }
+
+    private func updateDelayPlaceholders(for bundleID: String?) {
+        if let preset = AppInjectionPolicyStore.builtInPacingPreset(for: bundleID) {
+            appKeystrokeDelayField.placeholderString = loc.s(
+                "prefs.general.deliveryRules.delayPresetPlaceholder",
+                preset.keystrokeDelayMs
+            )
+            appBackspaceDelayField.placeholderString = loc.s(
+                "prefs.general.deliveryRules.delayPresetPlaceholder",
+                preset.backspaceDelayMs
+            )
+        } else {
+            let defaultPlaceholder = loc.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+            appKeystrokeDelayField.placeholderString = defaultPlaceholder
+            appBackspaceDelayField.placeholderString = defaultPlaceholder
+        }
+    }
+
     private func applyDynamicLayerColors() {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
@@ -1125,6 +1202,8 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         clearFeedback()
         if let row = ruleRow(for: bundleID) {
             showStoredRule(at: row)
+        } else {
+            updateDelayPlaceholders(for: bundleID)
         }
     }
 
@@ -1200,16 +1279,33 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             return
         }
 
-        // This editor has no keystroke/backspace delay fields: keep whatever pacing the rule already
-        // carries (migrated from injection-policies.json or persisted on the rule).
-        let existingDelivery = ruleStore.injectionPolicy(for: canonical)
+        let keystrokeParse = parseDelayInput(
+            from: appKeystrokeDelayField,
+            floor: InjectTiming.keystrokeDelayFloorMs,
+            ceiling: InjectTiming.keystrokeDelayCeilingMs
+        )
+        guard keystrokeParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.invalidKeystrokeDelay"))
+            return
+        }
+
+        let backspaceParse = parseDelayInput(
+            from: appBackspaceDelayField,
+            floor: InjectTiming.backspaceDelayFloorMs,
+            ceiling: InjectTiming.backspaceDelayCeilingMs
+        )
+        guard backspaceParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.invalidBackspaceDelay"))
+            return
+        }
+
         let candidateDelivery = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
             pasteShortcut: pasteShortcut,
             postPasteActions: selectedAppPostPasteActionMode(),
             forcePlainText: selectedAppForcePlainText(),
-            keystrokeDelayMs: existingDelivery?.keystrokeDelayMs,
-            backspaceDelayMs: existingDelivery?.backspaceDelayMs
+            keystrokeDelayMs: keystrokeParse.milliseconds,
+            backspaceDelayMs: backspaceParse.milliseconds
         )
         let deliveryPolicy: AppInjectionPolicy? = candidateDelivery == .default ? nil : candidateDelivery
 
@@ -1250,6 +1346,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         selectAppForcePlainText(nil)
         selectAppAIEgressPolicy(nil)
         appSettleDelayField.stringValue = ""
+        appKeystrokeDelayField.stringValue = ""
+        appBackspaceDelayField.stringValue = ""
+        updateDelayPlaceholders(for: nil)
         updateDelimiterControlsVisibility()
     }
 
@@ -1295,6 +1394,12 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
             if let forcePlainText = delivery.forcePlainText {
                 parts.append(forcePlainTextTitle(for: forcePlainText))
             }
+            if let keystrokeDelayMs = delivery.keystrokeDelayMs {
+                parts.append(loc.s("prefs.general.deliveryRules.keystrokeDelayValue", keystrokeDelayMs))
+            }
+            if let backspaceDelayMs = delivery.backspaceDelayMs {
+                parts.append(loc.s("prefs.general.deliveryRules.backspaceDelayValue", backspaceDelayMs))
+            }
         }
         if let aiEgressPolicy = entry.rule.aiEgressPolicy, aiEgressPolicy != .inherit {
             parts.append(aiEgressPolicyTitle(for: aiEgressPolicy))
@@ -1335,6 +1440,13 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         loadRuleIntoForm(rules[row])
     }
 
+    // MARK: - NSTextFieldDelegate
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === bundleIDField else { return }
+        updateDelayPlaceholders(for: bundleIDField.stringValue)
+    }
+
     private func loadRuleIntoForm(_ entry: (bundleID: String, rule: AppRule)) {
         formRuleBundleID = entry.bundleID
         bundleIDField.stringValue = entry.bundleID
@@ -1358,6 +1470,9 @@ final class AppRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelega
         } else {
             appSettleDelayField.stringValue = ""
         }
+        appKeystrokeDelayField.stringValue = delivery.keystrokeDelayMs.map(String.init) ?? ""
+        appBackspaceDelayField.stringValue = delivery.backspaceDelayMs.map(String.init) ?? ""
+        updateDelayPlaceholders(for: entry.bundleID)
         updateDelimiterControlsVisibility()
         clearFeedback()
     }

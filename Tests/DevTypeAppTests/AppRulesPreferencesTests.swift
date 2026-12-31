@@ -307,6 +307,91 @@ final class AppRulesPreferencesTests: XCTestCase {
         XCTAssertNil(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.VSCode"))
     }
 
+    func testPerAppKeystrokeAndBackspaceDelayControlsSaveLoadOptOutAndClear() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir(prefix: "DevTypeAppRulesDelays")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(
+            fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName),
+            selfBundleIdentifierProvider: { "com.devtype.DevType" }
+        )
+        let editor = AppRulesEditorView(
+            ruleStore: ruleStore,
+            timingStore: InjectTimingStore(fileURL: dir.appendingPathComponent("inject-timing.json")),
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+        let loc = LocalizationManager.shared
+
+        // Initial placeholders use the default auto placeholder.
+        let defaultPlaceholder = loc.s("prefs.general.deliveryRules.delayDefaultPlaceholder")
+        XCTAssertEqual(editor.appKeystrokeDelayField.placeholderString, defaultPlaceholder)
+        XCTAssertEqual(editor.appBackspaceDelayField.placeholderString, defaultPlaceholder)
+
+        // Picking a known remote app shows its built-in preset values in the placeholders.
+        editor.fillBundleID("com.citrix.workspace")
+        XCTAssertEqual(
+            editor.appKeystrokeDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 12)
+        )
+        XCTAssertEqual(
+            editor.appBackspaceDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 16)
+        )
+
+        // Explicit 0 ms saves 0 (not nil) so the user can opt out of the built-in remote preset.
+        editor.appKeystrokeDelayField.stringValue = "0"
+        editor.appBackspaceDelayField.stringValue = "0"
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+
+        let optOutPolicy = try XCTUnwrap(ruleStore.injectionPolicy(for: "com.citrix.workspace"))
+        XCTAssertEqual(optOutPolicy.keystrokeDelayMs, 0)
+        XCTAssertEqual(optOutPolicy.backspaceDelayMs, 0)
+        let resolvedOptOut = ruleStore.resolvedInjectionPolicy(for: "com.citrix.workspace")
+        XCTAssertEqual(resolvedOptOut.keystrokeDelayMs, 0)
+        XCTAssertEqual(resolvedOptOut.backspaceDelayMs, 0)
+
+        // Form resets fields and placeholders back to default after saving.
+        XCTAssertEqual(editor.appKeystrokeDelayField.stringValue, "")
+        XCTAssertEqual(editor.appBackspaceDelayField.stringValue, "")
+        XCTAssertEqual(editor.appKeystrokeDelayField.placeholderString, defaultPlaceholder)
+        XCTAssertEqual(editor.appBackspaceDelayField.placeholderString, defaultPlaceholder)
+
+        // Table summary shows explicit 0 ms tokens.
+        let rowLabel = try XCTUnwrap(
+            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
+        )
+        XCTAssertTrue(rowLabel.stringValue.contains(loc.s("prefs.general.deliveryRules.keystrokeDelayValue", 0)))
+        XCTAssertTrue(rowLabel.stringValue.contains(loc.s("prefs.general.deliveryRules.backspaceDelayValue", 0)))
+
+        // Selecting the row reloads "0" into both fields and restores the Citrix preset placeholders.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.appKeystrokeDelayField.stringValue, "0")
+        XCTAssertEqual(editor.appBackspaceDelayField.stringValue, "0")
+        XCTAssertEqual(
+            editor.appKeystrokeDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 12)
+        )
+        XCTAssertEqual(
+            editor.appBackspaceDelayField.placeholderString,
+            loc.s("prefs.general.deliveryRules.delayPresetPlaceholder", 16)
+        )
+
+        // Clearing both fields saves nil so resolution falls back to the built-in Citrix preset.
+        editor.appKeystrokeDelayField.stringValue = ""
+        editor.appBackspaceDelayField.stringValue = ""
+        editor.saveRuleTapped()
+        XCTAssertNil(editor.validationFeedback)
+        XCTAssertNil(ruleStore.injectionPolicy(for: "com.citrix.workspace"))
+        let resolvedFallback = ruleStore.resolvedInjectionPolicy(for: "com.citrix.workspace")
+        XCTAssertEqual(resolvedFallback.keystrokeDelayMs, 12)
+        XCTAssertEqual(resolvedFallback.backspaceDelayMs, 16)
+    }
+
     func testGeneralPreferencesUsesUnifiedAppRulesEditor() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir(prefix: "DevTypeGeneralAppRules")
