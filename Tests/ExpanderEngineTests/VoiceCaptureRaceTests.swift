@@ -102,6 +102,12 @@ final class VoiceCaptureRaceTests: XCTestCase {
                 String(describing: $0).lowercased().contains("fail")
             }
         }
+
+        func snapshot() -> [SessionPhase] {
+            lock.lock()
+            defer { lock.unlock() }
+            return phases
+        }
     }
 
     private final class LockedFlag: @unchecked Sendable {
@@ -317,6 +323,93 @@ final class VoiceCaptureRaceTests: XCTestCase {
         XCTAssertTrue(newerCaptureIsActive, "The stale start tore down the newer capture.")
         let cancelAccepted = await coordinator.cancelSession()
         XCTAssertTrue(cancelAccepted, "The stale start replaced the newer active session state.")
+    }
+
+    func testLockInHandsFreeOnHandsFreeSessionIsIdempotentAndDoesNotFault() async throws {
+        let spy = CaptureSpy()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceLockIdempotent_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = VoiceSessionCoordinator(
+            capture: spy,
+            store: VoiceSessionStore(baseDirectory: directory)
+        )
+        let reportedPhases = PhaseRecorder()
+        await coordinator.setOnPhaseChange { phase in reportedPhases.append(phase) }
+
+        try await coordinator.startSession(
+            snapshot: makeSnapshot(generation: SessionGeneration(rawValue: 1)),
+            mode: .handsFree,
+            enableLiveRecognition: false
+        )
+
+        let locked = await coordinator.lockInHandsFree()
+        XCTAssertTrue(locked, "Locking an already hands-free session must succeed idempotently.")
+        let isCapturing = await spy.isCapturing
+        let cancelCount = await spy.cancelCount
+        XCTAssertTrue(isCapturing, "Idempotent lock must keep audio capture active.")
+        XCTAssertEqual(cancelCount, 0, "Idempotent lock must not tear down capture.")
+        XCTAssertFalse(
+            reportedPhases.containsFailure(),
+            "Duplicate hands-free lock must not fault with a protocol violation."
+        )
+
+        _ = await coordinator.cancelSession()
+    }
+
+    func testLockInHandsFreeDuringStartStatePreparationPromotesSessionToHandsFree() async throws {
+        let spy = CaptureSpy()
+        let gate = SuspensionGate()
+        let paused = LockedFlag()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("VoiceLockDuringStartPrep_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = VoiceSessionCoordinator(
+            capture: spy,
+            store: VoiceSessionStore(baseDirectory: directory),
+            startStatePreparation: { _ in
+                paused.set()
+                await gate.wait()
+            }
+        )
+        let reportedPhases = PhaseRecorder()
+        await coordinator.setOnPhaseChange { phase in reportedPhases.append(phase) }
+
+        let start = Task {
+            try await coordinator.startSession(
+                snapshot: self.makeSnapshot(generation: SessionGeneration(rawValue: 1)),
+                mode: .hold,
+                enableLiveRecognition: false
+            )
+        }
+        let pauseDeadline = Date().addingTimeInterval(10)
+        while !paused.read(), Date() < pauseDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(paused.read(), "startSession never reached startStatePreparation.")
+
+        let locked = await coordinator.lockInHandsFree()
+        XCTAssertTrue(locked, "Pre-state lockInHandsFree must be buffered for the admitted start.")
+
+        await gate.open()
+        try await start.value
+
+        let phases = reportedPhases.snapshot()
+        XCTAssertTrue(
+            phases.contains(.capturing(mode: .handsFree)),
+            "Buffered pre-state lock must promote capture to .handsFree."
+        )
+        XCTAssertFalse(
+            phases.contains(.capturing(mode: .hold)),
+            "Session must not emit .capturing(.hold) after pre-state lock promotion."
+        )
+        XCTAssertFalse(reportedPhases.containsFailure())
+        let isCapturing = await spy.isCapturing
+        XCTAssertTrue(isCapturing)
+
+        _ = await coordinator.cancelSession()
     }
 
     /// The bug: the coordinator awaited twice before opening the microphone but only checked the

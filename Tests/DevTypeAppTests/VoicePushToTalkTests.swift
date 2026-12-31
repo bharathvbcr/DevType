@@ -288,4 +288,71 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
         XCTAssertTrue(probe.events.isEmpty)
     }
+
+    func testLockInHandsFreeRespectsPreparingStartingAndFinishingPhases() {
+        _ = NSApplication.shared
+        defer {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            VoiceHUDPanel.shared.hide()
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+
+        // During `.preparing`, `lockInHandsFree()` promotes `activeDictationMode` locally without
+        // faulting, and a subsequent `.capturing(.hold)` phase callback must not regress it.
+        let preparingController = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: {},
+            skipsHardwareDictationStartForTesting: true
+        )
+        preparingController.startHoldDictation()
+        XCTAssertEqual(preparingController.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertEqual(preparingController.activeDictationModeForTesting, .hold)
+
+        preparingController.lockInHandsFree()
+        XCTAssertEqual(preparingController.lifecyclePhaseForTesting, .preparing(attempt: 1))
+        XCTAssertEqual(preparingController.activeDictationModeForTesting, .handsFree)
+
+        preparingController.handlePhaseForTesting(.capturing(mode: .hold), attempt: 1)
+        XCTAssertEqual(
+            preparingController.activeDictationModeForTesting,
+            .handsFree,
+            "A `.capturing(.hold)` phase update must not overwrite an already locked `.handsFree` mode."
+        )
+
+        // During `.starting`, `lockInHandsFree()` promotes `activeDictationMode` to `.handsFree`.
+        let startingController = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: {},
+            skipsHardwareDictationStartForTesting: true
+        )
+        startingController.startHoldDictation()
+        startingController.mutateLifecycleForTesting { lifecycle in
+            _ = lifecycle.beginCoordinatorStart(attempt: 1)
+        }
+        XCTAssertEqual(startingController.lifecyclePhaseForTesting, .starting(attempt: 1))
+        XCTAssertEqual(startingController.activeDictationModeForTesting, .hold)
+
+        startingController.lockInHandsFree()
+        XCTAssertEqual(startingController.lifecyclePhaseForTesting, .starting(attempt: 1))
+        XCTAssertEqual(startingController.activeDictationModeForTesting, .handsFree)
+
+        // During `.finishing`, `lockInHandsFree()` must be ignored.
+        let finishingController = VoiceDictationController.makeForTesting(
+            onCloseRecoveryPopover: {},
+            skipsHardwareDictationStartForTesting: true
+        )
+        finishingController.startHoldDictation()
+        finishingController.mutateLifecycleForTesting { lifecycle in
+            _ = lifecycle.beginCoordinatorStart(attempt: 1)
+            _ = lifecycle.requestStop()
+        }
+        XCTAssertEqual(finishingController.lifecyclePhaseForTesting, .finishing(attempt: 1))
+        XCTAssertEqual(finishingController.activeDictationModeForTesting, .hold)
+
+        finishingController.lockInHandsFree()
+        XCTAssertEqual(finishingController.lifecyclePhaseForTesting, .finishing(attempt: 1))
+        XCTAssertEqual(
+            finishingController.activeDictationModeForTesting,
+            .hold,
+            "Lock requests must be ignored while the session is finishing."
+        )
+    }
 }
