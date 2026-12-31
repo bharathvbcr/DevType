@@ -75,6 +75,10 @@ public actor VoiceSessionCoordinator {
     /// reentrant at cleanup and MainActor hops, so a task bag alone is not installed early enough
     /// to prevent an older caller from resuming and publishing stale state.
     private var startAdmissionID: UUID?
+    /// Tracks a `lockInHandsFree()` request that arrived while `startSession` was suspended
+    /// before installing `activeState`. Scoped to `startAdmissionID` so a superseded or cancelled
+    /// start can never leak a hands-free lock into a later session.
+    private var pendingHandsFreeLockAdmissionID: UUID?
     /// Half-duplex audio lease held while the microphone tap is open for the active session.
     private var activeAudioLease: VoiceAudioArbitrator.CaptureLease?
 
@@ -666,6 +670,7 @@ public actor VoiceSessionCoordinator {
 
         let admissionID = UUID()
         startAdmissionID = admissionID
+        pendingHandsFreeLockAdmissionID = nil
 
         // Exclusive audio lifecycle: starting dictation immediately preempts all active speech
         // output (local neural TTS and on-device AVSpeechSynthesizer) and its arbitrator lease
@@ -724,8 +729,12 @@ public actor VoiceSessionCoordinator {
 
         let state = VoiceSessionState(snapshot: snapshot, phase: .preparing)
         self.activeState = state
+        let effectiveMode: DictationMode = pendingHandsFreeLockAdmissionID == admissionID ? .handsFree : mode
         if startAdmissionID == admissionID {
             startAdmissionID = nil
+        }
+        if pendingHandsFreeLockAdmissionID == admissionID {
+            pendingHandsFreeLockAdmissionID = nil
         }
 
         // Create session directory & manifest before capture starts. If this gate fails, do not
@@ -749,7 +758,7 @@ public actor VoiceSessionCoordinator {
 
         // Reduce start event
         _ = processEvent(
-            .startCapture(mode: mode),
+            .startCapture(mode: effectiveMode),
             generation: generation,
             enableLiveRecognition: enableLiveRecognition
         )
@@ -781,9 +790,17 @@ public actor VoiceSessionCoordinator {
             if startAdmissionID == admissionID {
                 startAdmissionID = nil
             }
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
+            }
             throw error
         }
-        guard startAdmissionID == admissionID else { throw CancellationError() }
+        guard startAdmissionID == admissionID else {
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
+            }
+            throw CancellationError()
+        }
     }
 
     /// Extends admission validation once the task bag and app insertion lease exist. A stale caller
@@ -801,6 +818,9 @@ public actor VoiceSessionCoordinator {
             let stillOwnsBag = taskBag === bag
             if startAdmissionID == admissionID {
                 startAdmissionID = nil
+            }
+            if pendingHandsFreeLockAdmissionID == admissionID {
+                pendingHandsFreeLockAdmissionID = nil
             }
             if stillOwnsBag {
                 taskBag = nil
@@ -826,7 +846,14 @@ public actor VoiceSessionCoordinator {
     public func lockInHandsFree() async -> Bool {
         let pendingCaptureStart = captureStartTask
         await pendingCaptureStart?.value
-        guard let state = activeState, taskBag != nil else { return false }
+        guard let state = activeState, taskBag != nil else {
+            if let admissionID = startAdmissionID {
+                pendingHandsFreeLockAdmissionID = admissionID
+                return true
+            }
+            return false
+        }
+        guard case .capturing = state.phase else { return false }
         let generation = state.snapshot.generation
         return processEvent(.lockInHandsFree, generation: generation)
     }
@@ -849,6 +876,7 @@ public actor VoiceSessionCoordinator {
     @discardableResult
     public func cancelSessionForTermination() async -> Bool {
         startAdmissionID = nil
+        pendingHandsFreeLockAdmissionID = nil
         if activeState == nil || taskBag == nil {
             await capture.cancelCapture()
             return false

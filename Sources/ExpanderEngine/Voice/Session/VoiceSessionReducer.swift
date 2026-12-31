@@ -152,6 +152,9 @@ public enum VoiceSessionReducer {
             commands.append(.notifyHUD(phase: state.phase))
             commands.append(.persistManifest(phase: state.phase))
 
+        case (.capturing(.handsFree), .lockInHandsFree):
+            return .success(commands)
+
         case (.capturing, .stopCapture):
             state.phase = .finalizingAudio
             commands.append(.finalizeAudioCapture)
