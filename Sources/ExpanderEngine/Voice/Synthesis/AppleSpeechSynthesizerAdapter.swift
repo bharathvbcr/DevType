@@ -194,6 +194,19 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
         }
 
         let startTime = Date()
+        let remainingBudget = request.deadline.timeIntervalSince(startTime)
+        guard remainingBudget > 0 else {
+            throw VoiceFailure(
+                stage: .synthesis,
+                code: .requestTimeout,
+                providerID: descriptor.id,
+                retryClass: .afterUserAction,
+                artifactState: .absent,
+                userAction: .retryWithOtherProvider,
+                redactedDetail: "Apple on-device synthesis deadline expired before rendering"
+            )
+        }
+
         let rate = Self.utteranceRate(forSpeed: request.speed)
         let session = ActiveSynthesisSession(
             providerID: descriptor.id,
@@ -201,6 +214,27 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
         )
         register(session, for: request.sessionID)
         defer { unregister(session, for: request.sessionID) }
+
+        let providerID = descriptor.id
+        let sleepNanos = Self.sleepNanoseconds(for: remainingBudget)
+        let deadlineTask = Task {
+            do {
+                try await Task.sleep(nanoseconds: sleepNanos)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            session.fail(VoiceFailure(
+                stage: .synthesis,
+                code: .requestTimeout,
+                providerID: providerID,
+                retryClass: .afterUserAction,
+                artifactState: .absent,
+                userAction: .retryWithOtherProvider,
+                redactedDetail: "Apple on-device synthesis timed out"
+            ))
+        }
+        defer { deadlineTask.cancel() }
 
         let rendered: RenderedPCM = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -275,6 +309,16 @@ public final class AppleSpeechSynthesizerAdapter: SpeechSynthesizer, @unchecked 
         }
         lock.unlock()
     }
+
+    private static func sleepNanoseconds(for interval: TimeInterval) -> UInt64 {
+        guard interval.isFinite, interval > 0 else { return 0 }
+        let scaled = interval * 1_000_000_000
+        let cap: Double = 1_000_000_000_000_000_000
+        if scaled >= cap {
+            return 1_000_000_000_000_000_000
+        }
+        return max(1, UInt64(scaled))
+    }
 }
 
 private struct RenderedPCM: Sendable {
@@ -296,7 +340,9 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
     private var isFloat = true
     private var bitsPerSample = 32
     private var cancelled = false
+    private var failed = false
     private var resumed = false
+    private var pendingFailure: Error?
     private var continuation: CheckedContinuation<RenderedPCM, Error>?
     private var stopHandler: (@Sendable () -> Void)?
 
@@ -314,6 +360,13 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
             continuation.resume(throwing: CancellationError())
             return false
         }
+        if let pendingFailure {
+            resumed = true
+            self.pendingFailure = nil
+            stateLock.unlock()
+            continuation.resume(throwing: pendingFailure)
+            return false
+        }
         self.continuation = continuation
         stateLock.unlock()
         return true
@@ -323,7 +376,7 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
         let shouldStopImmediately: Bool = {
             stateLock.lock()
             defer { stateLock.unlock() }
-            if cancelled {
+            if cancelled || failed {
                 return true
             }
             if resumed {
@@ -359,9 +412,16 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
         let (stop, activeContinuation): ((@Sendable () -> Void)?, CheckedContinuation<RenderedPCM, Error>?) = {
             stateLock.lock()
             defer { stateLock.unlock() }
+            if resumed {
+                return (nil, nil)
+            }
+            failed = true
             let currentStop = stopHandler
             stopHandler = nil
-            guard !resumed, let currentContinuation = continuation else {
+            guard let currentContinuation = continuation else {
+                if pendingFailure == nil {
+                    pendingFailure = error
+                }
                 return (currentStop, nil)
             }
             resumed = true
@@ -379,7 +439,7 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
             let outcome: (CheckedContinuation<RenderedPCM, Error>, Result<RenderedPCM, Error>)? = {
                 stateLock.lock()
                 defer { stateLock.unlock() }
-                guard !cancelled, !resumed, let currentContinuation = continuation else {
+                guard !cancelled, !failed, !resumed, let currentContinuation = continuation else {
                     return nil
                 }
                 resumed = true
@@ -443,7 +503,7 @@ private final class ActiveSynthesisSession: @unchecked Sendable {
         let overflowed: Bool = {
             stateLock.lock()
             defer { stateLock.unlock() }
-            guard !cancelled, !resumed else {
+            guard !cancelled, !failed, !resumed else {
                 return false
             }
             if sampleRate == 0 {

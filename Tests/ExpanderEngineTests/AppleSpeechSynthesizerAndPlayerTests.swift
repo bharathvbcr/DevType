@@ -316,6 +316,77 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         }
     }
 
+    func testSynthesizeRejectsAlreadyExpiredDeadlineBeforeRendering() async {
+        let renderCalls = AdapterLockedInt()
+        let adapter = AppleSpeechSynthesizerAdapter(
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            voiceCatalogProvider: { [Self.samanthaVoice] },
+            bufferRenderer: { _, _, _, _ in
+                renderCalls.increment()
+                return {}
+            }
+        )
+
+        do {
+            _ = try await adapter.synthesize(SynthesisRequest(
+                text: "Expired before render",
+                voiceID: Self.samanthaVoice.identifier,
+                locale: Locale(identifier: "en_US"),
+                deadline: Date().addingTimeInterval(-1.0),
+                privacyRoute: .onDeviceOnly
+            ))
+            XCTFail("Expected expired deadline to fail with VoiceFailure(.requestTimeout)")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .requestTimeout)
+        } catch {
+            XCTFail("Expected VoiceFailure(.requestTimeout), got \(error)")
+        }
+        XCTAssertEqual(renderCalls.value, 0)
+    }
+
+    func testSynthesizeEnforcesDeadlineWhenRendererStallsWithoutZeroFrame() async {
+        let stopped = expectation(description: "Stalled renderer stopped on deadline")
+        let lateCallbackHolder = AdapterLateBufferHolder()
+
+        let adapter = AppleSpeechSynthesizerAdapter(
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            voiceCatalogProvider: { [Self.samanthaVoice] },
+            bufferRenderer: { _, _, _, onBuffer in
+                lateCallbackHolder.set(onBuffer)
+                if let partial = Self.makeFloatPCMBuffer(samples: [0.1, -0.1], sampleRate: 24_000, channels: 1) {
+                    onBuffer(partial)
+                }
+                return {
+                    stopped.fulfill()
+                }
+            }
+        )
+
+        do {
+            _ = try await adapter.synthesize(SynthesisRequest(
+                text: "Stalled Apple renderer",
+                voiceID: Self.samanthaVoice.identifier,
+                locale: Locale(identifier: "en_US"),
+                deadline: Date().addingTimeInterval(0.08),
+                privacyRoute: .onDeviceOnly
+            ))
+            XCTFail("Expected stalled renderer to time out with VoiceFailure(.requestTimeout)")
+        } catch let failure as VoiceFailure {
+            XCTAssertEqual(failure.stage, .synthesis)
+            XCTAssertEqual(failure.code, .requestTimeout)
+        } catch {
+            XCTFail("Expected VoiceFailure(.requestTimeout), got \(error)")
+        }
+
+        await fulfillment(of: [stopped], timeout: 10)
+
+        // Delivering a late 0-frame callback after timeout must remain a safe no-op.
+        if let terminal = Self.makeFloatPCMBuffer(samples: [], sampleRate: 24_000, channels: 1) {
+            lateCallbackHolder.deliver(terminal)
+        }
+    }
+
     func testPlayRejectsPreCancelledTaskWithCancellationError() async throws {
         let pcm = Data(repeating: 0, count: 64)
         let wav = WavTestData.createWavData(fromPCM: pcm, sampleRate: 24_000, channels: 1, bitsPerSample: 16)

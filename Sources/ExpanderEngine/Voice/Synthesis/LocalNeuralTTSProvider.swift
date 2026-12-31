@@ -44,9 +44,13 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
             maximumResponseBytes: maximumResponseBytes,
             safetyGate: safetyGate,
             transport: { request, maxBytes in
-                try await LocalEndpointSecurity.data(
+                let deadline = request.timeoutInterval > 0
+                    ? Date().addingTimeInterval(request.timeoutInterval)
+                    : nil
+                return try await LocalEndpointSecurity.data(
                     for: request,
-                    maximumResponseBytes: maxBytes
+                    maximumResponseBytes: maxBytes,
+                    deadline: deadline
                 )
             }
         )
@@ -133,9 +137,10 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
         request.timeoutInterval = readinessTimeout
 
         do {
-            let (_, response) = try await transport(
-                request,
-                LocalEndpointSecurity.maximumReadinessResponseBytes
+            let (_, response) = try await executeWithDeadline(
+                request: request,
+                maximumResponseBytes: LocalEndpointSecurity.maximumReadinessResponseBytes,
+                budget: readinessTimeout
             )
             guard let http = response as? HTTPURLResponse,
                   !(300...399).contains(http.statusCode),
@@ -170,9 +175,10 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
         request.timeoutInterval = catalogTimeout
 
         do {
-            let (data, response) = try await transport(
-                request,
-                LocalEndpointSecurity.maximumModelCatalogResponseBytes
+            let (data, response) = try await executeWithDeadline(
+                request: request,
+                maximumResponseBytes: LocalEndpointSecurity.maximumModelCatalogResponseBytes,
+                budget: catalogTimeout
             )
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
@@ -261,9 +267,11 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
             )
         }
 
+        let effectiveBudget = min(synthesisTimeout, remainingBudget)
+
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = min(synthesisTimeout, max(1.0, remainingBudget))
+        urlRequest.timeoutInterval = effectiveBudget
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("audio/wav, audio/pcm, application/octet-stream", forHTTPHeaderField: "Accept")
 
@@ -279,7 +287,11 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport(urlRequest, maximumResponseBytes)
+            (data, response) = try await executeWithDeadline(
+                request: urlRequest,
+                maximumResponseBytes: maximumResponseBytes,
+                budget: effectiveBudget
+            )
         } catch is CancellationError {
             throw CancellationError()
         } catch let violation as LocalEndpointSecurity.Violation {
@@ -392,6 +404,61 @@ public final class LocalNeuralTTSProvider: SpeechSynthesizer, @unchecked Sendabl
             voiceID: request.voiceID,
             latencyMs: latencyMs
         )
+    }
+
+    private struct LocalDeadlineExceededError: Error {}
+
+    private func executeWithDeadline(
+        request: URLRequest,
+        maximumResponseBytes: Int,
+        budget: TimeInterval
+    ) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        guard budget > 0 else {
+            throw URLError(.timedOut)
+        }
+
+        let transport = self.transport
+        let sleepNanos = Self.sleepNanoseconds(for: budget)
+
+        do {
+            return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+                group.addTask {
+                    try await transport(request, maximumResponseBytes)
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: sleepNanos)
+                    try Task.checkCancellation()
+                    throw LocalDeadlineExceededError()
+                }
+
+                guard let result = try await group.next() else {
+                    throw CancellationError()
+                }
+                group.cancelAll()
+                return result
+            }
+        } catch is LocalDeadlineExceededError {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw URLError(.timedOut)
+        } catch {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+    }
+
+    private static func sleepNanoseconds(for interval: TimeInterval) -> UInt64 {
+        guard interval.isFinite, interval > 0 else { return 0 }
+        let scaled = interval * 1_000_000_000
+        let cap: Double = 1_000_000_000_000_000_000
+        if scaled >= cap {
+            return 1_000_000_000_000_000_000
+        }
+        return max(1, UInt64(scaled))
     }
 
     private func mapSecurityViolation(_ violation: LocalEndpointSecurity.Violation) -> VoiceFailure {

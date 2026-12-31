@@ -103,6 +103,12 @@ final class LocalEndpointSecurityTests: XCTestCase {
         XCTAssertNil(configuration.httpCookieStorage)
         XCTAssertNil(configuration.urlCredentialStorage)
         XCTAssertNil(configuration.urlCache)
+        XCTAssertEqual(
+            configuration.timeoutIntervalForResource,
+            LocalEndpointSecurity.defaultResourceTimeoutInterval
+        )
+        XCTAssertGreaterThan(configuration.timeoutIntervalForResource, 0)
+        XCTAssertLessThan(configuration.timeoutIntervalForResource, 300)
     }
 
     func testBoundedTransportAcceptsAResponseAtTheExactLimit() async throws {
@@ -783,6 +789,92 @@ final class LocalEndpointSecurityTests: XCTestCase {
         XCTAssertTrue(LocalEndpointSecurity.sessionOverride === session)
     }
 
+    func testBoundedTransportEnforcesWallClockDeadlineOnTricklingResponse() async throws {
+        BoundedLocalResponseURLProtocol.resetStops()
+        let session = makeDelegateBearingSession()
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1/trickle")))
+        request.timeoutInterval = 30.0
+
+        do {
+            _ = try await LocalEndpointSecurity.data(
+                for: request,
+                maximumResponseBytes: 64,
+                deadline: Date().addingTimeInterval(0.12),
+                using: session
+            )
+            XCTFail("Expected trickling response to time out at the wall-clock deadline")
+        } catch is CancellationError {
+            XCTFail("Deadline expiry must throw URLError.timedOut, not CancellationError")
+        } catch {
+            assertURLError(error, code: .timedOut)
+        }
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        while !BoundedLocalResponseURLProtocol.didStop("/trickle") {
+            if clock.now - started > .seconds(1) { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(
+            BoundedLocalResponseURLProtocol.didStop("/trickle"),
+            "Expiring the wall-clock deadline must cancel the underlying URLSessionDataTask"
+        )
+    }
+
+    func testBoundedTransportRejectsAlreadyExpiredDeadlineBeforeTransport() async throws {
+        BoundedLocalResponseURLProtocol.resetHits()
+        let session = makeBoundedTransportSession()
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1/exact")))
+
+        do {
+            _ = try await LocalEndpointSecurity.data(
+                for: request,
+                maximumResponseBytes: 8,
+                deadline: Date().addingTimeInterval(-1.0),
+                using: session
+            )
+            XCTFail("Expected an already-expired deadline to fail immediately")
+        } catch is CancellationError {
+            XCTFail("Expired deadline must throw URLError.timedOut, not CancellationError")
+        } catch {
+            assertURLError(error, code: .timedOut)
+        }
+
+        XCTAssertEqual(
+            BoundedLocalResponseURLProtocol.hitCount(for: "/exact"),
+            0,
+            "An already-expired deadline must not start a network request"
+        )
+    }
+
+    func testBoundedTransportPreservesExternalCancellationWithActiveDeadline() async throws {
+        let session = makeBoundedTransportSession()
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1/hanging")))
+        let task = Task {
+            try await LocalEndpointSecurity.data(
+                for: request,
+                maximumResponseBytes: 8,
+                deadline: Date().addingTimeInterval(10.0),
+                using: session
+            )
+        }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled read with an active deadline must not succeed")
+        } catch is CancellationError {
+            // Expected: external caller cancellation stays CancellationError.
+        } catch {
+            XCTFail("Expected CancellationError, got \(error)")
+        }
+    }
+
     func testPreferencesRejectRemoteWritesAndHealStaleRemoteDefaults() throws {
         let local = try XCTUnwrap(URL(string: "http://localhost:1234/v1/chat/completions"))
         let remote = try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions"))
@@ -1251,6 +1343,12 @@ private final class BoundedLocalResponseURLProtocol: URLProtocol, @unchecked Sen
             )
         case "/redirect-loopback":
             redirectWithoutFollowing(requestURL)
+        case "/trickle":
+            deliverTrickle(
+                responseURL: requestURL,
+                chunkCount: 20,
+                intervalMilliseconds: 40
+            )
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
         }
@@ -1335,6 +1433,46 @@ private final class BoundedLocalResponseURLProtocol: URLProtocol, @unchecked Sen
         storeTail(work)
         DispatchQueue.global(qos: .userInitiated).asyncAfter(
             deadline: .now() + .milliseconds(staggerMilliseconds),
+            execute: work
+        )
+    }
+
+    private func deliverTrickle(
+        responseURL: URL,
+        chunkCount: Int,
+        intervalMilliseconds: Int
+    ) {
+        let response = HTTPURLResponse(
+            url: responseURL,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data([0x55]))
+        scheduleTrickleChunk(
+            remaining: max(0, chunkCount - 1),
+            intervalMilliseconds: intervalMilliseconds
+        )
+    }
+
+    private func scheduleTrickleChunk(remaining: Int, intervalMilliseconds: Int) {
+        guard !isClosed() else { return }
+        guard remaining > 0 else {
+            finishIfOpen()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isClosed() else { return }
+            self.client?.urlProtocol(self, didLoad: Data([0x55]))
+            self.scheduleTrickleChunk(
+                remaining: remaining - 1,
+                intervalMilliseconds: intervalMilliseconds
+            )
+        }
+        storeTail(work)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + .milliseconds(intervalMilliseconds),
             execute: work
         )
     }

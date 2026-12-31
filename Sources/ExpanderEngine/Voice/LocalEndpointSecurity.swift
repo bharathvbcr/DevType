@@ -29,6 +29,10 @@ public enum LocalEndpointSecurity {
     public static let maximumTranscriptionResponseBytes = 4 * 1024 * 1024
     public static let maximumSynthesisResponseBytes = 16 * 1024 * 1024
 
+    /// Finite fallback resource timeout for loopback transfers when a caller does not supply an
+    /// explicit wall-clock deadline, replacing macOS's 7-day URLSessionConfiguration default.
+    public static let defaultResourceTimeoutInterval: TimeInterval = 120.0
+
     /// Accepts only an absolute HTTP(S) URL whose authority is exactly one of the three supported
     /// loopback spellings. Paths, queries, and valid ports are preserved unchanged.
     @discardableResult
@@ -69,16 +73,19 @@ public enum LocalEndpointSecurity {
     #endif
 
     /// The only URLSession entry point local-only providers should use. The body is streamed and
-    /// abandoned as soon as it crosses the caller's operation-specific response budget.
+    /// abandoned as soon as it crosses the caller's operation-specific response budget or optional
+    /// wall-clock deadline.
     public static func data(
         for request: URLRequest,
-        maximumResponseBytes: Int
+        maximumResponseBytes: Int,
+        deadline: Date? = nil
     ) async throws -> (Data, URLResponse) {
         #if DEBUG
         if let sessionOverride {
             return try await data(
                 for: request,
                 maximumResponseBytes: maximumResponseBytes,
+                deadline: deadline,
                 using: sessionOverride
             )
         }
@@ -86,6 +93,7 @@ public enum LocalEndpointSecurity {
         return try await data(
             for: request,
             maximumResponseBytes: maximumResponseBytes,
+            deadline: deadline,
             using: session
         )
     }
@@ -100,11 +108,24 @@ public enum LocalEndpointSecurity {
     static func data(
         for request: URLRequest,
         maximumResponseBytes: Int,
+        deadline: Date? = nil,
         using session: URLSession
     ) async throws -> (Data, URLResponse) {
         guard let requestURL = request.url else { throw Violation.missingURL }
         try validated(requestURL)
         guard maximumResponseBytes > 0 else { throw Violation.invalidResponseLimit }
+
+        let remainingBudget: TimeInterval?
+        if let deadline {
+            try Task.checkCancellation()
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else {
+                throw URLError(.timedOut)
+            }
+            remainingBudget = remaining
+        } else {
+            remainingBudget = nil
+        }
 
         let transport = openTransport(for: session)
         defer { transport.close() }
@@ -114,7 +135,53 @@ public enum LocalEndpointSecurity {
         transport.delegate.attach(reader, to: task)
         defer { transport.delegate.detach(task) }
 
-        return try await withTaskCancellationHandler {
+        guard let remainingBudget else {
+            return try await readData(
+                task: task,
+                reader: reader,
+                maximumResponseBytes: maximumResponseBytes
+            )
+        }
+
+        let sleepNanos = sleepNanoseconds(for: remainingBudget)
+        do {
+            return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+                group.addTask {
+                    try await readData(
+                        task: task,
+                        reader: reader,
+                        maximumResponseBytes: maximumResponseBytes
+                    )
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: sleepNanos)
+                    try Task.checkCancellation()
+                    reader.fail(URLError(.timedOut))
+                    task.cancel()
+                    throw URLError(.timedOut)
+                }
+
+                guard let result = try await group.next() else {
+                    throw CancellationError()
+                }
+                group.cancelAll()
+                return result
+            }
+        } catch {
+            task.cancel()
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+    }
+
+    private static func readData(
+        task: URLSessionDataTask,
+        reader: LocalEndpointChunkReader,
+        maximumResponseBytes: Int
+    ) async throws -> (Data, URLResponse) {
+        try await withTaskCancellationHandler {
             task.resume()
             do {
                 let response = try await reader.response()
@@ -148,6 +215,16 @@ public enum LocalEndpointSecurity {
         } onCancel: {
             task.cancel()
         }
+    }
+
+    private static func sleepNanoseconds(for interval: TimeInterval) -> UInt64 {
+        guard interval.isFinite, interval > 0 else { return 0 }
+        let scaled = interval * 1_000_000_000
+        let cap: Double = 1_000_000_000_000_000_000
+        if scaled >= cap {
+            return 1_000_000_000_000_000_000
+        }
+        return max(1, UInt64(scaled))
     }
 
     /// Streams body chunks incrementally from a validated loopback endpoint while enforcing
@@ -279,6 +356,7 @@ public enum LocalEndpointSecurity {
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = defaultResourceTimeoutInterval
         // A nil proxy dictionary inherits system proxy/PAC settings. Local-only payloads must
         // connect directly to loopback, even on a Mac whose global proxy does not exempt it.
         configuration.connectionProxyDictionary = [:]
