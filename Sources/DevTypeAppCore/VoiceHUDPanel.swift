@@ -6,6 +6,7 @@ import ExpanderEngine
 /// Actionable follow-up attached to a transient Voice HUD error state.
 public enum VoiceHUDActionKind: Equatable, Sendable {
     case recoverTranscript(sessionID: VoiceSessionID, characterCount: Int, recordedAt: Date)
+    case recoverAudio(sessionID: VoiceSessionID, recordedAt: Date)
     case aiErrorDetails(title: String, message: String, canRetry: Bool)
     /// The failure is a set-up problem; the button opens the place that fixes it.
     case setup(VoiceSetupDestination)
@@ -775,7 +776,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         let loc = LocalizationManager.shared
         let content: VoiceRecoveryPopoverContent
         switch activeAction {
-        case .recoverTranscript(let sessionID, _, _):
+        case .recoverTranscript(let sessionID, _, _), .recoverAudio(let sessionID, _):
             guard let session = VoiceRecoveryService.shared
                 .recoverableUndelivered()
                 .first(where: { $0.id == sessionID }) else {
@@ -784,7 +785,15 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
                 return
             }
             let text = VoiceRecoveryService.recoveredText(session)
-            content = .recoveredTranscript(session: session, text: text)
+            if !text.isEmpty {
+                content = .recoveredTranscript(session: session, text: text)
+            } else if VoiceRecoveryService.hasRecoverableAudio(session) {
+                content = .recoveredAudio(session: session)
+            } else {
+                ToastPanel.show(loc.s("activity.recovery.unavailable.title"), symbol: "exclamationmark.triangle")
+                hide()
+                return
+            }
 
         case .aiErrorDetails(let title, let message, let canRetry):
             content = .aiFailure(title: title, message: message, canRetry: canRetry)
@@ -1175,7 +1184,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         let title: String
         var accessibilityTitle: String?
         switch action {
-        case .recoverTranscript:
+        case .recoverTranscript, .recoverAudio:
             title = loc.s("voice.hud.recover")
         case .aiErrorDetails:
             title = loc.s("voice.hud.details")

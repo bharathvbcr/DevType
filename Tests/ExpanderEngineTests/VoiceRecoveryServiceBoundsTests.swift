@@ -467,6 +467,66 @@ final class VoiceRecoveryServiceBoundsTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.isDelivered), [false])
     }
 
+    func testDefaultScanRespectsHistoryMaxSessionsAboveFifty() throws {
+        defer { VoicePreferences.resetAllForTesting() }
+        VoicePreferences.resetAllForTesting()
+        VoicePreferences.historyMaxSessions = 100
+
+        let base = try makeTemporaryDirectory(named: "history-max-above-fifty")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let now = Date(timeIntervalSince1970: 20_000)
+
+        for index in 0..<60 {
+            _ = try writeSession(
+                in: base,
+                directoryName: String(format: "delivered-%02d", index),
+                createdAt: now.addingTimeInterval(-Double(index)),
+                transcript: "delivered-\(index)",
+                delivered: true,
+                directoryModificationDate: now.addingTimeInterval(-Double(index))
+            )
+        }
+
+        let olderAudioDate = now.addingTimeInterval(-500)
+        let olderSessionID = VoiceSessionID()
+        let olderDirectory = base.appendingPathComponent("older-audio-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: olderDirectory, withIntermediateDirectories: false)
+        let olderSnapshot = VoiceSessionSnapshot(
+            sessionID: olderSessionID,
+            generation: SessionGeneration(rawValue: 1),
+            createdAt: olderAudioDate,
+            speechProvider: SpeechProviderDescriptor(
+                id: "test.speech",
+                displayName: "Test Speech",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly,
+                supportsStreaming: false,
+                supportsContextualStrings: false
+            ),
+            correctionProvider: CorrectionProviderDescriptor(
+                id: "test.correction",
+                displayName: "Test Correction",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly,
+                supportsStructuredOutput: false
+            ),
+            privacyRoute: .onDeviceOnly,
+            targetLease: TargetLease(
+                bundleIdentifier: "com.example.target",
+                processIdentifier: 42,
+                acquiredAt: olderAudioDate
+            )
+        )
+        try JSONEncoder().encode(olderSnapshot)
+            .write(to: olderDirectory.appendingPathComponent("manifest.json"))
+        try Data(repeating: 0x41, count: 40_000)
+            .write(to: olderDirectory.appendingPathComponent("capture.caf"))
+        try setModificationDate(olderAudioDate, for: olderDirectory)
+
+        let recovered = VoiceRecoveryService().recoverableUndelivered(baseDirectory: base)
+        XCTAssertEqual(recovered.map(\.id), [olderSessionID])
+    }
+
     private struct SessionFixture {
         let directoryURL: URL
         let manifestData: Data

@@ -357,6 +357,7 @@
 "activity.hotkey.failed.details" = "The global hotkey could not be registered (status %d). Open Hotkey Settings to choose another shortcut.";
 "activity.recovery.activityTitle" = "Recovered dictation available";
 "activity.recovery.activityDetails" = "%d characters · recorded %@";
+"activity.recovery.activityDetails.audioOnly" = "Audio recording · recorded %@";
 "activity.recovery.title" = "Recovered Dictation";
 "activity.recovery.subtitle" = "Review an undelivered voice session";
 "activity.recovery.subtitle.delivered" = "Review a recent voice dictation";
@@ -364,6 +365,7 @@
 "activity.recovery.inserted" = "Dictation inserted into previous app";
 "activity.recovery.noPreviousApp" = "No previous app is available to insert into. Copy the transcript instead.";
 "activity.recovery.guidance" = "This dictation has %d characters and was recorded %@. Its text remains in the retained voice session until you delete it.";
+"activity.recovery.guidance.audioOnly" = "This recording was saved %@ before transcription finished. Play it back or re-transcribe it inline to copy or insert the text.";
 "activity.recovery.transcript" = "Recovered dictation transcript";
 "activity.recovery.copied" = "Recovered dictation copied";
 "activity.recovery.copyFailed.title" = "Could Not Copy Dictation";

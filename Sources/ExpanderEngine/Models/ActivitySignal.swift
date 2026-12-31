@@ -227,14 +227,20 @@ public enum ActivitySignal: Codable, Equatable, Sendable {
             formatter.locale = Locale(identifier: loc.effectiveLanguageCode())
             formatter.dateStyle = .medium
             formatter.timeStyle = .short
+            let details = characterCount > 0
+                ? loc.s(
+                    "activity.recovery.activityDetails",
+                    characterCount,
+                    formatter.string(from: recordedAt)
+                )
+                : loc.s(
+                    "activity.recovery.activityDetails.audioOnly",
+                    formatter.string(from: recordedAt)
+                )
             return Descriptor(
                 category: .voice,
                 title: loc.s("activity.recovery.activityTitle"),
-                details: loc.s(
-                    "activity.recovery.activityDetails",
-                    max(0, characterCount),
-                    formatter.string(from: recordedAt)
-                ),
+                details: details,
                 action: .reviewRecoveredVoice,
                 deduplicationKey: "voice-recovery-\(sessionID.description)",
                 referenceID: sessionID.description

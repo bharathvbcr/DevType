@@ -40,17 +40,25 @@ public final class VoiceRecoveryService: Sendable {
     public static let shared = VoiceRecoveryService()
 
     /// Launch recovery keeps only this many candidate directories in memory and opens artifacts
-    /// for only those candidates. The default on-disk retention ceiling is 50 sessions, so this
-    /// lets a normal store be inspected completely while a corrupt directory flood cannot fan out
-    /// reads.
+    /// for only those candidates. The scan ceiling scales with `VoicePreferences.historyMaxSessions`
+    /// (minimum 50, capped at 500) so normal stores are inspected completely while a corrupt
+    /// directory flood cannot fan out reads.
     internal struct ScanLimits: Sendable {
-        static let standard = ScanLimits(
-            maximumCandidateDirectories: 50,
-            maximumManifestBytes: 1 * 1_024 * 1_024,
-            maximumRawTranscriptBytes: 1 * 1_024 * 1_024,
-            maximumFinalTranscriptBytes: 4 * 1_024 * 1_024,
-            maximumDeliveryReceiptBytes: 64 * 1_024
-        )
+        static let minimumCandidateDirectories = 50
+        static let maximumAllowedCandidateDirectories = 500
+
+        static var standard: ScanLimits {
+            ScanLimits(
+                maximumCandidateDirectories: min(
+                    maximumAllowedCandidateDirectories,
+                    max(minimumCandidateDirectories, VoicePreferences.historyMaxSessions)
+                ),
+                maximumManifestBytes: 1 * 1_024 * 1_024,
+                maximumRawTranscriptBytes: 1 * 1_024 * 1_024,
+                maximumFinalTranscriptBytes: 4 * 1_024 * 1_024,
+                maximumDeliveryReceiptBytes: 64 * 1_024
+            )
+        }
 
         var maximumCandidateDirectories: Int
         var maximumManifestBytes: Int
@@ -100,14 +108,18 @@ public final class VoiceRecoveryService: Sendable {
     }
 
     private let sessionStore: VoiceSessionStore
-    private let scanLimits: ScanLimits
+    private let customScanLimits: ScanLimits?
     private let liveSessions: VoiceLiveSessionRegistry
+
+    private var effectiveScanLimits: ScanLimits {
+        customScanLimits ?? .standard
+    }
 
     public convenience init(
         sessionStore: VoiceSessionStore = VoiceSessionStore.shared,
         liveSessions: VoiceLiveSessionRegistry = .shared
     ) {
-        self.init(sessionStore: sessionStore, scanLimits: .standard, liveSessions: liveSessions)
+        self.init(sessionStore: sessionStore, customScanLimits: nil, liveSessions: liveSessions)
     }
 
     internal init(
@@ -115,8 +127,16 @@ public final class VoiceRecoveryService: Sendable {
         scanLimits: ScanLimits,
         liveSessions: VoiceLiveSessionRegistry = .shared
     ) {
+        self.init(sessionStore: sessionStore, customScanLimits: scanLimits, liveSessions: liveSessions)
+    }
+
+    private init(
+        sessionStore: VoiceSessionStore,
+        customScanLimits: ScanLimits?,
+        liveSessions: VoiceLiveSessionRegistry
+    ) {
         self.sessionStore = sessionStore
-        self.scanLimits = scanLimits
+        self.customScanLimits = customScanLimits
         self.liveSessions = liveSessions
     }
 
@@ -169,12 +189,17 @@ public final class VoiceRecoveryService: Sendable {
         return report
     }
 
-    /// Sessions that produced text but were never delivered — the app was killed, or the
-    /// target app went away mid-insert. These are the ones worth offering back to the user.
+    /// Sessions that produced text or saved recoverable audio (> `emptyCaptureByteCount`) but were
+    /// never delivered — the app was killed, recognition failed, or the target app went away
+    /// mid-insert. Excludes user-discarded and live in-flight sessions.
     public func recoverableUndelivered(baseDirectory: URL? = nil) -> [RecoverableVoiceSession] {
         scanRecoverableSessions(baseDirectory: baseDirectory).filter { session in
-            guard !session.isDelivered else { return false }
-            return !Self.recoveredText(session).isEmpty
+            guard !session.isDelivered,
+                  !session.isDiscardedByUser,
+                  !liveSessions.isLive(session.id) else {
+                return false
+            }
+            return !Self.recoveredText(session).isEmpty || Self.hasRecoverableAudio(session)
         }
     }
 
@@ -278,6 +303,21 @@ public final class VoiceRecoveryService: Sendable {
 
     /// The CAF writer reserves this much for the file header; a recording with any sound is larger.
     static let emptyCaptureByteCount: Int64 = 4_096
+
+    /// True when the session has a persisted `capture.caf` larger than the empty CAF header size.
+    public static func hasRecoverableAudio(_ session: RecoverableVoiceSession) -> Bool {
+        guard let audioURL = session.audioFileURL else { return false }
+        return audioByteCount(at: audioURL) > emptyCaptureByteCount
+    }
+
+    private static func audioByteCount(at audioURL: URL) -> Int64 {
+        guard let values = try? audioURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize else {
+            return 0
+        }
+        return Int64(max(0, size))
+    }
 
     /// True when the recording is the only copy of what the user said: it holds sound, produced no
     /// readable text, never reached an app, and was not cancelled by the user.
@@ -616,10 +656,11 @@ public final class VoiceRecoveryService: Sendable {
     /// This intentionally does not call `contentsOfDirectory`, which would first materialize every
     /// attacker- or crash-created entry before a limit could be applied.
     private func boundedCandidateDirectories(at baseDirectory: URL) -> CandidateEnumeration {
+        let limits = effectiveScanLimits
         var candidates: [CandidateDirectory] = []
-        candidates.reserveCapacity(scanLimits.maximumCandidateDirectories)
+        candidates.reserveCapacity(limits.maximumCandidateDirectories)
         let enumeration = enumerateCandidateDirectories(at: baseDirectory) { candidate in
-            insertCandidate(candidate, into: &candidates)
+            insertCandidate(candidate, into: &candidates, limit: limits.maximumCandidateDirectories)
         }
         return CandidateEnumeration(
             candidates: candidates,
@@ -681,9 +722,9 @@ public final class VoiceRecoveryService: Sendable {
 
     private func insertCandidate(
         _ candidate: CandidateDirectory,
-        into candidates: inout [CandidateDirectory]
+        into candidates: inout [CandidateDirectory],
+        limit: Int
     ) {
-        let limit = scanLimits.maximumCandidateDirectories
         guard limit > 0 else { return }
 
         let insertionIndex = candidates.firstIndex {
@@ -747,6 +788,7 @@ public final class VoiceRecoveryService: Sendable {
         at sessionDirectory: URL,
         issues: inout ArtifactIssueCounts
     ) -> RecoverableVoiceSession? {
+        let scanLimits = effectiveScanLimits
         let manifestURL = sessionDirectory.appendingPathComponent("manifest.json")
         let snapshot: VoiceSessionSnapshot
         switch readArtifact(

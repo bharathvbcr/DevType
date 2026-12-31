@@ -18,11 +18,16 @@ struct RecoveredDictationPresentation: Equatable {
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         timestampText = formatter.string(from: recordedAt)
-        guidance = localization.s(
-            "activity.recovery.guidance",
-            max(0, characterCount),
-            timestampText
-        )
+        guidance = characterCount > 0
+            ? localization.s(
+                "activity.recovery.guidance",
+                characterCount,
+                timestampText
+            )
+            : localization.s(
+                "activity.recovery.guidance.audioOnly",
+                timestampText
+            )
     }
 }
 
@@ -47,7 +52,9 @@ final class RecoveredDictationWindowController: NSWindowController {
         guard let session = VoiceRecoveryService.shared
             .scanRecoverableSessions()
             .first(where: {
-                $0.id.description == referenceID && !VoiceRecoveryService.recoveredText($0).isEmpty
+                $0.id.description == referenceID
+                    && (!VoiceRecoveryService.recoveredText($0).isEmpty
+                        || VoiceRecoveryService.hasRecoverableAudio($0))
             }) else {
             if let activityEventID {
                 _ = ActivityHistoryStore.shared.remove(id: activityEventID)
@@ -72,7 +79,7 @@ final class RecoveredDictationWindowController: NSWindowController {
 
     private let session: RecoverableVoiceSession
     private let activityEventID: UUID?
-    private let text: String
+    private var text: String
     private let loc = LocalizationManager.shared
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let capturedTargetApp: NSRunningApplication?
@@ -81,10 +88,22 @@ final class RecoveredDictationWindowController: NSWindowController {
     private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
     private let discardHandler: (RecoverableVoiceSession) -> Bool
     private let removeActivityEventHandler: (UUID) -> Void
+    private let guidanceLabel: NSTextField
+    private let transcriptTextView: NSTextView
+    private let audioRecoveryView: VoiceAudioRecoveryView?
+    private let copyButton: CapsuleButton
+    private let insertButton: CapsuleButton
+    private let deleteButton: CapsuleButton
+    private let closeButton: CapsuleButton
     private var footerButtonBar: AdaptiveButtonBar?
 
     var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
     var buttonBarForTesting: AdaptiveButtonBar? { footerButtonBar }
+    var audioRecoveryViewForTesting: VoiceAudioRecoveryView? { audioRecoveryView }
+    var copyButtonForTesting: CapsuleButton { copyButton }
+    var insertButtonForTesting: CapsuleButton { insertButton }
+    var deleteButtonForTesting: CapsuleButton { deleteButton }
+    var transcriptTextViewForTesting: NSTextView { transcriptTextView }
 
     /// Internal so the AppKit contract can be exercised without scanning or mutating the real
     /// recovery directory. Production construction remains centralized in `show`.
@@ -92,6 +111,8 @@ final class RecoveredDictationWindowController: NSWindowController {
         session: RecoverableVoiceSession,
         activityEventID: UUID? = nil,
         targetApp: NSRunningApplication? = nil,
+        audioPlayer: DictationAudioPlayer? = nil,
+        retranscribeHandler: VoiceAudioRecoveryView.RetranscribeHandler? = nil,
         preflightEvaluator: @escaping () -> VoiceRecoveryInsertPreflight = {
             VoiceRecoveryInsertPreflight.evaluate()
         },
@@ -111,12 +132,13 @@ final class RecoveredDictationWindowController: NSWindowController {
         self.capturedTargetApp = targetApp
         self.preflightEvaluator = preflightEvaluator
         self.onInsertAction = onInsert
-        self.text = VoiceRecoveryService.recoveredText(session)
+        let initialText = VoiceRecoveryService.recoveredText(session)
+        self.text = initialText
         self.announcer = announcer
         self.discardHandler = discardHandler
         self.removeActivityEventHandler = removeActivityEventHandler
         let presentation = RecoveredDictationPresentation(
-            characterCount: text.count,
+            characterCount: initialText.count,
             recordedAt: session.snapshot.createdAt,
             localization: LocalizationManager.shared
         )
@@ -144,9 +166,27 @@ final class RecoveredDictationWindowController: NSWindowController {
         // guidance sentence held the window content at that width (1032pt at 1.5x), so the
         // window could not narrow and the button bar never wrapped. Let it wrap instead.
         guidance.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.guidanceLabel = guidance
+
+        let audioView: VoiceAudioRecoveryView?
+        if session.audioFileURL != nil {
+            let recoveryView = VoiceAudioRecoveryView(
+                style: .standard,
+                audioPlayer: audioPlayer,
+                retranscribeHandler: retranscribeHandler,
+                localization: LocalizationManager.shared
+            )
+            recoveryView.configure(session: session)
+            audioView = recoveryView
+        } else {
+            audioView = nil
+        }
+        self.audioRecoveryView = audioView
 
         let textView = NSTextView()
-        textView.string = text
+        textView.string = initialText.isEmpty
+            ? LocalizationManager.shared.s("voice.history.noTranscript")
+            : initialText
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
@@ -172,6 +212,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         )
         textView.textContainer?.widthTracksTextView = true
         textView.setAccessibilityLabel(LocalizationManager.shared.s("activity.recovery.transcript"))
+        self.transcriptTextView = textView
 
         let scroll = ThemedScrollView(
             border: { DevTypeTheme.hairline },
@@ -213,6 +254,10 @@ final class RecoveredDictationWindowController: NSWindowController {
             target: nil,
             action: nil
         )
+        self.copyButton = copy
+        self.insertButton = insert
+        self.deleteButton = delete
+        self.closeButton = close
         let buttons = AdaptiveButtonBar(
             trailingButtons: [delete, close, insert, copy],
             horizontalSpacing: 8,
@@ -221,28 +266,44 @@ final class RecoveredDictationWindowController: NSWindowController {
 
         root.addSubview(header)
         root.addSubview(guidance)
+        if let audioView {
+            root.addSubview(audioView)
+        }
         root.addSubview(scroll)
         root.addSubview(buttons)
-        NSLayoutConstraint.activate([
+
+        var constraints: [NSLayoutConstraint] = [
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 42),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -22),
             guidance.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
             guidance.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             guidance.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            scroll.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -14),
             buttons.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
-        ])
+        ]
+        if let audioView {
+            constraints.append(contentsOf: [
+                audioView.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12),
+                audioView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+                audioView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+                scroll.topAnchor.constraint(equalTo: audioView.bottomAnchor, constant: 12)
+            ])
+        } else {
+            constraints.append(
+                scroll.topAnchor.constraint(equalTo: guidance.bottomAnchor, constant: 12)
+            )
+        }
+        NSLayoutConstraint.activate(constraints)
         controller.view = root
 
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 600, height: 460))
+        window.setContentSize(NSSize(width: 600, height: audioView != nil ? 540 : 460))
         window.minSize = NSSize(width: 520, height: 340)
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("activity.recovery.title"))
         window.center()
@@ -261,11 +322,15 @@ final class RecoveredDictationWindowController: NSWindowController {
         close.action = #selector(closeWindow)
         close.keyEquivalent = "\u{1b}"
 
-        keyViewLoopCoordinator.update(
-            sections: [[textView], [delete, close, insert, copy]],
-            in: window,
-            preferredInitialFirstResponder: textView
-        )
+        audioView?.onRetranscriptionStateChanged = { [weak self] _ in
+            self?.updateActionButtonStates()
+        }
+        audioView?.onRetranscriptionSucceeded = { [weak self] result in
+            self?.handleRetranscriptionSucceeded(result)
+        }
+
+        updateActionButtonStates()
+        rebuildKeyViewLoop()
 
         NotificationCenter.default.addObserver(
             self,
@@ -275,12 +340,51 @@ final class RecoveredDictationWindowController: NSWindowController {
         )
     }
 
+    private func updateActionButtonStates() {
+        let hasText = !text.isEmpty
+        let isRetranscribing = audioRecoveryView?.isRetranscribing ?? false
+        copyButton.isEnabled = hasText
+        insertButton.isEnabled = hasText
+        deleteButton.isEnabled = !isRetranscribing
+    }
+
+    private func rebuildKeyViewLoop() {
+        let audioSections = audioRecoveryView?.focusableSections ?? []
+        let preferredInitial: NSView
+        if text.isEmpty, let firstAudioControl = audioSections.flatMap({ $0 }).first(where: { !$0.isHidden && $0.isEnabled }) {
+            preferredInitial = firstAudioControl
+        } else {
+            preferredInitial = transcriptTextView
+        }
+        keyViewLoopCoordinator.update(
+            sections: audioSections + [[transcriptTextView], [deleteButton, closeButton, insertButton, copyButton]],
+            in: window,
+            preferredInitialFirstResponder: preferredInitial
+        )
+    }
+
+    private func handleRetranscriptionSucceeded(_ result: VoiceSessionCoordinator.RetranscriptionResult) {
+        let updatedText = result.finalTranscript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !updatedText.isEmpty else { return }
+        text = updatedText
+        transcriptTextView.string = updatedText
+        let presentation = RecoveredDictationPresentation(
+            characterCount: updatedText.count,
+            recordedAt: session.snapshot.createdAt,
+            localization: loc
+        )
+        guidanceLabel.stringValue = presentation.guidance
+        updateActionButtonStates()
+        rebuildKeyViewLoop()
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func copyTranscript() {
+        guard !text.isEmpty else { return }
         if PasteboardBroker.shared.writeUserClipboardString(text) {
             ToastPanel.show(loc.s("activity.recovery.copied"), symbol: "doc.on.doc")
         } else {
@@ -293,6 +397,7 @@ final class RecoveredDictationWindowController: NSWindowController {
     }
 
     @objc private func insertIntoPreviousApp() {
+        guard !text.isEmpty else { return }
         let preflight = preflightEvaluator()
         if let refusal = preflight.refusalMessage(localization: loc) {
             ToastPanel.show(refusal, symbol: "exclamationmark.triangle.fill", preempt: true)
@@ -400,6 +505,7 @@ final class RecoveredDictationWindowController: NSWindowController {
     @objc private func closeWindow() { close() }
 
     @objc private func windowDidClose() {
+        audioRecoveryView?.stopAndCleanup()
         Self.controllers.removeValue(forKey: session.id.description)
     }
 

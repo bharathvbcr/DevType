@@ -49,12 +49,8 @@ final class DictationHistoryWindowController: AccessibleWindowController,
 
     private let recoveryService: VoiceRecoveryService
     private let baseDirectory: URL?
-    let audioPlayer: DictationAudioPlayer
-    private let retranscribeHandler: @Sendable (
-        RecoverableVoiceSession,
-        TranscriptionEngine,
-        DictationTone
-    ) async throws -> VoiceSessionCoordinator.RetranscriptionResult
+    let audioRecoveryView: VoiceAudioRecoveryView
+    var audioPlayer: DictationAudioPlayer { audioRecoveryView.audioPlayer }
     private let clipboardWriter: (String) -> Bool
     private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
     private let onInsertHandler: (@MainActor (RecoverableVoiceSession, String) -> Void)?
@@ -67,9 +63,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     private(set) var selectedSession: RecoverableVoiceSession?
     private var currentQuery: String = ""
     private var capturedTargetApp: NSRunningApplication?
-    private var retranscriptionTask: Task<Void, Never>?
-    private var isRetranscribing = false
-    private var liveDictationObserver: NSObjectProtocol?
+    private var isRetranscribing: Bool { audioRecoveryView.isRetranscribing }
     private var windowCloseObserver: NSObjectProtocol?
     private var historyChangeObserver: NSObjectProtocol?
 
@@ -105,39 +99,13 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         wrapping: true
     )
 
-    // Audio playback bar
-    private let playbackBar = ThemedSurfaceView(
-        background: { DevTypeTheme.editorWellBackground },
-        border: { DevTypeTheme.hairline },
-        borderWidth: 1,
-        cornerRadius: DevTypeTheme.Radius.control
-    )
-    let playPauseButton = NSButton()
-    let scrubSlider = NSSlider()
-    let playbackTimeLabel = DevTypeTheme.makeLabel(
-        "0:00 / 0:00",
-        style: .caption2,
-        family: .monospacedDigit,
-        color: DevTypeTheme.textSecondary
-    )
-    private let noAudioLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        color: DevTypeTheme.textTertiary
-    )
-
-    // Re-transcribe bar
-    let enginePopup = DevTypeTheme.makePopUpButton()
-    let tonePopup = DevTypeTheme.makePopUpButton()
-    private(set) var retranscribeButton: CapsuleButton?
-    private let retranscribeSpinner = NSProgressIndicator()
-    private var retranscribeFlowRow: AdaptiveFlowRow?
-    private let retranscribeStatusLabel = DevTypeTheme.makeLabel(
-        "",
-        style: .caption2,
-        color: DevTypeTheme.textSecondary,
-        wrapping: true
-    )
+    // Audio playback & re-transcription controls forwarded from VoiceAudioRecoveryView
+    var playPauseButton: NSButton { audioRecoveryView.playPauseButton }
+    var scrubSlider: NSSlider { audioRecoveryView.scrubSlider }
+    var playbackTimeLabel: NSTextField { audioRecoveryView.playbackTimeLabel }
+    var enginePopup: NSPopUpButton { audioRecoveryView.enginePopup }
+    var tonePopup: NSPopUpButton { audioRecoveryView.tonePopup }
+    var retranscribeButton: CapsuleButton? { audioRecoveryView.retranscribeButton }
 
     // Transcript body
     let transcriptTextView = NSTextView()
@@ -149,17 +117,16 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     private(set) var insertButton: CapsuleButton?
     private var footerButtonBar: AdaptiveButtonBar?
 
-    var retranscribeFlowRowForTesting: AdaptiveFlowRow? { retranscribeFlowRow }
+    var retranscribeFlowRowForTesting: AdaptiveFlowRow? { audioRecoveryView.retranscribeFlowRow }
     var footerButtonBarForTesting: AdaptiveButtonBar? { footerButtonBar }
 
     override var keyViewLoopSections: [[NSView]] {
-        [
-            [searchField, tableView],
-            [playPauseButton, scrubSlider],
-            ([enginePopup, tonePopup, retranscribeButton] as [NSView?]).compactMap { $0 },
-            [transcriptTextView],
-            ([deleteAudioButton, deleteSessionButton, copyButton, insertButton] as [NSView?]).compactMap { $0 }
-        ]
+        [[searchField, tableView]]
+            + audioRecoveryView.focusableSections
+            + [
+                [transcriptTextView],
+                ([deleteAudioButton, deleteSessionButton, copyButton, insertButton] as [NSView?]).compactMap { $0 }
+            ]
     }
 
     override var preferredInitialFocusView: NSView? {
@@ -189,20 +156,20 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     ) {
         self.recoveryService = recoveryService
         self.baseDirectory = baseDirectory
-        self.audioPlayer = audioPlayer ?? DictationAudioPlayer()
-        self.retranscribeHandler = retranscribeHandler ?? { session, engine, tone in
-            try await VoiceSessionCoordinator.shared.retranscribe(
-                session: session,
-                engine: engine,
-                tone: tone
-            )
-        }
+        let resolvedAccessibilityCoordinator = accessibilityCoordinator
+            ?? VoiceWindowAccessibilityCoordinator(localization: localization)
+        self.accessibilityCoordinator = resolvedAccessibilityCoordinator
+        self.audioRecoveryView = VoiceAudioRecoveryView(
+            style: .standard,
+            audioPlayer: audioPlayer,
+            retranscribeHandler: retranscribeHandler,
+            localization: localization,
+            accessibilityCoordinator: resolvedAccessibilityCoordinator
+        )
         self.clipboardWriter = clipboardWriter
         self.preflightEvaluator = preflightEvaluator
         self.onInsertHandler = onInsertHandler
         self.loc = localization
-        self.accessibilityCoordinator = accessibilityCoordinator
-            ?? VoiceWindowAccessibilityCoordinator(localization: localization)
 
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -221,7 +188,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         super.init(window: window)
 
         contentController.view = buildRootView()
-        bindAudioPlayer()
+        bindAudioRecoveryView()
         installObservers(for: window)
         reloadHistory()
         rebuildKeyViewLoop()
@@ -231,9 +198,6 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        if let liveDictationObserver {
-            NotificationCenter.default.removeObserver(liveDictationObserver)
-        }
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -245,18 +209,6 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     // MARK: - Observers
 
     private func installObservers(for window: NSWindow) {
-        liveDictationObserver = NotificationCenter.default.addObserver(
-            forName: .devTypeVoiceLiveDictationWillStart,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            // queue: .main runs this on the main thread; stop playback before the post returns,
-            // so live capture never starts while history audio is still playing.
-            MainActor.assumeIsolated {
-                self?.handleLiveDictationWillStart()
-            }
-        }
-
         historyChangeObserver = NotificationCenter.default.addObserver(
             forName: .devTypeDictationHistoryDidChange,
             object: nil,
@@ -278,20 +230,24 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         }
     }
 
-    private func bindAudioPlayer() {
-        audioPlayer.onStateChange = { [weak self] state in
-            self?.applyPlaybackState(state)
+    private func bindAudioRecoveryView() {
+        audioRecoveryView.onRetranscriptionStateChanged = { [weak self] _ in
+            self?.updateActionButtonStates()
+        }
+        audioRecoveryView.onRetranscriptionSucceeded = { [weak self] result in
+            guard let self, let sessionID = self.selectedSession?.id else { return }
+            self.reloadHistory(preservingSelection: sessionID)
+            self.transcriptTextView.string = result.finalTranscript.text
+            self.updateActionButtonStates()
         }
     }
 
     func handleLiveDictationWillStart() {
-        audioPlayer.stopPlaybackOnly()
-        cancelRetranscription()
+        audioRecoveryView.handleLiveDictationWillStart()
     }
 
     func handleWindowWillClose() {
-        audioPlayer.stop()
-        cancelRetranscription()
+        audioRecoveryView.stopAndCleanup()
         accessibilityCoordinator.reset()
         if Self.sharedController === self {
             Self.sharedController = nil
@@ -412,99 +368,6 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         headerTopRow.spacing = 10
         headerTopRow.translatesAutoresizingMaskIntoConstraints = false
 
-        // Audio playback bar
-        playbackBar.translatesAutoresizingMaskIntoConstraints = false
-        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
-        playPauseButton.bezelStyle = .texturedRounded
-        playPauseButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: loc.s("voice.history.play"))
-        playPauseButton.target = self
-        playPauseButton.action = #selector(togglePlayPauseTapped)
-        playPauseButton.setAccessibilityLabel(loc.s("voice.history.play"))
-
-        scrubSlider.translatesAutoresizingMaskIntoConstraints = false
-        scrubSlider.minValue = 0
-        scrubSlider.maxValue = 1
-        scrubSlider.doubleValue = 0
-        scrubSlider.isContinuous = true
-        scrubSlider.target = self
-        scrubSlider.action = #selector(scrubSliderChanged(_:))
-        scrubSlider.setAccessibilityLabel(loc.s("voice.history.scrubber"))
-
-        playbackTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        noAudioLabel.translatesAutoresizingMaskIntoConstraints = false
-        noAudioLabel.stringValue = loc.s("voice.history.noAudio")
-        noAudioLabel.isHidden = true
-
-        playbackBar.addSubview(playPauseButton)
-        playbackBar.addSubview(scrubSlider)
-        playbackBar.addSubview(playbackTimeLabel)
-        playbackBar.addSubview(noAudioLabel)
-
-        playbackBar.dtBindHeight(base: 42)
-        NSLayoutConstraint.activate([
-            playPauseButton.leadingAnchor.constraint(equalTo: playbackBar.leadingAnchor, constant: 10),
-            playPauseButton.centerYAnchor.constraint(equalTo: playbackBar.centerYAnchor),
-            playPauseButton.widthAnchor.constraint(equalToConstant: 32),
-
-            scrubSlider.leadingAnchor.constraint(equalTo: playPauseButton.trailingAnchor, constant: 10),
-            scrubSlider.centerYAnchor.constraint(equalTo: playbackBar.centerYAnchor),
-            scrubSlider.trailingAnchor.constraint(equalTo: playbackTimeLabel.leadingAnchor, constant: -10),
-
-            playbackTimeLabel.trailingAnchor.constraint(equalTo: playbackBar.trailingAnchor, constant: -12),
-            playbackTimeLabel.centerYAnchor.constraint(equalTo: playbackBar.centerYAnchor),
-
-            noAudioLabel.leadingAnchor.constraint(equalTo: playbackBar.leadingAnchor, constant: 12),
-            noAudioLabel.centerYAnchor.constraint(equalTo: playbackBar.centerYAnchor)
-        ])
-
-        // Re-transcribe controls row
-        enginePopup.translatesAutoresizingMaskIntoConstraints = false
-        enginePopup.removeAllItems()
-        for engine in TranscriptionEngine.allCases {
-            enginePopup.addItem(withTitle: loc.s(engine.localizationKey))
-            enginePopup.lastItem?.representedObject = engine.rawValue
-        }
-        enginePopup.setAccessibilityLabel(loc.s("voice.history.engine"))
-
-        tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.removeAllItems()
-        for tone in DictationTone.allCases {
-            tonePopup.addItem(withTitle: loc.s(tone.localizationKey))
-            tonePopup.lastItem?.representedObject = tone.rawValue
-        }
-        tonePopup.setAccessibilityLabel(loc.s("prefs.voice.tone"))
-
-        let retranscribeBtn = CapsuleButton(
-            title: loc.s("voice.history.retranscribe"),
-            symbol: "arrow.clockwise",
-            style: .secondary,
-            target: self,
-            action: #selector(retranscribeTapped)
-        )
-        retranscribeBtn.controlSize = .small
-        self.retranscribeButton = retranscribeBtn
-
-        retranscribeSpinner.style = .spinning
-        retranscribeSpinner.controlSize = .small
-        retranscribeSpinner.isDisplayedWhenStopped = false
-        retranscribeSpinner.translatesAutoresizingMaskIntoConstraints = false
-        retranscribeSpinner.setAccessibilityLabel(loc.s("voice.history.retranscribe.spinner.ax"))
-
-        let retranscribeRow = AdaptiveFlowRow(
-            views: [
-                enginePopup,
-                tonePopup,
-                retranscribeBtn,
-                retranscribeSpinner
-            ],
-            horizontalSpacing: 8,
-            rowSpacing: 8
-        )
-        retranscribeFlowRow = retranscribeRow
-
-        retranscribeStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        retranscribeStatusLabel.isHidden = true
-
         // Transcript viewer
         transcriptTextView.isEditable = false
         transcriptTextView.isSelectable = true
@@ -593,9 +456,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
 
         detailContainer.addSubview(headerTopRow)
         detailContainer.addSubview(detailMetaLabel)
-        detailContainer.addSubview(playbackBar)
-        detailContainer.addSubview(retranscribeRow)
-        detailContainer.addSubview(retranscribeStatusLabel)
+        detailContainer.addSubview(audioRecoveryView)
         detailContainer.addSubview(transcriptScroll)
         detailContainer.addSubview(footerBar)
 
@@ -608,19 +469,11 @@ final class DictationHistoryWindowController: AccessibleWindowController,
             detailMetaLabel.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
             detailMetaLabel.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
 
-            playbackBar.topAnchor.constraint(equalTo: detailMetaLabel.bottomAnchor, constant: 12),
-            playbackBar.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
-            playbackBar.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
+            audioRecoveryView.topAnchor.constraint(equalTo: detailMetaLabel.bottomAnchor, constant: 12),
+            audioRecoveryView.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
+            audioRecoveryView.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
 
-            retranscribeRow.topAnchor.constraint(equalTo: playbackBar.bottomAnchor, constant: 10),
-            retranscribeRow.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
-            retranscribeRow.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
-
-            retranscribeStatusLabel.topAnchor.constraint(equalTo: retranscribeRow.bottomAnchor, constant: 6),
-            retranscribeStatusLabel.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
-            retranscribeStatusLabel.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
-
-            transcriptScroll.topAnchor.constraint(equalTo: retranscribeStatusLabel.bottomAnchor, constant: 8),
+            transcriptScroll.topAnchor.constraint(equalTo: audioRecoveryView.bottomAnchor, constant: 10),
             transcriptScroll.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor, constant: 18),
             transcriptScroll.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor, constant: -18),
             transcriptScroll.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -14),
@@ -685,15 +538,10 @@ final class DictationHistoryWindowController: AccessibleWindowController,
 
     func selectSession(_ session: RecoverableVoiceSession?) {
         let didChangeSession = selectedSession?.id != session?.id
-        if didChangeSession {
-            audioPlayer.stop()
-            cancelRetranscription()
-        }
         selectedSession = session
-        retranscribeStatusLabel.stringValue = ""
-        retranscribeStatusLabel.isHidden = true
 
         guard let session else {
+            audioRecoveryView.configure(session: nil)
             detailContainer.isHidden = true
             detailEmptyLabel.isHidden = false
             return
@@ -721,22 +569,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         let text = VoiceRecoveryService.recoveredText(session)
         transcriptTextView.string = text.isEmpty ? loc.s("voice.history.noTranscript") : text
 
-        // Select sensible default engine & tone in popups when switching sessions.
-        if didChangeSession {
-            selectEnginePopup(matching: session.snapshot.effectiveSpeechProvider.id)
-            selectTonePopup(matching: session.snapshot.toneCategory, policy: session.snapshot.correctionPolicy)
-        }
-
-        let hasAudio = session.audioFileURL != nil
-        if didChangeSession {
-            _ = audioPlayer.load(url: session.audioFileURL)
-        }
-        playPauseButton.isHidden = !hasAudio
-        scrubSlider.isHidden = !hasAudio
-        playbackTimeLabel.isHidden = !hasAudio
-        noAudioLabel.isHidden = hasAudio
-        applyPlaybackState(audioPlayer.state)
-
+        audioRecoveryView.configure(session: session, resetAudio: didChangeSession)
         updateActionButtonStates()
     }
 
@@ -745,155 +578,11 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         let hasAudio = selectedSession?.audioFileURL != nil
         let hasText = selectedSession.map { !VoiceRecoveryService.recoveredText($0).isEmpty } ?? false
 
-        enginePopup.isEnabled = hasAudio && !isRetranscribing
-        tonePopup.isEnabled = hasAudio && !isRetranscribing
-        retranscribeButton?.isEnabled = hasAudio && !isRetranscribing
+        audioRecoveryView.updateControlStates()
         deleteAudioButton?.isEnabled = hasAudio && !isRetranscribing
         deleteSessionButton?.isEnabled = hasSession && !isRetranscribing
         copyButton?.isEnabled = hasText
         insertButton?.isEnabled = hasText
-    }
-
-    private func applyPlaybackState(_ state: DictationAudioPlayer.State) {
-        let hasLoadedAudio = state.loadedURL != nil
-        playPauseButton.isEnabled = hasLoadedAudio
-        scrubSlider.isEnabled = hasLoadedAudio && state.duration > 0
-
-        let symbol = state.isPlaying ? "pause.fill" : "play.fill"
-        let label = loc.s(state.isPlaying ? "voice.history.pause" : "voice.history.play")
-        playPauseButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        playPauseButton.setAccessibilityLabel(label)
-
-        scrubSlider.minValue = 0
-        scrubSlider.maxValue = max(0.01, state.duration)
-        scrubSlider.doubleValue = min(state.currentTime, scrubSlider.maxValue)
-        playbackTimeLabel.stringValue = "\(DictationAudioPlayer.formatTime(state.currentTime)) / \(DictationAudioPlayer.formatTime(state.duration))"
-    }
-
-    // MARK: - Playback Actions
-
-    @objc private func togglePlayPauseTapped() {
-        _ = audioPlayer.togglePlayPause()
-    }
-
-    @objc private func scrubSliderChanged(_ sender: NSSlider) {
-        audioPlayer.seek(to: sender.doubleValue)
-    }
-
-    // MARK: - Re-transcription
-
-    @objc private func retranscribeTapped() {
-        guard let session = selectedSession, session.audioFileURL != nil, !isRetranscribing else {
-            return
-        }
-        let engine = selectedEngine()
-        let tone = selectedTone()
-
-        if engine.uploadsRecordedAudio && !VoicePreferences.hasCloudAudioConsent {
-            DevTypeAlert.confirm(
-                title: loc.s("voice.cloudConsent.title"),
-                message: loc.s("voice.cloudConsent.message"),
-                confirmTitle: loc.s("voice.cloudConsent.allow"),
-                style: .informational,
-                window: window,
-                onCancel: { [weak self] in
-                    self?.setRetranscribeStatus(
-                        self?.loc.s("voice.history.retranscribe.consentRequired") ?? "",
-                        isError: true
-                    )
-                    self?.accessibilityCoordinator.announceRetranscription(.consentRequired)
-                },
-                onConfirm: { [weak self] in
-                    VoicePreferences.hasCloudAudioConsent = true
-                    PreferencesWindowController.shared.refreshPermissionState()
-                    self?.beginRetranscription(session: session, engine: engine, tone: tone)
-                }
-            )
-            return
-        }
-
-        beginRetranscription(session: session, engine: engine, tone: tone)
-    }
-
-    private func beginRetranscription(
-        session: RecoverableVoiceSession,
-        engine: TranscriptionEngine,
-        tone: DictationTone
-    ) {
-        cancelRetranscription()
-        audioPlayer.stopPlaybackOnly()
-
-        isRetranscribing = true
-        retranscribeSpinner.dtBindIndeterminateProgress(isRunning: true)
-        setRetranscribeStatus(loc.s("voice.history.retranscribe.running"), isError: false)
-        accessibilityCoordinator.announceRetranscription(.started)
-        updateActionButtonStates()
-
-        let handler = retranscribeHandler
-        retranscriptionTask = Task { @MainActor [weak self] in
-            do {
-                let result = try await handler(session, engine, tone)
-                guard let self, !Task.isCancelled else { return }
-                self.isRetranscribing = false
-                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
-                self.retranscriptionTask = nil
-                self.reloadHistory(preservingSelection: session.id)
-                self.transcriptTextView.string = result.finalTranscript.text
-                let providerName = result.resolvedSpeechProvider.displayName
-                self.setRetranscribeStatus(
-                    self.loc.s("voice.history.retranscribe.done", providerName),
-                    isError: false
-                )
-                self.accessibilityCoordinator.announceRetranscription(
-                    .completed(providerName: providerName)
-                )
-                self.updateActionButtonStates()
-            } catch is CancellationError {
-                guard let self else { return }
-                self.isRetranscribing = false
-                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
-                self.retranscriptionTask = nil
-                self.updateActionButtonStates()
-            } catch is CloudAudioConsentRequiredError {
-                guard let self else { return }
-                self.isRetranscribing = false
-                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
-                self.retranscriptionTask = nil
-                self.setRetranscribeStatus(
-                    self.loc.s("voice.history.retranscribe.consentRequired"),
-                    isError: true
-                )
-                self.accessibilityCoordinator.announceRetranscription(.consentRequired)
-                self.updateActionButtonStates()
-            } catch {
-                guard let self else { return }
-                self.isRetranscribing = false
-                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
-                self.retranscriptionTask = nil
-                self.setRetranscribeStatus(
-                    self.loc.s("voice.history.retranscribe.failed"),
-                    isError: true
-                )
-                self.accessibilityCoordinator.announceRetranscription(.failed)
-                self.updateActionButtonStates()
-            }
-        }
-    }
-
-    private func cancelRetranscription() {
-        retranscriptionTask?.cancel()
-        retranscriptionTask = nil
-        if isRetranscribing {
-            isRetranscribing = false
-            retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
-            updateActionButtonStates()
-        }
-    }
-
-    private func setRetranscribeStatus(_ text: String, isError: Bool) {
-        retranscribeStatusLabel.stringValue = text
-        retranscribeStatusLabel.textColor = isError ? DevTypeTheme.statusOrange : DevTypeTheme.textSecondary
-        retranscribeStatusLabel.isHidden = text.isEmpty
     }
 
     // MARK: - Copy, Insert, Delete Actions
@@ -1087,55 +776,6 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     }
 
     // MARK: - Helpers
-
-    private func selectedEngine() -> TranscriptionEngine {
-        if let raw = enginePopup.selectedItem?.representedObject as? String,
-           let engine = TranscriptionEngine(rawValue: raw) {
-            return engine
-        }
-        return VoicePreferences.effectiveEngine
-    }
-
-    private func selectedTone() -> DictationTone {
-        if let raw = tonePopup.selectedItem?.representedObject as? String,
-           let tone = DictationTone(rawValue: raw) {
-            return tone
-        }
-        return VoicePreferences.tone
-    }
-
-    private func selectEnginePopup(matching providerID: String) {
-        let engine: TranscriptionEngine
-        switch providerID {
-        case VoiceSessionSnapshotFactory.ProviderID.gemini:
-            engine = .gemini
-        case VoiceSessionSnapshotFactory.ProviderID.whisperServer,
-             VoiceSessionSnapshotFactory.ProviderID.whisperInProcess:
-            engine = .whisperLocal
-        default:
-            engine = VoicePreferences.effectiveEngine
-        }
-        if let idx = TranscriptionEngine.allCases.firstIndex(of: engine) {
-            enginePopup.selectItem(at: idx)
-        }
-    }
-
-    private func selectTonePopup(matching category: ToneCategory, policy: CorrectionPolicy) {
-        let tone: DictationTone
-        if policy.tone == .exact {
-            tone = .verbatim
-        } else {
-            switch category {
-            case .email: tone = .email
-            case .personalChat, .workChat: tone = .chat
-            case .code: tone = .code
-            case .neutral: tone = .natural
-            }
-        }
-        if let idx = DictationTone.allCases.firstIndex(of: tone) {
-            tonePopup.selectItem(at: idx)
-        }
-    }
 
     private static func timestampFormatter(localization: LocalizationManager) -> DateFormatter {
         let code = localization.effectiveLanguageCode()
