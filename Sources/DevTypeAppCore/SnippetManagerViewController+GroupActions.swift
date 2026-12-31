@@ -506,8 +506,147 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc private func resolveUnavailableMountConflicts(_ sender: NSMenuItem) {
+        guard let mountID = sender.representedObject as? UUID,
+              let state = unavailableMountStates.first(where: { $0.record.id == mountID }) else {
+            return
+        }
+        resolveUnavailableMount(state)
+    }
+
+    @objc private func reloadUnavailableMount(_ sender: NSMenuItem) {
+        guard let mountID = sender.representedObject as? UUID else { return }
+        (library.mountCoordinator ?? .shared).reloadMount(id: mountID)
+        reloadGroups()
+    }
+
+    @objc private func openMountedFoldersPreferences(_ sender: NSMenuItem) {
+        openMountedFoldersSettings()
+    }
+
+    @objc private func unmountUnavailableMount(_ sender: NSMenuItem) {
+        guard let mountID = sender.representedObject as? UUID,
+              let coordinator = library.mountCoordinator else { return }
+        do {
+            try coordinator.unmount(id: mountID)
+            reloadGroups(clampSelectionOnRemoval: true)
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
+    }
+
+    private func resolveUnavailableMount(_ state: MountedLibraryState) {
+        LibraryHealthPresenter.presentMountedConflicts(
+            mountID: state.record.id,
+            displayName: state.record.displayName,
+            isReadOnly: state.record.accessMode.isReadOnly,
+            window: view.window,
+            mountCoordinator: library.mountCoordinator ?? .shared,
+            onResolved: { [weak self] in
+                self?.reloadGroups()
+            }
+        )
+    }
+
+    private func openMountedFoldersSettings() {
+        if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.openPreferences(nil, tab: .snippets)
+        } else {
+            PreferencesWindowController.shared.show(tab: .snippets, hotkeyManager: nil)
+        }
+    }
+
+    func unavailableMountAccessibilityCustomActions(
+        for state: MountedLibraryState
+    ) -> [AccessibleActionRowView.RowAction] {
+        var actions: [AccessibleActionRowView.RowAction] = []
+        if case .conflicted = state.status {
+            actions.append(
+                AccessibleActionRowView.RowAction(title: loc.s("prefs.mounts.resolveConflicts")) { [weak self] in
+                    self?.resolveUnavailableMount(state)
+                    return true
+                }
+            )
+        }
+        actions.append(
+            AccessibleActionRowView.RowAction(title: loc.s("prefs.mounts.retry")) { [weak self] in
+                guard let self else { return false }
+                (self.library.mountCoordinator ?? .shared).reloadMount(id: state.record.id)
+                self.reloadGroups()
+                return true
+            }
+        )
+        actions.append(
+            AccessibleActionRowView.RowAction(title: loc.s("mount.action.openPreferences")) { [weak self] in
+                self?.openMountedFoldersSettings()
+                return true
+            }
+        )
+        return actions
+    }
+
+    func buildUnavailableMountContextMenu(_ menu: NSMenu, for state: MountedLibraryState) {
+        var items: [NSMenuItem] = []
+
+        if case .conflicted = state.status {
+            let resolveItem = NSMenuItem(
+                title: loc.s("prefs.mounts.resolveConflicts"),
+                action: #selector(resolveUnavailableMountConflicts(_:)),
+                keyEquivalent: ""
+            )
+            resolveItem.target = self
+            resolveItem.representedObject = state.record.id
+            resolveItem.image = DevTypeTheme.menuIcon("exclamationmark.triangle")
+            items.append(resolveItem)
+        }
+
+        let reloadItem = NSMenuItem(
+            title: loc.s("prefs.mounts.retry"),
+            action: #selector(reloadUnavailableMount(_:)),
+            keyEquivalent: ""
+        )
+        reloadItem.target = self
+        reloadItem.representedObject = state.record.id
+        reloadItem.image = DevTypeTheme.menuIcon("arrow.clockwise")
+        items.append(reloadItem)
+
+        let prefsItem = NSMenuItem(
+            title: loc.s("mount.action.openPreferences"),
+            action: #selector(openMountedFoldersPreferences(_:)),
+            keyEquivalent: ""
+        )
+        prefsItem.target = self
+        prefsItem.image = DevTypeTheme.menuIcon("gearshape")
+        items.append(prefsItem)
+
+        items.append(.separator())
+
+        let unmountItem = NSMenuItem(
+            title: loc.s("mount.action.unmount"),
+            action: #selector(unmountUnavailableMount(_:)),
+            keyEquivalent: ""
+        )
+        unmountItem.target = self
+        unmountItem.representedObject = state.record.id
+        unmountItem.image = DevTypeTheme.menuIcon("eject")
+        items.append(unmountItem)
+
+        menu.items = items
+    }
+
     private func buildGroupContextMenu(_ menu: NSMenu) {
         let row = groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow
+        if row >= 0,
+           let node = groupOutline.item(atRow: row) as? SidebarNode,
+           case .unavailableMount(let mountID) = node.key,
+           let state = unavailableMountStates.first(where: { $0.record.id == mountID }) {
+            buildUnavailableMountContextMenu(menu, for: state)
+            return
+        }
         guard let group = group(atOutlineRow: row) else { return }
         if groupOutline.selectedRow != row {
             groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)

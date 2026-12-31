@@ -410,6 +410,172 @@ public final class LibraryMountCoordinator {
         }
     }
 
+    // MARK: - Conflict & Backup Recovery
+
+    /// Returns `true` when the mount is enabled and currently backed by a live `SnippetStore`.
+    public func hasBackingStore(forMountID id: UUID) -> Bool {
+        guard let entry = mountEntry(for: id), entry.record.isEnabled else { return false }
+        return entry.store != nil
+    }
+
+    /// Returns the local backup directory (`MountedLibraries/<mount-id>/Backups`) for an enabled mount.
+    public func backupDirectory(forMountID id: UUID) -> URL? {
+        guard let entry = mountEntry(for: id), entry.record.isEnabled else { return nil }
+        return entry.store?.libraryBackupDirectory
+    }
+
+    /// Returns pending sync conflict versions for the specified enabled mount.
+    public func pendingConflicts(forMountID id: UUID) -> [SnippetStore.ConflictVersion] {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            return []
+        }
+        return store.pendingConflicts()
+    }
+
+    /// Computes a three-way (or two-way fallback) merge preview for a conflicted mount.
+    /// Safe to call off the main thread.
+    public func previewThreeWayConflictMerge(forMountID id: UUID) -> LibraryDiff.ThreeWayMergeResult? {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            return nil
+        }
+        return store.previewThreeWayConflictMerge()
+    }
+
+    /// Computes a snippet-level conflict diff for a conflicted mount.
+    /// Safe to call off the main thread.
+    public func previewConflictDiff(forMountID id: UUID) -> LibraryDiff? {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            return nil
+        }
+        return store.previewConflictDiff()
+    }
+
+    /// Resolves pending sync conflicts for a mounted folder using `choice`.
+    ///
+    /// Refuses writes when the mount is disabled, unavailable, or mounted read-only.
+    /// Refreshes mount state and notifies change listeners on completion.
+    @discardableResult
+    public func resolveConflicts(
+        forMountID id: UUID,
+        keeping choice: SnippetStore.ConflictChoice
+    ) -> SnippetStore.ConflictResolutionOutcome {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            let name = mountEntry(for: id)?.record.displayName ?? id.uuidString
+            return .adoptionFailed(
+                LocalizationManager.shared.s("mount.error.unavailable", name),
+                recoveryURL: nil
+            )
+        }
+        guard !entry.record.accessMode.isReadOnly else {
+            return .adoptionFailed(
+                LocalizationManager.shared.s("mount.error.readOnly", entry.record.displayName),
+                recoveryURL: nil
+            )
+        }
+        let outcome = store.resolveConflicts(keeping: choice)
+        notifyChangeListeners()
+        return outcome
+    }
+
+    /// Enumerates restorable backups under `MountedLibraries/<mount-id>/Backups`, newest first.
+    /// Decodes each backup file; call off the main thread.
+    public func libraryBackups(forMountID id: UUID) -> [SnippetStore.LibraryBackup] {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            return []
+        }
+        return store.libraryBackups()
+    }
+
+    /// Computes a snippet-level diff comparing the mounted library against one of its backup snapshots.
+    /// Safe to call off the main thread.
+    public func previewBackupRestoreDiff(
+        forMountID id: UUID,
+        fromBackup url: URL
+    ) -> Result<LibraryDiff, Error> {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            return .failure(CocoaError(.fileNoSuchFile))
+        }
+        return store.previewBackupRestoreDiff(fromBackup: url)
+    }
+
+    /// Replaces a mounted library's contents with one of its backup snapshots.
+    ///
+    /// Refuses writes when the mount is disabled, unavailable, or mounted read-only.
+    /// Notifies change listeners on completion so sidebar rows, Preferences, and expansion update.
+    @discardableResult
+    public func restoreLibrary(
+        forMountID id: UUID,
+        fromBackup url: URL
+    ) -> SnippetStore.RestoreResult {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            let name = mountEntry(for: id)?.record.displayName ?? id.uuidString
+            return SnippetStore.RestoreResult(
+                outcome: .failed(LocalizationManager.shared.s("mount.error.unavailable", name)),
+                preRestoreBackupURL: nil
+            )
+        }
+        guard !entry.record.accessMode.isReadOnly else {
+            return SnippetStore.RestoreResult(
+                outcome: .failed(LocalizationManager.shared.s("mount.error.readOnly", entry.record.displayName)),
+                preRestoreBackupURL: nil
+            )
+        }
+        let result = store.restoreLibrary(fromBackup: url)
+        notifyChangeListeners()
+        return result
+    }
+
+    /// Selectively restores the chosen snippet IDs from a mounted library's backup snapshot.
+    ///
+    /// Refuses writes when the mount is disabled, unavailable, or mounted read-only.
+    /// Notifies change listeners on completion so sidebar rows, Preferences, and expansion update.
+    @discardableResult
+    public func restoreSnippets(
+        forMountID id: UUID,
+        fromBackup url: URL,
+        snippetIDs: Set<UUID>,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared
+    ) -> SnippetStore.RestoreResult {
+        guard let entry = mountEntry(for: id),
+              entry.record.isEnabled,
+              let store = entry.store else {
+            let name = mountEntry(for: id)?.record.displayName ?? id.uuidString
+            return SnippetStore.RestoreResult(
+                outcome: .failed(LocalizationManager.shared.s("mount.error.unavailable", name)),
+                preRestoreBackupURL: nil
+            )
+        }
+        guard !entry.record.accessMode.isReadOnly else {
+            return SnippetStore.RestoreResult(
+                outcome: .failed(LocalizationManager.shared.s("mount.error.readOnly", entry.record.displayName)),
+                preRestoreBackupURL: nil
+            )
+        }
+        let result = store.restoreSnippets(
+            fromBackup: url,
+            snippetIDs: snippetIDs,
+            imageStore: imageStore,
+            richTextStore: richTextStore
+        )
+        notifyChangeListeners()
+        return result
+    }
+
     // MARK: - Publish Group to Shared Folder
 
     /// Exports a personal group into `directory` using deterministic per-group directory format

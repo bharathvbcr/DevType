@@ -801,7 +801,8 @@ extension SnippetManagerViewController {
                         role: .row,
                         label: state.record.displayName,
                         value: detail
-                    )
+                    ),
+                    customActions: unavailableMountAccessibilityCustomActions(for: state)
                 )
             }
         case .tag(let name):

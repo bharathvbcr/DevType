@@ -20,6 +20,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var mountCoordinatorObserverToken: UUID?
     private var mountRowActionTargets: [NSObject] = []
     private let mountedFoldersListStack = NSStackView()
+    var mountedFoldersListStackForTesting: NSStackView { mountedFoldersListStack }
     let restoreProgressRow: AsyncProgressRowView
 
     private let settingsOpener: SystemSettingsPaneOpener
@@ -577,28 +578,56 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
 
         var controlViews: [NSView] = [modePopup]
-        if record.isEnabled && !state.status.isHealthy {
-            let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
-                self?.activeMountCoordinator.reloadMount(id: id)
+        if record.isEnabled {
+            if case .conflicted = state.status {
+                let resolveTarget = MountRowActionTarget(mountID: record.id) { [weak self] _, _ in
+                    self?.resolveMountedFolderConflicts(for: state)
+                }
+                mountRowActionTargets.append(resolveTarget)
+                let resolveButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.resolveConflicts"),
+                    symbol: "exclamationmark.triangle",
+                    style: .primary,
+                    target: resolveTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(resolveButton)
             }
-            mountRowActionTargets.append(retryTarget)
-            let retryButton = CapsuleButton(
-                title: loc.s("prefs.mounts.retry"),
-                symbol: "arrow.clockwise",
-                style: .secondary,
-                target: retryTarget,
-                action: #selector(MountRowActionTarget.invoke(_:))
-            )
-            controlViews.append(retryButton)
+            if activeMountCoordinator.hasBackingStore(forMountID: record.id) {
+                let restoreTarget = MountRowActionTarget(mountID: record.id) { [weak self] _, _ in
+                    self?.restoreMountedFolderBackupClicked(for: state)
+                }
+                mountRowActionTargets.append(restoreTarget)
+                let restoreButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.restoreBackup"),
+                    symbol: "clock.arrow.circlepath",
+                    style: .secondary,
+                    target: restoreTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(restoreButton)
+            }
+            if !state.status.isHealthy {
+                let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+                    self?.activeMountCoordinator.reloadMount(id: id)
+                }
+                mountRowActionTargets.append(retryTarget)
+                let retryButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.retry"),
+                    symbol: "arrow.clockwise",
+                    style: .secondary,
+                    target: retryTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(retryButton)
+            }
         }
         controlViews.append(unmountButton)
 
-        let controlsRow = NSStackView(views: controlViews)
-        controlsRow.orientation = .horizontal
-        controlsRow.alignment = .centerY
-        controlsRow.spacing = 8
+        let controlsRow = AdaptiveButtonBar(buttons: controlViews)
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
         rowStack.addArrangedSubview(controlsRow)
+        controlsRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
 
         return container
     }
@@ -709,6 +738,182 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 message: error.localizedDescription,
                 window: view.window
             )
+        }
+    }
+
+    private func resolveMountedFolderConflicts(for state: MountedLibraryState) {
+        LibraryHealthPresenter.presentMountedConflicts(
+            mountID: state.record.id,
+            displayName: state.record.displayName,
+            isReadOnly: state.record.accessMode.isReadOnly,
+            window: view.window,
+            mountCoordinator: activeMountCoordinator,
+            onResolved: { [weak self] in
+                self?.refreshMountedFoldersList()
+                self?.rescanConflicts()
+            }
+        )
+    }
+
+    private func restoreMountedFolderBackupClicked(for state: MountedLibraryState) {
+        let coordinator = activeMountCoordinator
+        let mountID = state.record.id
+        let displayName = state.record.displayName
+        enumerateBackupsForRestore(
+            enumerate: { coordinator.libraryBackups(forMountID: mountID) },
+            onLoaded: { [weak self] backups in
+                guard let self else { return }
+                self.presentMountedRestoreChooser(
+                    backups,
+                    mountID: mountID,
+                    displayName: displayName,
+                    coordinator: coordinator
+                )
+            }
+        )
+    }
+
+    @discardableResult
+    func presentMountedRestoreChooser(
+        _ backups: [SnippetStore.LibraryBackup],
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator? = nil,
+        onConfirmBackup: ((SnippetStore.LibraryBackup) -> Void)? = nil,
+        onRevealBackups: ((URL) -> Void)? = nil
+    ) -> BackupRestoreChooserSheet? {
+        let resolvedCoordinator = coordinator ?? activeMountCoordinator
+        return presentRestoreChooser(
+            backups,
+            title: loc.s("prefs.mounts.restore.title", displayName),
+            backupDirectory: resolvedCoordinator.backupDirectory(forMountID: mountID),
+            onConfirmBackup: onConfirmBackup ?? { [weak self] backup in
+                self?.previewAndRestoreMountedBackup(
+                    backup,
+                    mountID: mountID,
+                    displayName: displayName,
+                    coordinator: resolvedCoordinator
+                )
+            },
+            onRevealBackups: onRevealBackups
+        )
+    }
+
+    private func previewAndRestoreMountedBackup(
+        _ backup: SnippetStore.LibraryBackup,
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let diffResult = coordinator.previewBackupRestoreDiff(forMountID: mountID, fromBackup: backup.url)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch diffResult {
+                case .success(let diff):
+                    LibraryDiffReviewSheet.present(
+                        from: self.view.window,
+                        mode: .backupRestore(backup: backup),
+                        diff: diff,
+                        targetDisplayName: displayName
+                    ) { [weak self] action in
+                        guard let self else { return }
+                        switch action {
+                        case .restore:
+                            self.confirmWritableAndRestoreMountedBackup(
+                                backup,
+                                snippetIDs: nil,
+                                mountID: mountID,
+                                displayName: displayName,
+                                coordinator: coordinator
+                            )
+                        case .restoreSelected(let snippetIDs):
+                            self.confirmWritableAndRestoreMountedBackup(
+                                backup,
+                                snippetIDs: snippetIDs,
+                                mountID: mountID,
+                                displayName: displayName,
+                                coordinator: coordinator
+                            )
+                        case .keepLocal, .keepRemote, .merge, .resolveSelective, .cancel:
+                            return
+                        }
+                    }
+                case .failure(let error):
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.snippets.restore.failed.title"),
+                        message: error.localizedDescription,
+                        window: self.view.window
+                    )
+                }
+            }
+        }
+    }
+
+    private func confirmWritableAndRestoreMountedBackup(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>?,
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator
+    ) {
+        let isReadOnly = coordinator.mountStates()
+            .first(where: { $0.record.id == mountID })?
+            .record.accessMode.isReadOnly ?? false
+        guard isReadOnly else {
+            executeMountedBackupRestore(
+                backup,
+                snippetIDs: snippetIDs,
+                mountID: mountID,
+                coordinator: coordinator
+            )
+            return
+        }
+        DevTypeAlert.present(
+            title: loc.s("mount.readOnly.restorePrompt.title"),
+            message: loc.s("mount.readOnly.restorePrompt.message", displayName),
+            style: .warning,
+            buttons: [
+                loc.s("mount.readOnly.restorePrompt.action"),
+                loc.s("common.cancel")
+            ],
+            window: view.window
+        ) { [weak self] index in
+            guard let self, index == 0 else { return }
+            do {
+                try coordinator.setAccessMode(.readWrite, for: mountID)
+                self.refreshMountedFoldersList()
+                self.executeMountedBackupRestore(
+                    backup,
+                    snippetIDs: snippetIDs,
+                    mountID: mountID,
+                    coordinator: coordinator
+                )
+            } catch {
+                DevTypeAlert.warn(
+                    title: self.loc.s("mount.readOnly.restorePrompt.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+            }
+        }
+    }
+
+    private func executeMountedBackupRestore(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>?,
+        mountID: UUID,
+        coordinator: LibraryMountCoordinator
+    ) {
+        performBackupRestore(backup) {
+            if let snippetIDs {
+                return coordinator.restoreSnippets(
+                    forMountID: mountID,
+                    fromBackup: backup.url,
+                    snippetIDs: snippetIDs
+                )
+            }
+            return coordinator.restoreLibrary(forMountID: mountID, fromBackup: backup.url)
         }
     }
 
@@ -1880,9 +2085,29 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         onConfirmBackup: ((SnippetStore.LibraryBackup) -> Void)? = nil,
         onRevealBackups: ((URL) -> Void)? = nil
     ) -> BackupRestoreChooserSheet? {
+        presentRestoreChooser(
+            backups,
+            title: nil,
+            backupDirectory: store.libraryBackupDirectory,
+            onConfirmBackup: onConfirmBackup ?? { [weak self] backup in
+                self?.previewAndRestore(backup, store: store)
+            },
+            onRevealBackups: onRevealBackups
+        )
+    }
+
+    @discardableResult
+    private func presentRestoreChooser(
+        _ backups: [SnippetStore.LibraryBackup],
+        title: String?,
+        backupDirectory: URL?,
+        onConfirmBackup: @escaping (SnippetStore.LibraryBackup) -> Void,
+        onRevealBackups: ((URL) -> Void)?
+    ) -> BackupRestoreChooserSheet? {
+        let alertTitle = title ?? loc.s("prefs.snippets.restore")
         guard !backups.isEmpty else {
             DevTypeAlert.info(
-                title: loc.s("prefs.snippets.restore"),
+                title: alertTitle,
                 message: loc.s("prefs.snippets.restore.none"),
                 window: view.window
             )
@@ -1890,23 +2115,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         return BackupRestoreChooserSheet.present(
             from: view.window,
+            title: title,
             backups: backups,
             itemTitle: { self.restoreItemTitle(for: $0) },
             loc: loc,
-            onAction: { [weak self] action in
-                guard let self else { return }
+            onAction: { action in
                 switch action {
                 case .confirm(let backup):
-                    if let onConfirmBackup {
-                        onConfirmBackup(backup)
-                    } else {
-                        self.previewAndRestore(backup, store: store)
-                    }
+                    onConfirmBackup(backup)
                 case .reveal:
+                    guard let backupDirectory else { return }
                     if let onRevealBackups {
-                        onRevealBackups(store.libraryBackupDirectory)
+                        onRevealBackups(backupDirectory)
                     } else {
-                        NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
+                        NSWorkspace.shared.activateFileViewerSelecting([backupDirectory])
                     }
                 case .cancel:
                     break
@@ -2411,6 +2633,7 @@ final class BackupRestoreChooserSheet: NSViewController, ThemeReactive {
     @discardableResult
     static func present(
         from hostWindow: NSWindow?,
+        title: String? = nil,
         backups: [SnippetStore.LibraryBackup],
         itemTitle: (SnippetStore.LibraryBackup) -> String,
         loc: LocalizationManager = .shared,
@@ -2428,15 +2651,15 @@ final class BackupRestoreChooserSheet: NSViewController, ThemeReactive {
                 presenter.dismiss(afterDismiss: afterDismiss)
             }
         )
-        let title = loc.s("prefs.snippets.restore")
+        let sheetTitle = title ?? loc.s("prefs.snippets.restore")
         let sheetWindow = ModalSheetWindow(contentViewController: controller)
         sheetWindow.styleMask = [.titled, .closable]
-        sheetWindow.title = title
+        sheetWindow.title = sheetTitle
         sheetWindow.isReleasedWhenClosed = false
-        sheetWindow.setAccessibilityTitle(title)
-        sheetWindow.setAccessibilityLabel(title)
+        sheetWindow.setAccessibilityTitle(sheetTitle)
+        sheetWindow.setAccessibilityLabel(sheetTitle)
         controller.configureSheetWindow(sheetWindow)
-        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        DevTypeTheme.styleWindow(sheetWindow, title: sheetTitle)
         controller.applyTheme(ThemeEngine.shared.snapshot)
         controller.rebuildKeyViewLoop(in: sheetWindow)
 

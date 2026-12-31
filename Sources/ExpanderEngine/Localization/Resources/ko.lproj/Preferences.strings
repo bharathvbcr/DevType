@@ -802,6 +802,9 @@
 "prefs.mounts.mode.readOnly" = "읽기 전용 (구독)";
 "prefs.mounts.mode.readWrite" = "읽기/쓰기 (공유)";
 "prefs.mounts.retry" = "다시 불러오기";
+"prefs.mounts.resolveConflicts" = "충돌 해결…";
+"prefs.mounts.restoreBackup" = "백업 복원…";
+"prefs.mounts.restore.title" = "백업 복원 — %@";
 "prefs.mounts.panel.title" = "공유 또는 구독 폴더 마운트";
 "prefs.mounts.panel.message" = ".devtype 패키지, 그룹별 라이브러리 디렉터리 또는 단일 스니펫 JSON 파일을 선택하세요.";
 "prefs.mounts.panel.prompt" = "마운트";

@@ -23,6 +23,14 @@ import ExpanderEngine
 // MARK: - Condition
 
 enum LibraryCondition {
+    /// Summary of an unresolved sync conflict on one mounted shared/subscribed folder.
+    struct MountedConflict: Equatable {
+        let mountID: UUID
+        let displayName: String
+        let versionCount: Int
+        let isReadOnly: Bool
+    }
+
     /// The file could not be read at all. Saving is latched off.
     case readBlocked(reason: String)
     /// The file decoded but a backup was written (legacy `corrupted` issue).
@@ -35,6 +43,8 @@ enum LibraryCondition {
     case backupFailed(reason: String)
     /// iCloud has unresolved conflict versions.
     case conflicts([SnippetStore.ConflictVersion])
+    /// One or more mounted shared/subscribed folders have unresolved sync conflicts.
+    case mountedConflicts([MountedConflict])
 
     func bannerText(loc: LocalizationManager = .shared) -> String {
         switch self {
@@ -52,13 +62,21 @@ enum LibraryCondition {
             return loc.s("library.backup.banner")
         case .conflicts(let versions):
             return loc.s("library.conflict.banner", versions.count)
+        case .mountedConflicts(let mounts):
+            guard let first = mounts.first else {
+                return loc.s("library.conflict.banner", 0)
+            }
+            if mounts.count == 1 {
+                return loc.s("library.mountConflict.banner.single", first.displayName, first.versionCount)
+            }
+            return loc.s("library.mountConflict.banner.multiple", first.displayName, mounts.count - 1)
         }
     }
 
     /// Blocking conditions get the accent treatment; advisory ones get orange.
     var isBlocking: Bool {
         switch self {
-        case .readBlocked, .emptyFile, .saveFailed, .conflicts: return true
+        case .readBlocked, .emptyFile, .saveFailed, .conflicts, .mountedConflicts: return true
         case .corrupted, .backupFailed: return false
         }
     }
@@ -66,16 +84,18 @@ enum LibraryCondition {
 
 // MARK: - Monitor
 
-/// Watches the store for the three failure channels and republishes them as one
-/// `LibraryCondition?`. Observers are called on the main queue.
+/// Watches the store and mounted library coordinator for failure/conflict channels and
+/// republishes them as one `LibraryCondition?`. Observers are called on the main queue.
 final class LibraryHealthMonitor {
-    static let shared = LibraryHealthMonitor()
+    static let shared = LibraryHealthMonitor(store: .shared, mountCoordinator: .shared)
 
     private let store: SnippetStore
+    private let mountCoordinator: LibraryMountCoordinator?
     private var observers: [UUID: (LibraryCondition?) -> Void] = [:]
     private var saveToken: UUID?
     private var backupWarningToken: UUID?
     private var conflictToken: UUID?
+    private var mountToken: UUID?
     private var started = false
 
     /// Latest condition, or nil when the library is healthy.
@@ -84,8 +104,19 @@ final class LibraryHealthMonitor {
     /// Backup URL from the most recent `corrupted` load issue, if any.
     private(set) var lastBackupURL: URL?
 
-    init(store: SnippetStore = .shared) {
+    init(
+        store: SnippetStore = .shared,
+        mountCoordinator: LibraryMountCoordinator? = nil
+    ) {
         self.store = store
+        self.mountCoordinator = mountCoordinator ?? store.mountCoordinator
+    }
+
+    deinit {
+        if let saveToken { store.removeListener(token: saveToken) }
+        if let backupWarningToken { store.removeListener(token: backupWarningToken) }
+        if let conflictToken { store.removeListener(token: conflictToken) }
+        if let mountToken { mountCoordinator?.removeChangeListener(token: mountToken) }
     }
 
     /// Call once from `applicationDidFinishLaunching`, after the store exists.
@@ -115,9 +146,9 @@ final class LibraryHealthMonitor {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let outcome, !outcome.didSave {
-                    self.publish(.saveFailed(outcome))
+                    self.refresh()
                 } else if self.isShowing(.saveFailedKind) {
-                    self.publish(nil)
+                    self.refresh()
                 }
             }
         }
@@ -127,32 +158,45 @@ final class LibraryHealthMonitor {
         backupWarningToken = store.addBackupWarningListener { [weak self] reason in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let reason {
-                    if !self.isShowingBlockingCondition {
-                        self.publish(.backupFailed(reason: reason))
-                    }
+                if reason != nil {
+                    self.refresh()
                 } else if self.isShowing(.backupFailedKind) {
-                    self.publish(nil)
+                    self.refresh()
                 }
             }
         }
 
         // §1.13: iCloud conflict versions are now surfaced instead of clobbered.
+        // The store also calls this on registration and when nothing conflicts; refreshing then
+        // would republish an unchanged condition or bring back one the user dismissed.
         conflictToken = store.addConflictListener { [weak self] versions in
             DispatchQueue.main.async {
-                guard let self else { return }
-                if versions.isEmpty {
-                    if self.isShowing(.conflictsKind) { self.publish(nil) }
-                } else {
-                    self.publish(.conflicts(versions))
+                guard let self, !versions.isEmpty || self.isShowing(.conflictsKind) else { return }
+                self.refresh()
+            }
+        }
+
+        // Mounted folder conflict monitoring alongside the primary library.
+        // Fires for every mount change, so ignore the ones that involve no conflict.
+        mountToken = mountCoordinator?.addChangeListener { [weak self] in
+            DispatchQueue.main.async {
+                guard let self,
+                      self.isShowing(.mountedConflictsKind) || !self.currentMountedConflicts().isEmpty else {
+                    return
                 }
+                self.refresh()
             }
         }
 
         refresh()
     }
 
-    /// Re-derives the condition from the store's current state.
+    /// Re-derives the condition from the primary store and mounted libraries.
+    ///
+    /// Priority order:
+    /// 1. Primary library blocking conditions (`readBlocked`, `conflicts`, `saveFailed`, sticky `emptyFile`)
+    /// 2. Mounted folder sync conflicts (`mountedConflicts`, ordered by `mountStates()`)
+    /// 3. Primary library non-blocking advisories (`backupFailed`, sticky `corrupted`)
     func refresh() {
         if store.isLibraryReadFailed {
             let reason = store.libraryReadFailureReason ?? store.activeLocationURL.path
@@ -168,13 +212,37 @@ final class LibraryHealthMonitor {
             publish(.saveFailed(failure))
             return
         }
+        if isShowing(.emptyFileKind) {
+            return
+        }
+        let mountedConflicts = currentMountedConflicts()
+        if !mountedConflicts.isEmpty {
+            publish(.mountedConflicts(mountedConflicts))
+            return
+        }
         if let reason = store.lastBackupWarning {
             publish(.backupFailed(reason: reason))
             return
         }
-        // Corrupted / empty stay sticky until the user dismisses them.
-        if isShowing(.corruptedKind) || isShowing(.emptyFileKind) { return }
+        // Corrupted stays sticky until the user dismisses it.
+        if isShowing(.corruptedKind) { return }
         publish(nil)
+    }
+
+    private func currentMountedConflicts() -> [LibraryCondition.MountedConflict] {
+        guard let mountCoordinator else { return [] }
+        return mountCoordinator.mountStates().compactMap { state in
+            guard state.record.isEnabled,
+                  case .conflicted(let versionCount) = state.status else {
+                return nil
+            }
+            return LibraryCondition.MountedConflict(
+                mountID: state.record.id,
+                displayName: state.record.displayName,
+                versionCount: versionCount,
+                isReadOnly: state.record.accessMode.isReadOnly
+            )
+        }
     }
 
     func dismiss() {
@@ -193,6 +261,7 @@ final class LibraryHealthMonitor {
         case saveFailedKind
         case backupFailedKind
         case conflictsKind
+        case mountedConflictsKind
     }
 
     private var isShowingBlockingCondition: Bool {
@@ -208,6 +277,7 @@ final class LibraryHealthMonitor {
         case .saveFailed: return kind == .saveFailedKind
         case .backupFailed: return kind == .backupFailedKind
         case .conflicts: return kind == .conflictsKind
+        case .mountedConflicts: return kind == .mountedConflictsKind
         }
     }
 
@@ -252,6 +322,10 @@ final class LibraryHealthBannerView: NSView, AccessibleAlertBanner {
 
     var focusableBannerControls: [NSView] {
         isHidden ? [] : [actionButton, dismissButton]
+    }
+
+    var actionButtonTitleForTesting: String {
+        actionButton.title
     }
 
     var bannerAnnouncementText: String? {
@@ -373,6 +447,13 @@ final class LibraryHealthBannerView: NSView, AccessibleAlertBanner {
         let text = condition.bannerText()
         messageLabel.stringValue = text
         messageLabel.textColor = DevTypeTheme.textPrimary
+        let loc = LocalizationManager.shared
+        switch condition {
+        case .conflicts, .mountedConflicts:
+            actionButton.title = loc.s("library.banner.resolve")
+        case .readBlocked, .corrupted, .emptyFile, .saveFailed, .backupFailed:
+            actionButton.title = loc.s("library.banner.details")
+        }
         setAccessibilityLabel(text)
         setAccessibilityRole(NSAccessibility.Role.group)
     }
@@ -393,7 +474,9 @@ enum LibraryHealthPresenter {
     static func present(
         _ condition: LibraryCondition,
         window: NSWindow?,
-        store: SnippetStore = .shared
+        store: SnippetStore = .shared,
+        mountCoordinator: LibraryMountCoordinator = .shared,
+        onResolved: (() -> Void)? = nil
     ) {
         switch condition {
         case .readBlocked(let reason):
@@ -408,6 +491,16 @@ enum LibraryHealthPresenter {
             presentBackupFailure(reason: reason, window: window, store: store)
         case .conflicts(let versions):
             presentConflicts(versions, window: window, store: store)
+        case .mountedConflicts(let mounts):
+            guard let first = mounts.first else { return }
+            presentMountedConflicts(
+                mountID: first.mountID,
+                displayName: first.displayName,
+                isReadOnly: first.isReadOnly,
+                window: window,
+                mountCoordinator: mountCoordinator,
+                onResolved: onResolved
+            )
         }
     }
 
@@ -659,6 +752,180 @@ enum LibraryHealthPresenter {
                 DevTypeAlert.present(
                     title: loc.s("library.conflict.title"), message: message, style: .warning,
                     buttons: [loc.s("common.ok")], window: window
+                ) { _ in }
+            }
+        }
+    }
+
+    // MARK: Mounted folder conflict recovery
+
+    /// Opens the conflict review and resolution flow for a specific mounted folder.
+    ///
+    /// When the mount is read-only, explains that write access is required and offers
+    /// a direct action to switch the mount to read-write mode before opening the review sheet.
+    static func presentMountedConflicts(
+        mountID: UUID,
+        displayName: String,
+        isReadOnly: Bool,
+        window: NSWindow?,
+        mountCoordinator: LibraryMountCoordinator = .shared,
+        onResolved: (() -> Void)? = nil
+    ) {
+        let loc = LocalizationManager.shared
+        if isReadOnly {
+            DevTypeAlert.present(
+                title: loc.s("mount.readOnly.resolvePrompt.title"),
+                message: loc.s("mount.readOnly.resolvePrompt.message", displayName),
+                style: .warning,
+                buttons: [
+                    loc.s("mount.readOnly.resolvePrompt.action"),
+                    loc.s("common.cancel")
+                ],
+                window: window
+            ) { index in
+                guard index == 0 else { return }
+                do {
+                    try mountCoordinator.setAccessMode(.readWrite, for: mountID)
+                    LibraryHealthMonitor.shared.refresh()
+                    onResolved?()
+                    presentMountedConflicts(
+                        mountID: mountID,
+                        displayName: displayName,
+                        isReadOnly: false,
+                        window: window,
+                        mountCoordinator: mountCoordinator,
+                        onResolved: onResolved
+                    )
+                } catch {
+                    DevTypeAlert.warn(
+                        title: loc.s("mount.readOnly.resolvePrompt.title"),
+                        message: error.localizedDescription,
+                        window: window
+                    )
+                }
+            }
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let versions = mountCoordinator.pendingConflicts(forMountID: mountID)
+            let mergeResult = mountCoordinator.previewThreeWayConflictMerge(forMountID: mountID)
+            let diff = mergeResult?.asLibraryDiff() ?? mountCoordinator.previewConflictDiff(forMountID: mountID)
+            DispatchQueue.main.async {
+                if let diff {
+                    LibraryDiffReviewSheet.present(
+                        from: window,
+                        mode: .conflictResolution(versions: versions, mergeResult: mergeResult),
+                        diff: diff,
+                        targetDisplayName: displayName
+                    ) { action in
+                        let choice: SnippetStore.ConflictChoice
+                        switch action {
+                        case .keepLocal: choice = .local
+                        case .keepRemote: choice = .remote
+                        case .merge: choice = .merge
+                        case .resolveSelective(let choices): choice = .selective(choices)
+                        case .restore, .restoreSelected, .cancel: return
+                        }
+                        applyMountedConflictChoice(
+                            choice,
+                            mountID: mountID,
+                            displayName: displayName,
+                            window: window,
+                            mountCoordinator: mountCoordinator,
+                            onResolved: onResolved
+                        )
+                    }
+                } else {
+                    presentMountedConflictsAlertFallback(
+                        versions,
+                        mountID: mountID,
+                        displayName: displayName,
+                        window: window,
+                        mountCoordinator: mountCoordinator,
+                        onResolved: onResolved
+                    )
+                }
+            }
+        }
+    }
+
+    private static func presentMountedConflictsAlertFallback(
+        _ versions: [SnippetStore.ConflictVersion],
+        mountID: UUID,
+        displayName: String,
+        window: NSWindow?,
+        mountCoordinator: LibraryMountCoordinator,
+        onResolved: (() -> Void)?
+    ) {
+        let loc = LocalizationManager.shared
+        var detail = loc.s("library.mountConflict.body", displayName, versions.count)
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        for version in versions {
+            let device = version.deviceName ?? "—"
+            let date = version.modificationDate.map { formatter.string(from: $0) } ?? "—"
+            let groupSuffix = version.groupName.map { " (\($0))" } ?? ""
+            detail += "\n• \(device)\(groupSuffix) — \(date)"
+        }
+        DevTypeAlert.present(
+            title: loc.s("library.mountConflict.title", displayName),
+            message: detail,
+            style: .warning,
+            buttons: [
+                loc.s("library.conflict.keepLocal"),
+                loc.s("library.conflict.keepRemote"),
+                loc.s("library.conflict.merge"),
+                loc.s("common.cancel")
+            ],
+            window: window
+        ) { index in
+            let choice: SnippetStore.ConflictChoice
+            switch index {
+            case 0: choice = .local
+            case 1: choice = .remote
+            case 2: choice = .merge
+            default: return
+            }
+            applyMountedConflictChoice(
+                choice,
+                mountID: mountID,
+                displayName: displayName,
+                window: window,
+                mountCoordinator: mountCoordinator,
+                onResolved: onResolved
+            )
+        }
+    }
+
+    private static func applyMountedConflictChoice(
+        _ choice: SnippetStore.ConflictChoice,
+        mountID: UUID,
+        displayName: String,
+        window: NSWindow?,
+        mountCoordinator: LibraryMountCoordinator,
+        onResolved: (() -> Void)?
+    ) {
+        let loc = LocalizationManager.shared
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = mountCoordinator.resolveConflicts(forMountID: mountID, keeping: choice)
+            DispatchQueue.main.async {
+                LibraryHealthMonitor.shared.refresh()
+                onResolved?()
+                let message: String
+                switch outcome {
+                case .adopted: return
+                case .adoptionFailed(let reason, _): message = reason
+                case .adoptedCleanupPending(let reason, let recoveryURL):
+                    message = reason + "\n\nRecovery copies: " + recoveryURL.path
+                }
+                DevTypeAlert.present(
+                    title: loc.s("library.mountConflict.title", displayName),
+                    message: message,
+                    style: .warning,
+                    buttons: [loc.s("common.ok")],
+                    window: window
                 ) { _ in }
             }
         }
