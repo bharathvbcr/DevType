@@ -159,9 +159,14 @@ private final class SynthesisMockOutputDeviceInspector: OutputDeviceInspecting, 
     private let lock = NSLock()
     private var route: AudioDeviceRoute
     private var onChange: (@Sendable (AudioDeviceRoute) -> Void)?
+    private var onCurrentOutputRoute: (@Sendable () -> Void)?
 
     init(route: AudioDeviceRoute) {
         self.route = route
+    }
+
+    func setOnCurrentOutputRoute(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { self.onCurrentOutputRoute = handler }
     }
 
     func defaultOutputDevice() -> AudioObjectID? {
@@ -173,7 +178,11 @@ private final class SynthesisMockOutputDeviceInspector: OutputDeviceInspecting, 
     }
 
     func currentOutputRoute() -> AudioDeviceRoute {
-        lock.withLock { route }
+        let (currentRoute, hook): (AudioDeviceRoute, (@Sendable () -> Void)?) = lock.withLock {
+            (route, onCurrentOutputRoute)
+        }
+        hook?()
+        return currentRoute
     }
 
     func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
@@ -5492,6 +5501,129 @@ final class SpeechSynthesisTests: XCTestCase {
 
         await coordinator.stop()
         XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking, .finished])
+    }
+
+    func testDeferredPauseRouteRecoveryResetsSequenceTrackingSoResumedUtteranceCompletesCleanly() async throws {
+        let lifecycleStates = LockedSynthesisArray<SpeechUtteranceLifecycleState>()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3,
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleStates.append(state)
+        }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.didStart, generation: gen1, sequence: 1)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1, sequence: 2)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1, sequence: 3)
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        let queuedPause = await coordinator.pause()
+        XCTAssertTrue(queuedPause)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(10)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let stateAfterRecovery = await coordinator.currentState
+        guard case .paused(let deferredGen, _) = stateAfterRecovery else {
+            return XCTFail("Expected deferred .paused state, got \(stateAfterRecovery)")
+        }
+        XCTAssertNotEqual(deferredGen, gen1)
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+
+        let resumedAfterDeferral = await coordinator.resume()
+        XCTAssertTrue(resumedAfterDeferral)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+
+        // Resumed playback restarts backend sequence numbers at 1; completion must not be dropped.
+        await coordinator.handleDelegateEvent(.didStart, generation: deferredGen, sequence: 1)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: deferredGen, sequence: 2)
+        await coordinator.handleDelegateEvent(.didFinish, generation: deferredGen, sequence: 3)
+
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseActive)
+        XCTAssertEqual(lifecycleStates.values, [.speaking, .paused, .speaking, .finished])
+    }
+
+    func testConcurrentStopDuringDeferredPauseRouteRecoveryAwaitDoesNotClobberIdleState() async throws {
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let bluetooth = AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth)
+
+        for iteration in 0..<10 {
+            let recorder = makeIsolatedRecorder()
+            let inspector = SynthesisMockOutputDeviceInspector(route: builtIn)
+            let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+            let backend = FakeSpeechSynthesizerBackend()
+            let coordinator = SpeechSynthesisCoordinator(
+                backend: backend,
+                admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                audioArbitrator: arbitrator,
+                diagnosticsRecorder: recorder,
+                isEnabledProvider: { true },
+                preferredLanguageProvider: { "en-US" },
+                routeRecoveryDebounceNanoseconds: 0,
+                maximumRouteRecoveryAttempts: 3,
+                transitionTimeoutNanoseconds: 5_000_000_000
+            )
+
+            let gen1 = try await coordinator.speak("Hello world from DevType speech")
+            await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+            let paused = await coordinator.pause()
+            XCTAssertTrue(paused)
+            await coordinator.handleDelegateEvent(.didPause, generation: gen1)
+
+            let resumed = await coordinator.resume()
+            XCTAssertTrue(resumed)
+            let queuedPause = await coordinator.pause()
+            XCTAssertTrue(queuedPause)
+
+            let stopCompleted = expectation(description: "Concurrent stop completed (\(iteration))")
+            inspector.setOnCurrentOutputRoute {
+                inspector.setOnCurrentOutputRoute(nil)
+                Task {
+                    await coordinator.stop()
+                    stopCompleted.fulfill()
+                }
+            }
+
+            inspector.emitRouteChange(bluetooth)
+            await fulfillment(of: [stopCompleted], timeout: 10)
+            try await Task.sleep(nanoseconds: 10_000_000)
+
+            let finalState = await coordinator.currentState
+            let retainedUtterance = await coordinator.hasRetainedUtteranceForTesting
+            let leaseActive = await arbitrator.isOutputLeaseActive
+            XCTAssertEqual(finalState, .idle, "Iteration \(iteration) clobbered .idle to \(finalState)")
+            XCTAssertFalse(retainedUtterance)
+            XCTAssertFalse(leaseActive)
+        }
     }
 
     func testRouteRecoveryDuringResumingNotifiesUtteranceObserverSpeaking() async throws {

@@ -59,6 +59,7 @@ public final class ProviderRoutingSpeechSynthesisBackend: SpeechSynthesizingBack
             pitchMultiplier: pitchMultiplier,
             volume: volume,
             privacyRoute: selected.privacyRoute,
+            providerID: nil,
             generation: generation
         )
     }
@@ -72,7 +73,37 @@ public final class ProviderRoutingSpeechSynthesisBackend: SpeechSynthesizingBack
         privacyRoute: PrivacyRoute,
         generation: SessionGeneration
     ) -> Bool {
-        let selected = providerSelection()
+        speak(
+            text: text,
+            voiceIdentifier: voiceIdentifier,
+            rate: rate,
+            pitchMultiplier: pitchMultiplier,
+            volume: volume,
+            privacyRoute: privacyRoute,
+            providerID: nil,
+            generation: generation
+        )
+    }
+
+    public func speak(
+        text: String,
+        voiceIdentifier: String,
+        rate: Float,
+        pitchMultiplier: Float,
+        volume: Float,
+        privacyRoute: PrivacyRoute,
+        providerID: String?,
+        generation: SessionGeneration
+    ) -> Bool {
+        let selected: VoicePreferences.SpeechSynthesisProvider
+        if let providerID {
+            guard let pinnedProvider = provider(forProviderID: providerID) else {
+                return false
+            }
+            selected = pinnedProvider
+        } else {
+            selected = providerSelection()
+        }
         let targetBackend = backend(for: selected)
 
         guard privacyRoute.permits(targetBackend.activeProviderDescriptor.privacyRoute) else {
@@ -95,6 +126,7 @@ public final class ProviderRoutingSpeechSynthesisBackend: SpeechSynthesizingBack
             pitchMultiplier: pitchMultiplier,
             volume: volume,
             privacyRoute: privacyRoute,
+            providerID: providerID,
             generation: generation
         )
         if !started {
@@ -140,6 +172,18 @@ public final class ProviderRoutingSpeechSynthesisBackend: SpeechSynthesizingBack
         }
         appleBackend.resetForRouteChange()
         localNeuralBackend.resetForRouteChange()
+    }
+
+    private func provider(
+        forProviderID providerID: String
+    ) -> VoicePreferences.SpeechSynthesisProvider? {
+        if providerID == appleBackend.activeProviderDescriptor.id {
+            return .appleSpeech
+        }
+        if providerID == localNeuralBackend.activeProviderDescriptor.id {
+            return .localNeuralTTS
+        }
+        return nil
     }
 
     private func backend(
