@@ -46,6 +46,10 @@ public struct SelectionReplacement: Equatable, Sendable {
     public let requiresEvidence: Bool
     /// Where the selection was read from so confirmation uses the matching widening ladder.
     public let provenance: ReadProvenance
+    /// Process identifier of the app that owned the selection when it was captured.
+    /// Verified against the live frontmost process in `Confirmer.judge` even when
+    /// `requiresEvidence` is false (clipboard fallback or widened AX reads).
+    public let sourcePID: pid_t?
     /// The AX element the original was read from, when it was read live. Focus at replace time is
     /// resolved again from scratch, and a host that is still restoring a page answers with its
     /// window; this is the one element known to have held the selection. It is evidence to *read*
@@ -58,13 +62,15 @@ public struct SelectionReplacement: Equatable, Sendable {
         original: String,
         requiresEvidence: Bool = true,
         capturedElement: AXUIElement? = nil,
-        provenance: ReadProvenance = .focused
+        provenance: ReadProvenance = .focused,
+        sourcePID: pid_t? = nil
     ) {
         guard !original.isEmpty else { return nil }
         self.original = original
         self.requiresEvidence = requiresEvidence
         self.provenance = provenance
         self.captured = capturedElement.map(AXElementHandle.init)
+        self.sourcePID = sourcePID
     }
 }
 
@@ -384,6 +390,9 @@ public enum SelectionReplacementGuard {
             public var applicationElement: (AXUIElement) -> AXUIElement?
             /// The process identifier owning an element, used to match application-element captures.
             public var pid: (AXUIElement) -> pid_t?
+            /// The currently frontmost application's process identifier, verified against
+            /// `SelectionReplacement.sourcePID` before delivering.
+            public var frontmostPID: () -> pid_t?
 
             public init(
                 observe: @escaping (AXUIElement) -> DeliveryVerifier.FocusedTextObservation,
@@ -394,7 +403,8 @@ public enum SelectionReplacementGuard {
                 focus: @escaping (AXUIElement) -> Bool = { _ in false },
                 ancestors: @escaping (AXUIElement) -> [AXUIElement] = { _ in [] },
                 applicationElement: @escaping (AXUIElement) -> AXUIElement? = { _ in nil },
-                pid: @escaping (AXUIElement) -> pid_t? = { _ in nil }
+                pid: @escaping (AXUIElement) -> pid_t? = { _ in nil },
+                frontmostPID: @escaping () -> pid_t? = { nil }
             ) {
                 self.observe = observe
                 self.select = select
@@ -405,6 +415,7 @@ public enum SelectionReplacementGuard {
                 self.ancestors = ancestors
                 self.applicationElement = applicationElement
                 self.pid = pid
+                self.frontmostPID = frontmostPID
             }
 
             public static let live = Access(
@@ -438,7 +449,8 @@ public enum SelectionReplacementGuard {
                         return nil
                     }
                     return processID
-                }
+                },
+                frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier }
             )
         }
 
@@ -579,6 +591,11 @@ public enum SelectionReplacementGuard {
             isCurrent: @escaping () -> Bool,
             completion: @escaping (Verdict) -> Void
         ) {
+            if let expectedPID = replacement.sourcePID,
+               access.frontmostPID() != expectedPID {
+                completion(refusal(.focusMoved, element: element, trail: trail))
+                return
+            }
             let confirmedRead = element.map { observeForConfirmation(replacement, element: $0) }
             let observation = confirmedRead?.observation
             var decision = confirmedRead?.decision ?? .unverifiable

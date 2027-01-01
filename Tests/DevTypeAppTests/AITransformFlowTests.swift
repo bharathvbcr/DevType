@@ -1050,6 +1050,248 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertEqual(cancelCount, 1, "Cancelling FillInPanel must invoke onCancel")
         XCTAssertEqual(injectCount, 0)
     }
+
+    // MARK: - Immutable sourcePID binding across window switches
+
+    private func twoOtherRunningApplications() throws -> (NSRunningApplication, NSRunningApplication) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSWorkspace.shared.runningApplications.filter {
+            $0.processIdentifier != ownPID && $0.processIdentifier > 0 && !$0.isTerminated
+        }
+        guard others.count >= 2 else {
+            throw XCTSkip("Needs two other running applications to model cross-app PID binding")
+        }
+        return (others[0], others[1])
+    }
+
+    func testPresentFromHotkeyBindsActionPanelToSelectionSourcePID() throws {
+        let (appA, _) = try twoOtherRunningApplications()
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer {
+            AIActionPanel.close()
+            AIPreferences.isEnabled = originalEnabled
+        }
+
+        let captured = SelectionReader.Result(
+            text: "selected in app A",
+            bundleID: appA.bundleIdentifier,
+            isWeakAX: false,
+            source: .live,
+            sourcePID: appA.processIdentifier
+        )
+
+        AITransformFlow.presentFromHotkey(
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(captured))
+            },
+            modelAvailability: { .available },
+            resolveRunningApp: { pid in
+                pid == appA.processIdentifier ? appA : nil
+            },
+            onInject: { _, _, _ in }
+        )
+
+        let deadline = Date().addingTimeInterval(5)
+        while !AIActionPanel.isOpen, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertTrue(AIActionPanel.isOpen)
+        XCTAssertEqual(
+            InteractiveOverlayCoordinator.shared.activeSession?.sourceApp?.processIdentifier,
+            appA.processIdentifier,
+            "AIActionPanel session must bind to selection.sourcePID instead of post-wait frontmost app"
+        )
+    }
+
+    func testPresentFromHotkeyFailsClosedWhenSelectionOwnerQuit() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer {
+            AIActionPanel.close()
+            AIPreferences.isEnabled = originalEnabled
+        }
+
+        let captured = SelectionReader.Result(
+            text: "orphaned selection",
+            bundleID: "com.example.GoneApp",
+            isWeakAX: false,
+            source: .live,
+            sourcePID: 999_999
+        )
+
+        AITransformFlow.presentFromHotkey(
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(captured))
+            },
+            modelAvailability: { .available },
+            resolveRunningApp: { _ in nil },
+            onInject: { _, _, _ in }
+        )
+
+        XCTAssertFalse(AIActionPanel.isOpen, "Must not open AIActionPanel against a foreign app when sourcePID is gone")
+        XCTAssertNotNil(
+            visibleToast(message: LocalizationManager.shared.s("ai.alert.failed.title")),
+            "Must surface a non-destructive toast when the selection-owning process is missing"
+        )
+    }
+
+    func testPresentFromDirectHotkeyBindsDeliveryToSelectionSourcePID() throws {
+        let (_, appB) = try twoOtherRunningApplications()
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
+        AIUndoStore.clear()
+        defer {
+            AIPreferences.isEnabled = originalEnabled
+            AIPreferences.resetOutputMode(for: .removeMarkdown)
+            AIUndoStore.clear()
+        }
+
+        let selection = SelectionReader.Result(
+            text: "**hello**",
+            bundleID: appB.bundleIdentifier,
+            isWeakAX: false,
+            source: .live,
+            sourcePID: appB.processIdentifier
+        )
+
+        var deliveredApp: NSRunningApplication?
+        var deliveredReplacement: SelectionReplacement?
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .removeMarkdown),
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(selection))
+            },
+            modelAvailability: { .available },
+            resolveRunningApp: { pid in
+                pid == appB.processIdentifier ? appB : nil
+            },
+            onInject: { _, sourceApp, replacing in
+                deliveredApp = sourceApp
+                deliveredReplacement = replacing
+            }
+        )
+
+        let deadline = Date().addingTimeInterval(5)
+        while deliveredApp == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(deliveredApp?.processIdentifier, appB.processIdentifier)
+        XCTAssertEqual(deliveredReplacement?.sourcePID, appB.processIdentifier)
+    }
+
+    func testPresentFromSnippetLiveReadBindsDeliveryToSelectionSourcePID() throws {
+        let (appA, appB) = try twoOtherRunningApplications()
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
+        AIUndoStore.clear()
+        defer {
+            AIPreferences.isEnabled = originalEnabled
+            AIPreferences.resetOutputMode(for: .removeMarkdown)
+            AIUndoStore.clear()
+        }
+
+        let snippet = SnippetModel(
+            title: "Remove Markdown",
+            triggerKeyword: ":md",
+            replacementText: "",
+            aiTransform: AITransformKind.removeMarkdown.rawValue
+        )
+        let selectionFromAppB = SelectionReader.Result(
+            text: "_italic_",
+            bundleID: appB.bundleIdentifier,
+            isWeakAX: false,
+            source: .live,
+            sourcePID: appB.processIdentifier
+        )
+
+        var deliveredApp: NSRunningApplication?
+        var deliveredReplacement: SelectionReplacement?
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: appA,
+            selectionSource: .readLive,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(selectionFromAppB))
+            },
+            modelAvailability: { .available },
+            resolveRunningApp: { pid in
+                if pid == appB.processIdentifier { return appB }
+                if pid == appA.processIdentifier { return appA }
+                return nil
+            },
+            onInject: { _, sourceApp, replacing in
+                deliveredApp = sourceApp
+                deliveredReplacement = replacing
+            }
+        )
+
+        let deadline = Date().addingTimeInterval(5)
+        while deliveredApp == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(
+            deliveredApp?.processIdentifier,
+            appB.processIdentifier,
+            "Live snippet flow must bind delivery to selection.sourcePID rather than pre-probe appA"
+        )
+        XCTAssertEqual(deliveredReplacement?.sourcePID, appB.processIdentifier)
+    }
+
+    func testPresentFromSnippetRetryAfterFocusRefusesMismatchedSelectionPID() throws {
+        let (appA, appB) = try twoOtherRunningApplications()
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        AIPreferences.setOutputMode(.direct, for: .removeMarkdown)
+        defer {
+            AIPreferences.isEnabled = originalEnabled
+            AIPreferences.resetOutputMode(for: .removeMarkdown)
+        }
+
+        let snippet = SnippetModel(
+            title: "Remove Markdown",
+            triggerKeyword: ":md",
+            replacementText: "",
+            aiTransform: AITransformKind.removeMarkdown.rawValue
+        )
+        let foreignSelection = SelectionReader.Result(
+            text: "**foreign**",
+            bundleID: appB.bundleIdentifier,
+            isWeakAX: false,
+            source: .live,
+            sourcePID: appB.processIdentifier
+        )
+
+        var injectedCount = 0
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: appA,
+            selectionSource: .captured(.failure(.noFocusedElement)),
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(foreignSelection))
+            },
+            modelAvailability: { .available },
+            frontmostPID: { appA.processIdentifier },
+            onInject: { _, _, _ in injectedCount += 1 }
+        )
+
+        XCTAssertEqual(
+            injectedCount,
+            0,
+            "retrySnippetSelectionAfterFocus must refuse delivery when re-read selection belongs to another PID"
+        )
+        XCTAssertNotNil(
+            visibleToast(message: LocalizationManager.shared.s("ai.alert.failed.title")),
+            "PID mismatch in retrySnippetSelectionAfterFocus must show a non-destructive toast"
+        )
+    }
 }
 
 private actor StaleProbeAvailabilityGate {

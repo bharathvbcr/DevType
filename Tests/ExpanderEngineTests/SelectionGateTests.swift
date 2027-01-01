@@ -803,4 +803,85 @@ final class SelectionGateTests: XCTestCase {
         )
         XCTAssertFalse(lines.contains { $0.hasPrefix("Last selection AX probes:") })
     }
+
+    /// `sourcePID` must flow unchanged from live AX candidates, widened AX candidates, cached
+    /// selections, and clipboard captures into `SelectionReader.Result` and `SelectionReplacement`.
+    func testEvaluateAndClipboardCapturePropagateSourcePIDIntoResultAndReplacement() {
+        let liveOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.apple.Safari",
+            frontmostPID: 2_000,
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                .init(
+                    text: "live text",
+                    isOwnProcess: false,
+                    bundleID: "com.apple.Safari",
+                    sourcePID: 1_234,
+                    via: .selectedText
+                )
+            ],
+            cached: nil,
+            isMuted: { _ in false },
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(liveOutcome.result?.sourcePID, 1_234)
+        XCTAssertEqual(liveOutcome.result?.replacement?.sourcePID, 1_234)
+
+        let widenedOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.microsoft.VSCode",
+            frontmostPID: 2_222,
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                .init(
+                    text: "widened text",
+                    isOwnProcess: false,
+                    bundleID: "com.microsoft.VSCode",
+                    sourcePID: 2_222,
+                    via: .ancestor(2)
+                )
+            ],
+            cached: nil,
+            isMuted: { _ in false },
+            isWeakAX: { _ in true }
+        )
+        XCTAssertEqual(widenedOutcome.result?.sourcePID, 2_222)
+        XCTAssertEqual(widenedOutcome.result?.replacement?.sourcePID, 2_222)
+        XCTAssertEqual(widenedOutcome.result?.replacement?.requiresEvidence, false)
+
+        let cachedOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.devtype.app",
+            frontmostPID: 9_000,
+            frontmostIsOwnProcess: true,
+            focusAvailable: false,
+            candidates: [],
+            cached: SelectionMonitor.CachedSelection(
+                text: "cached text",
+                bundleID: "com.apple.TextEdit",
+                changeToken: 1,
+                timestamp: Date(),
+                sourcePID: 3_333
+            ),
+            isMuted: { _ in false },
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(cachedOutcome.result?.sourcePID, 3_333)
+        XCTAssertEqual(cachedOutcome.result?.replacement?.sourcePID, 3_333)
+
+        let clipboardOutcome = SelectionReader.outcomeForClipboardCapture(
+            text: "copied text",
+            bundleID: "com.example.App",
+            sourcePID: 4_444
+        )
+        XCTAssertEqual(clipboardOutcome?.result?.sourcePID, 4_444)
+        XCTAssertEqual(clipboardOutcome?.result?.replacement?.sourcePID, 4_444)
+        XCTAssertEqual(clipboardOutcome?.result?.replacement?.requiresEvidence, false)
+    }
 }
