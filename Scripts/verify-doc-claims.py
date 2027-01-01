@@ -835,7 +835,7 @@ def _verify_benchmark_doc_counts(
 ) -> list[str]:
     """Validate suite, metric, and provisional counts in docs/benchmarks/README.md and ci.yml."""
     errors: list[str] = []
-    hosted_path = repo_root / "docs/benchmarks/hosted-macos-26-baseline.json"
+    hosted_path = repo_root / "docs/benchmarks/hosted-ci-baseline.json"
     if not hosted_path.is_file():
         return errors
     try:
@@ -882,7 +882,7 @@ def _verify_benchmark_doc_counts(
             if claimed != len(actual_extended_suites):
                 errors.append(
                     f"{BENCHMARK_README_REL} claims {claimed} extended suites, "
-                    f"but hosted-macos-26-baseline.json has {len(actual_extended_suites)} full-only suites"
+                    f"but hosted-ci-baseline.json has {len(actual_extended_suites)} full-only suites"
                 )
 
     for match in re.finditer(
@@ -892,7 +892,7 @@ def _verify_benchmark_doc_counts(
         if claimed != actual_full_suite_count:
             errors.append(
                 f"{BENCHMARK_README_REL} claims all {claimed} suites, "
-                f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+                f"but hosted-ci-baseline.json defines {actual_full_suite_count} suites"
             )
 
     for match in re.finditer(
@@ -905,7 +905,7 @@ def _verify_benchmark_doc_counts(
             if claimed_metrics != actual_total_metrics:
                 errors.append(
                     f"{BENCHMARK_README_REL} claims {claimed_metrics} metrics total, "
-                    f"but hosted-macos-26-baseline.json defines {actual_total_metrics} metrics"
+                    f"but hosted-ci-baseline.json defines {actual_total_metrics} metrics"
                 )
         else:
             claimed_metrics = int(match.group(2))
@@ -913,12 +913,12 @@ def _verify_benchmark_doc_counts(
             if claimed_metrics != actual_total_metrics:
                 errors.append(
                     f"{BENCHMARK_README_REL} claims {claimed_metrics} metrics, "
-                    f"but hosted-macos-26-baseline.json defines {actual_total_metrics} metrics"
+                    f"but hosted-ci-baseline.json defines {actual_total_metrics} metrics"
                 )
             if claimed_suites != actual_full_suite_count:
                 errors.append(
                     f"{BENCHMARK_README_REL} claims {claimed_suites} suites, "
-                    f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+                    f"but hosted-ci-baseline.json defines {actual_full_suite_count} suites"
                 )
 
     for match in re.finditer(r"\b(\d+)\s+provisional\s+rows\b", readme_text, re.IGNORECASE):
@@ -926,7 +926,7 @@ def _verify_benchmark_doc_counts(
         if claimed_prov != actual_provisional_count:
             errors.append(
                 f"{BENCHMARK_README_REL} claims {claimed_prov} provisional rows, "
-                f"but hosted-macos-26-baseline.json has {actual_provisional_count} provisional rows"
+                f"but hosted-ci-baseline.json has {actual_provisional_count} provisional rows"
             )
 
     for match in re.finditer(r"Full\s+(\d+)-suite\s+release\s+benchmark\s+gate", ci_text):
@@ -934,7 +934,7 @@ def _verify_benchmark_doc_counts(
         if claimed_ci_suites != actual_full_suite_count:
             errors.append(
                 f"{CI_WORKFLOW_REL} comment claims Full {claimed_ci_suites}-suite gate, "
-                f"but hosted-macos-26-baseline.json defines {actual_full_suite_count} suites"
+                f"but hosted-ci-baseline.json defines {actual_full_suite_count} suites"
             )
 
     router_path = repo_root / "Scripts/route-benchmark-suites.py"
@@ -1063,11 +1063,11 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
         is_history_job = job_name.endswith("-history")
 
         if is_history_job:
-            # Trend archiving is bookkeeping on main and must remain continue-on-error: true.
-            if not has_header_coe:
+            # Trend archiving on main must surface push failures visibly (no job-level continue-on-error).
+            if has_header_coe:
                 errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true "
-                    f"(history archiving must not block main)"
+                    f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true "
+                    f"(history archiving must surface push failures visibly)"
                 )
             continue
 
@@ -1105,12 +1105,8 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
                     f"contradicting path-routed shard execution in {BENCHMARK_README_REL}"
                 )
         elif is_markdown_job:
-            # The Markdown benchmark gate is enforced (blocking) without continue-on-error: true.
-            if uses_paired_base:
-                errors.append(
-                    f"{CI_WORKFLOW_REL} job '{job_name}' must not pass --compare-base-ref "
-                    f"on the Markdown benchmark tier"
-                )
+            # The Markdown benchmark gate is enforced (blocking) without continue-on-error: true
+            # and uses paired --compare-base-ref on pull_request events.
             if markdown_is_advisory:
                 errors.append(
                     f"{BENCHMARK_README_REL} documents the Markdown & Mermaid gate as advisory, "

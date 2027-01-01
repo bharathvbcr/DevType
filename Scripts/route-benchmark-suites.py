@@ -40,7 +40,7 @@ SHARED_CORE_PATTERNS: tuple[str, ...] = (
     "Scripts/check-benchmark-baseline.py",
     "Scripts/route-benchmark-suites.py",
     "Scripts/calibrate-benchmark-baseline.py",
-    "docs/benchmarks/hosted-macos-26-baseline.json",
+    "docs/benchmarks/hosted-ci-baseline.json",
     "Tests/BenchmarkTestSupport/*",
     "Tests/TestWindowShield/*",
     "Tests/DevTypeBenchmarkTests/BenchmarkGate+XCTest.swift",

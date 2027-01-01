@@ -373,7 +373,7 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
         )
         BenchmarkGate.assertWithin(
             "Markdown full docs corpus preview (\(docs.count) files)",
-            metricID: "markdown.docs_corpus_preview_41",
+            metricID: "markdown.docs_corpus_preview",
             suite: "MarkdownCompilerBenchmarkTests",
             ceilingMs: Ceiling.docsCorpusPreviewMs,
             warmup: 1,
@@ -397,7 +397,7 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
         )
         BenchmarkGate.assertWithin(
             "Markdown full docs corpus preview HTML (\(docs.count) files)",
-            metricID: "markdown.docs_corpus_preview_html_42",
+            metricID: "markdown.docs_corpus_preview_html",
             suite: "MarkdownCompilerBenchmarkTests",
             ceilingMs: Ceiling.docsCorpusPreviewHTMLMs,
             warmup: 1,

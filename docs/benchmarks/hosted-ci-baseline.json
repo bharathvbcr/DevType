@@ -458,14 +458,14 @@
       "noise_floor_ms": 1.0,
       "provenance": "Measured 2026-12-29 on xcode-27 in pure release mode (N=5 runs, median=0.0 ms, range=0.0-0.0 ms, sha=e7659618de24)"
     },
-    "markdown.docs_corpus_preview_41": {
+    "markdown.docs_corpus_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 102.52,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 21.61,
       "provenance": "Measured 2026-12-29 on xcode-27 in pure release mode (N=5 runs, median=102.52 ms, range=85.41-107.02 ms, sha=e7659618de24)"
     },
-    "markdown.docs_corpus_preview_html_42": {
+    "markdown.docs_corpus_preview_html": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 75.16,
       "ceiling_ms": 2000.0,

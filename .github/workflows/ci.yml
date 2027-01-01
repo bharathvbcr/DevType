@@ -170,7 +170,7 @@ jobs:
     # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG on both a temporary
     # git worktree for the PR base SHA and the head checkout on the same xcode-27 runner,
     # eliminating cross-runner hardware drift while enforcing relative regression bounds,
-    # empirical noise floors, and absolute ceilings from hosted-macos-26-baseline.json.
+    # empirical noise floors, and absolute ceilings from hosted-ci-baseline.json.
     # Failing suites are retried once in pairs (base + head) to filter transient runner jitter.
     if: github.event_name == 'pull_request'
     steps:
@@ -188,7 +188,7 @@ jobs:
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier pr
-          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --baseline docs/benchmarks/hosted-ci-baseline.json
           --compare-base-ref "${{ github.event.pull_request.base.sha }}"
           --output .build/benchmark-report-pr.json
           --strict-new
@@ -269,7 +269,7 @@ jobs:
           python3 ./Scripts/run-benchmark-gate.py
           --tier full
           --suites "${ROUTED_SUITES}"
-          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --baseline docs/benchmarks/hosted-ci-baseline.json
           --compare-base-ref "${{ github.event.pull_request.base.sha }}"
           --output .build/benchmark-report-pr-extended.json
           --strict-new
@@ -351,7 +351,7 @@ jobs:
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier full
-          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --baseline docs/benchmarks/hosted-ci-baseline.json
           --output .build/benchmark-report.json
           --strict-new
           --max-retries 1
@@ -502,11 +502,25 @@ jobs:
         with:
           runner: xcode-27
 
-      - name: Run Markdown release benchmark gate
+      - name: Run paired PR Markdown release benchmark gate
+        if: github.event_name == 'pull_request'
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier markdown
-          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --baseline docs/benchmarks/hosted-ci-baseline.json
+          --compare-base-ref "${{ github.event.pull_request.base.sha }}"
+          --output .build/benchmark-report-markdown.json
+          --strict-new
+          --forbid-provisional
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Run static Markdown release benchmark gate
+        if: github.event_name != 'pull_request'
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier markdown
+          --baseline docs/benchmarks/hosted-ci-baseline.json
           --output .build/benchmark-report-markdown.json
           --strict-new
           --forbid-provisional
@@ -525,11 +539,12 @@ jobs:
   benchmark-markdown-history:
     name: Archive Markdown benchmark history
     needs: [benchmark-markdown]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Main only: a manual run on a branch must not enter main's trend.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Archiving is bookkeeping: a push failure to benchmark-history must not turn main red.
-    continue-on-error: true
     permissions:
       contents: write
     steps:
@@ -544,6 +559,7 @@ jobs:
           path: .build/markdown-benchmark
 
       - name: Checkout benchmark-history branch
+        id: checkout_history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         with:
@@ -555,14 +571,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECKOUT_HISTORY_OUTCOME: ${{ steps.checkout_history.outcome }}
         run: |
           set -euo pipefail
           HIST_DIR=".build/benchmark-history"
-          # First run: the branch does not exist yet, so checkout left no credentials behind.
-          # Pass the token as a per-command http.extraheader rather than embedding it in the
-          # remote URL, so it is never written to .git/config.
+          # First run: the branch does not exist yet, so checkout failed (possibly leaving a
+          # partial .git directory behind). Reset and initialize an orphan benchmark-history repo,
+          # passing the token via per-command http.extraheader so it is never written to .git/config.
           PUSH_AUTH=()
-          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+          if [[ "${CHECKOUT_HISTORY_OUTCOME}" != "success" || ! -d "${HIST_DIR}/.git" ]]; then
+            rm -rf "${HIST_DIR}"
             mkdir -p "${HIST_DIR}"
             git -C "${HIST_DIR}" init -b benchmark-history
             git -C "${HIST_DIR}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"

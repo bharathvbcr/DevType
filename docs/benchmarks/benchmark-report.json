@@ -387,13 +387,13 @@
       "measured_ms": 1.0,
       "suite": "LocalAITransformBenchmarkTests"
     },
-    "markdown.docs_corpus_preview_41": {
+    "markdown.docs_corpus_preview": {
       "ceiling_ms": 2000.0,
       "label": "Markdown full docs corpus preview (39 files)",
       "measured_ms": 85.275583,
       "suite": "MarkdownCompilerBenchmarkTests"
     },
-    "markdown.docs_corpus_preview_html_42": {
+    "markdown.docs_corpus_preview_html": {
       "ceiling_ms": 2000.0,
       "label": "Markdown full docs corpus preview HTML (39 files)",
       "measured_ms": 70.506584,

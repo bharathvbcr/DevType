@@ -759,14 +759,14 @@
         "unit": "ms",
         "ceilingMs": 150.0
       },
-      "markdown.docs_corpus_preview_41": {
+      "markdown.docs_corpus_preview": {
         "label": "Markdown full docs corpus preview (39 files)",
         "suite": "MarkdownCompilerBenchmarkTests",
         "measuredMs": 85.28,
         "unit": "ms",
         "ceilingMs": 2000.0
       },
-      "markdown.docs_corpus_preview_html_42": {
+      "markdown.docs_corpus_preview_html": {
         "label": "Markdown full docs corpus preview HTML (39 files)",
         "suite": "MarkdownCompilerBenchmarkTests",
         "measuredMs": 70.51,

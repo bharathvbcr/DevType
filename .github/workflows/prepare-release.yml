@@ -53,7 +53,7 @@ jobs:
         run: >-
           python3 ./Scripts/run-benchmark-gate.py
           --tier full
-          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --baseline docs/benchmarks/hosted-ci-baseline.json
           --output docs/benchmarks/benchmark-report.json
           --strict-new
           --max-retries 1
