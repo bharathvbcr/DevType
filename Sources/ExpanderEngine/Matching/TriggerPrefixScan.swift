@@ -130,4 +130,56 @@ public struct TriggerPrefixScan: Equatable, Sendable {
         }
         return false
     }
+
+    /// Visits the caller index of every key matching `prefix` in ascending sorted-key order,
+    /// stopping immediately when `visit` returns `false` (O(log N + K) time).
+    ///
+    /// When `includeExact` is `true`, keys equal to `prefix` are visited before strictly longer
+    /// extensions; when `false`, only strictly longer extensions are visited. Preserves the same
+    /// Unicode combining-mark / NFC boundary walk as `hasStrictExtension(ofPrefix:)`.
+    public func forEachMatch(
+        forPrefix prefix: String,
+        includeExact: Bool = true,
+        _ visit: (Int) -> Bool
+    ) {
+        guard !prefix.isEmpty, !sortedKeys.isEmpty else { return }
+
+        var low = 0
+        var high = sortedKeys.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            let advance = includeExact ? (sortedKeys[mid] < prefix) : (sortedKeys[mid] <= prefix)
+            if advance {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        var prefixNFC: String?
+        let isASCII = prefix.utf8.allSatisfy { $0 < 0x80 }
+        var cursor = low
+        while cursor < sortedKeys.count {
+            let candidate = sortedKeys[cursor]
+            if candidate.hasPrefix(prefix) {
+                if includeExact || candidate.count > prefix.count, !visit(callerIndex[cursor]) {
+                    return
+                }
+                cursor += 1
+                continue
+            }
+            if candidate.utf8.starts(with: prefix.utf8) {
+                cursor += 1
+                continue
+            }
+            if isASCII { return }
+            let nfc = prefixNFC ?? prefix.precomposedStringWithCanonicalMapping
+            prefixNFC = nfc
+            if candidate.precomposedStringWithCanonicalMapping.utf8.starts(with: nfc.utf8) {
+                cursor += 1
+                continue
+            }
+            return
+        }
+    }
 }

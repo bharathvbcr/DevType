@@ -376,3 +376,7 @@
 "palette.nav.secrets.detail" = "Open saved passwords, tokens, and keys";
 "palette.command.createSecret" = "Add Secret";
 "palette.command.createSecret.detail" = "Save a password, token, or key in the vault";
+
+/* Inline Trigger Autocomplete */
+"autocomplete.panel.a11y" = "Trigger autocomplete suggestions";
+"autocomplete.panel.hint" = "↑↓ Navigate · %@ Accept · Esc Dismiss";

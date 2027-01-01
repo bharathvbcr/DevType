@@ -1001,3 +1001,14 @@
 "prefs.permissions.summary.triggersOff" = "Typed triggers are off until you allow Input Monitoring. The Command Palette and hotkeys still work.";
 "prefs.permissions.relaunch.detail" = "If DevType is already on in System Settings, relaunch DevType.";
 "prefs.voice.mic.test.help" = "Listens for 10 seconds. Speak after you press it. Nothing is recorded or saved.";
+"prefs.snippets.autocomplete.card" = "Inline Trigger Autocomplete";
+"prefs.snippets.autocomplete.enable" = "Show autocomplete popup near caret while typing triggers";
+"prefs.snippets.autocomplete.minPrefix" = "Minimum prefix length";
+"prefs.snippets.autocomplete.minPrefix.option" = "%d characters";
+"prefs.snippets.autocomplete.minPrefix.defaultOption" = "%d characters (default)";
+"prefs.snippets.autocomplete.acceptKey" = "Accept key";
+"prefs.snippets.autocomplete.acceptKey.tab" = "Tab";
+"prefs.snippets.autocomplete.acceptKey.return" = "Return";
+"prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab or Return";
+"prefs.snippets.autocomplete.numberShortcuts" = "Allow ⌘1–⌘9 to accept suggestions directly";
+"prefs.snippets.autocomplete.hint" = "Shows matching snippet triggers in a non-activating popup as you type. Never queries or displays during Secure Event Input, in muted apps, or for secret snippets.";

@@ -996,3 +996,14 @@
 "prefs.permissions.summary.triggersOff" = "入力監視を許可するまで、トリガーを入力しても展開されません。コマンドパレットとホットキーは引き続き使えます。";
 "prefs.permissions.relaunch.detail" = "システム設定で DevType がすでにオンになっている場合は、DevType を再起動してください。";
 "prefs.voice.mic.test.help" = "10秒間、音を確認します。押してから話してください。録音も保存もされません。";
+"prefs.snippets.autocomplete.card" = "インライントリガー自動補完";
+"prefs.snippets.autocomplete.enable" = "トリガー入力中にカーソル付近へ補完ポップアップを表示";
+"prefs.snippets.autocomplete.minPrefix" = "最小プレフィックス長";
+"prefs.snippets.autocomplete.minPrefix.option" = "%d 文字";
+"prefs.snippets.autocomplete.minPrefix.defaultOption" = "%d 文字（デフォルト）";
+"prefs.snippets.autocomplete.acceptKey" = "確定キー";
+"prefs.snippets.autocomplete.acceptKey.tab" = "Tab";
+"prefs.snippets.autocomplete.acceptKey.return" = "Return";
+"prefs.snippets.autocomplete.acceptKey.tabOrReturn" = "Tab または Return";
+"prefs.snippets.autocomplete.numberShortcuts" = "⌘1–⌘9 で候補を直接確定する";
+"prefs.snippets.autocomplete.hint" = "入力中に一致するスニペットのトリガーを非アクティブなポップアップで表示します。セキュア入力中、ミュート中のアプリ、シークレットスニペットでは表示されません。";
