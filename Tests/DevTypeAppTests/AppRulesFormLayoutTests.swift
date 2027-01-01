@@ -78,6 +78,8 @@ final class AppRulesFormLayoutTests: XCTestCase {
             ("app paste shortcut", editor.appShortcutRecorder),
             ("app post-paste actions", editor.appPostPasteActionsPopup),
             ("app settle delay", editor.appSettleDelayField),
+            ("app keystroke delay", editor.appKeystrokeDelayField),
+            ("app backspace delay", editor.appBackspaceDelayField),
             ("app formatting", editor.appForcePlainTextPopup),
             ("app AI policy", editor.appAIEgressPolicyPopup)
         ]
