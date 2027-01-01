@@ -428,6 +428,39 @@ public final class DeliveryVerifier {
         return verdict == .delivered ? .delivered : nil
     }
 
+    public enum DirectAXWriteVerification: Equatable {
+        case delivered
+        case unchanged
+        case unavailable
+    }
+
+    public static func verifyDirectAXWrite(
+        expectedText: String,
+        baseline: FocusedTextObservation?,
+        after: FocusedTextObservation?
+    ) -> DirectAXWriteVerification {
+        guard !expectedText.isEmpty else { return .delivered }
+        if verifyTextDelivery(expectedText: expectedText, baseline: baseline, after: after) == .delivered {
+            return .delivered
+        }
+        guard let baseline, let after,
+              let beforeTarget = baseline.target, let afterTarget = after.target,
+              CFEqual(beforeTarget, afterTarget),
+              let beforeValue = baseline.value, let afterValue = after.value,
+              afterValue == beforeValue else {
+            return .unavailable
+        }
+        if baseline.selectedRange != nil {
+            return readsAsBeforePaste(
+                expectedText: expectedText,
+                baseline: baseline,
+                observedValue: afterValue
+            ) ? .unchanged : .unavailable
+        }
+        return baseline.selectedText?.normalizedWhitespace != expectedText.normalizedWhitespace
+            ? .unchanged : .unavailable
+    }
+
     public static func verifyTextDelivery(
         expectedText: String,
         baseline: FocusedTextObservation?,
