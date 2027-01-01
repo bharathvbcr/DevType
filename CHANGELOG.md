@@ -141,6 +141,7 @@ Full notes: `docs/releases/v1.6.0.md`.
 - DevType can import tab-separated (`.tsv`) files.
 - Fill-in fields marked to remember their last value keep it after DevType quits. The values stay on this Mac, unencrypted in a file only your account can read.
 - Holding Option, Shift, Control or Command while a snippet expands no longer deletes whole words or breaks the paste.
+- Typing while a snippet is being inserted is held until the insertion finishes, for up to 1.6 seconds, and no longer arrives out of order.
 - New Snippet from Clipboard and the search preview no longer ignore your clipboard after DevType restores it.
 - The per-app rule that keeps or discards the character you type to trigger an expansion now also applies to snippets that use the clipboard.
 
