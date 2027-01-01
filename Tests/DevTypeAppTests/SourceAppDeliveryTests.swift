@@ -1,5 +1,6 @@
-import XCTest
 import ExpanderEngine
+import SourceTreeTestSupport
+import XCTest
 @testable import DevTypeAppCore
 
 final class SourceAppDeliveryTests: XCTestCase {
@@ -533,5 +534,55 @@ final class SourceAppDeliveryTests: XCTestCase {
         abortHarness.drain()
         XCTAssertEqual(abortHarness.deliveries, 0)
         XCTAssertEqual(abortHarness.causes, [.replacedByAnotherApp])
+    }
+
+    func testInjectSearchExpansionDisablesSecureClipboardPasteOnlyForImageSnippets() throws {
+        let deliverySource = try source("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
+        let injectStart = try XCTUnwrap(deliverySource.range(of: "private func injectSearchExpansion("))
+        let injectEnd = try XCTUnwrap(deliverySource.range(of: "func handleSearchExpansionInjectOutcome("))
+        let body = String(deliverySource[injectStart.lowerBound..<injectEnd.lowerBound])
+
+        XCTAssertTrue(
+            body.contains("secureClipboardPaste: !snippet.isImageSnippet"),
+            "injectSearchExpansion must disable secureClipboardPaste for image snippets so they reach performImageInject"
+        )
+        XCTAssertFalse(
+            body.contains("secureClipboardPaste: true"),
+            "injectSearchExpansion must not hardcode secureClipboardPaste: true for all snippets"
+        )
+
+        let imageSnippet = SnippetModel(
+            title: "Logo",
+            triggerKeyword: "",
+            replacementText: "",
+            imagePath: "logo.png"
+        )
+        let textSnippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: "",
+            replacementText: "Hello"
+        )
+        let secretSnippet = SecretModel(title: "API Key").snippetAdapter
+        let markdownSnippet = SnippetModel(
+            title: "Formatted",
+            triggerKeyword: "",
+            replacementText: "**Bold**",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        let rtfdSnippet = SnippetModel(
+            title: "Rich Doc",
+            triggerKeyword: "",
+            replacementText: "Rich",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "doc.rtfd"
+        )
+
+        XCTAssertFalse(!imageSnippet.isImageSnippet)
+        XCTAssertTrue(!textSnippet.isImageSnippet)
+        XCTAssertTrue(!secretSnippet.isImageSnippet)
+        XCTAssertTrue(!markdownSnippet.isImageSnippet)
+        XCTAssertTrue(!rtfdSnippet.isImageSnippet)
     }
 }

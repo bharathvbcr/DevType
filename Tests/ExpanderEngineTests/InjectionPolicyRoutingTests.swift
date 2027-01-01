@@ -939,4 +939,191 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         let replaceTab = try XCTUnwrap(replaceHarness.log.firstIndex(of: .key(kVK_Tab)))
         XCTAssertLessThan(replaceLastArrow, replaceTab, "cursor positioning must run before trailing keys")
     }
+
+    // MARK: - Zero-erase image snippet routing
+
+    func testZeroEraseImageSnippetRoutesThroughStandardImageInjectWhenSecureInputIsOff() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for secureClipboardPaste in [false, true] {
+            let harness = try InjectionHarness(secureInput: false, policyStore: store)
+            let storedName = try harness.imageStore.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+            let snippet = SnippetModel(
+                title: "Search Image",
+                triggerKeyword: "",
+                replacementText: "",
+                imagePath: storedName
+            )
+            harness.seed("")
+            harness.seedUserClipboard("keep-me")
+
+            var outcome: PermissionCoordinator.InjectOutcome?
+            var finished = false
+            harness.pipeline.inject(
+                snippet: snippet,
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                erasePlan: .empty,
+                secureClipboardPaste: secureClipboardPaste,
+                targetFocus: .resolved(harness.field),
+                completion: {
+                    outcome = $0
+                    finished = true
+                }
+            )
+            harness.pump(
+                in: self,
+                timeout: 10,
+                "zero-erase image inject (secureClipboardPaste=\(secureClipboardPaste))"
+            ) { finished }
+
+            XCTAssertEqual(
+                outcome,
+                .postedUnverified,
+                "secureClipboardPaste=\(secureClipboardPaste): image snippet must paste via performImageInject"
+            )
+            XCTAssertEqual(harness.backspaces, 0, "zero-erase image inject must not post backspaces")
+            XCTAssertEqual(harness.chords, 1, "zero-erase image inject must post one paste chord")
+        }
+    }
+
+    func testZeroEraseImageSnippetRefusesWhenSecureInputIsActive() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Standard search path (secureClipboardPaste: false) refuses at the entry gate with Secure Input.
+        let standardHarness = try InjectionHarness(secureInput: true, policyStore: store)
+        let standardImage = try standardHarness.imageStore.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+        let standardSnippet = SnippetModel(
+            title: "Secure Input Image",
+            triggerKeyword: "",
+            replacementText: "",
+            imagePath: standardImage
+        )
+        standardHarness.seed("")
+
+        var standardOutcome: PermissionCoordinator.InjectOutcome?
+        var standardFinished = false
+        standardHarness.pipeline.inject(
+            snippet: standardSnippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            secureClipboardPaste: false,
+            targetFocus: .resolved(standardHarness.field),
+            completion: {
+                standardOutcome = $0
+                standardFinished = true
+            }
+        )
+        standardHarness.pump(in: self, timeout: 10, "zero-erase image under Secure Input") { standardFinished }
+
+        XCTAssertEqual(standardOutcome, .refused("Secure Input is active — expansion blocked"))
+        XCTAssertEqual(standardHarness.backspaces, 0)
+        XCTAssertEqual(standardHarness.chords, 0)
+
+        // 2. Explicit secure-clipboard call under Secure Input still refuses cleanly in injectSecureClipboardPasteOnMain.
+        let explicitHarness = try InjectionHarness(secureInput: true, policyStore: store)
+        let explicitImage = try explicitHarness.imageStore.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+        let explicitSnippet = SnippetModel(
+            title: "Explicit Secure Image",
+            triggerKeyword: "",
+            replacementText: "",
+            imagePath: explicitImage
+        )
+        explicitHarness.seed("")
+
+        var explicitOutcome: PermissionCoordinator.InjectOutcome?
+        var explicitFinished = false
+        explicitHarness.pipeline.inject(
+            snippet: explicitSnippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            secureClipboardPaste: true,
+            targetFocus: .resolved(explicitHarness.field),
+            completion: {
+                explicitOutcome = $0
+                explicitFinished = true
+            }
+        )
+        explicitHarness.pump(in: self, timeout: 10, "explicit secure-clipboard image under Secure Input") {
+            explicitFinished
+        }
+
+        XCTAssertEqual(explicitOutcome, .refused("Secure clipboard insertion does not support images"))
+        XCTAssertEqual(explicitHarness.backspaces, 0)
+        XCTAssertEqual(explicitHarness.chords, 0)
+    }
+
+    func testZeroEraseImageSnippetRefusesInTerminalAndForcePlainTextHosts() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Terminal / shell-like host refuses image paste.
+        let terminalHarness = try InjectionHarness(secureInput: false, policyStore: store)
+        terminalHarness.shellLike = true
+        let terminalImage = try terminalHarness.imageStore.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+        let terminalSnippet = SnippetModel(
+            title: "Terminal Image",
+            triggerKeyword: "",
+            replacementText: "",
+            imagePath: terminalImage
+        )
+        terminalHarness.seed("")
+
+        var terminalOutcome: PermissionCoordinator.InjectOutcome?
+        var terminalFinished = false
+        terminalHarness.pipeline.inject(
+            snippet: terminalSnippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            secureClipboardPaste: false,
+            targetFocus: .resolved(terminalHarness.field),
+            completion: {
+                terminalOutcome = $0
+                terminalFinished = true
+            }
+        )
+        terminalHarness.pump(in: self, timeout: 10, "zero-erase image in terminal host") { terminalFinished }
+
+        XCTAssertEqual(terminalOutcome, .refused("Image paste unavailable"))
+        XCTAssertEqual(terminalHarness.backspaces, 0)
+        XCTAssertEqual(terminalHarness.chords, 0)
+
+        // 2. Host with forcePlainText enabled refuses image paste.
+        let plainHarness = try InjectionHarness(secureInput: false, policyStore: store)
+        let bundleID = try XCTUnwrap(plainHarness.frontmostBundleID)
+        store.setPolicy(AppInjectionPolicy(backend: .auto, forcePlainText: true), for: bundleID)
+        let plainImage = try plainHarness.imageStore.save(data: TestPNG.makePNGData(), preferredExtension: "png")
+        let plainSnippet = SnippetModel(
+            title: "Plain-Text Host Image",
+            triggerKeyword: "",
+            replacementText: "",
+            imagePath: plainImage
+        )
+        plainHarness.seed("")
+
+        var plainOutcome: PermissionCoordinator.InjectOutcome?
+        var plainFinished = false
+        plainHarness.pipeline.inject(
+            snippet: plainSnippet,
+            triggerLength: 0,
+            swallowed: .notSwallowed,
+            erasePlan: .empty,
+            secureClipboardPaste: false,
+            targetFocus: .resolved(plainHarness.field),
+            completion: {
+                plainOutcome = $0
+                plainFinished = true
+            }
+        )
+        plainHarness.pump(in: self, timeout: 10, "zero-erase image in forcePlainText host") { plainFinished }
+
+        XCTAssertEqual(plainOutcome, .refused("Image paste unavailable"))
+        XCTAssertEqual(plainHarness.backspaces, 0)
+        XCTAssertEqual(plainHarness.chords, 0)
+    }
 }
