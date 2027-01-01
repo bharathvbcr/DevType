@@ -407,6 +407,73 @@ final class CaretContextReaderTests: XCTestCase {
         XCTAssertEqual(result?.postCaretText, "world")
     }
 
+    func testReadCaretContextBlocksBundlelessProcessInAllowlistModeAndAllowsInDenylistMode() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-caret-bundleless-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+        let dummyElement = AXUIElementCreateApplication(Self.sourcePID)
+        var probeCount = 0
+
+        let platform = SelectionReader.Platform(
+            frontmostApp: { .init(pid: Self.sourcePID, bundleID: nil) },
+            isAXTrusted: { _ in true },
+            canPostEvents: { true },
+            isSecureInputActive: { false },
+            isElementSecure: { _, _ in false },
+            isProcessFrontmost: { $0 == Self.sourcePID },
+            readElementCaretContext: { _, _, _, _, _ in
+                .init(preCaretText: "before ", postCaretText: "after", provenance: .stringForRange)
+            }
+        )
+        let checker = AXContextChecker(
+            settle: AXSettleRetry(
+                delay: 0, isMainThread: { false }, sleep: { _ in }, scheduleOnMain: { _, work in work() }
+            ),
+            focusProbes: { _ in
+                probeCount += 1
+                return .init(candidates: [dummyElement], summary: "systemWide:available")
+            },
+            manualAccessibilityWrite: { _ in .attributeUnsupported }
+        )
+
+        // Allowlist mode: fail closed before probing AX elements.
+        ruleStore.setFilterMode(.onlyListed)
+        let blockedDone = expectation(description: "caret blocked in allowlist")
+        var blockedResult: SelectionReader.CaretContext?
+        SelectionReader.readCaretContext(
+            checker: checker,
+            muteStore: muteStore,
+            platform: platform
+        ) { context in
+            blockedResult = context
+            blockedDone.fulfill()
+        }
+        wait(for: [blockedDone], timeout: 10)
+        XCTAssertNil(blockedResult)
+        XCTAssertEqual(probeCount, 0)
+
+        // Denylist mode: bundleless process remains allowed.
+        ruleStore.setFilterMode(.allExcept)
+        let allowedDone = expectation(description: "caret allowed in denylist")
+        var allowedResult: SelectionReader.CaretContext?
+        SelectionReader.readCaretContext(
+            checker: checker,
+            muteStore: muteStore,
+            platform: platform
+        ) { context in
+            allowedResult = context
+            allowedDone.fulfill()
+        }
+        wait(for: [allowedDone], timeout: 10)
+        XCTAssertEqual(allowedResult?.preCaretText, "before ")
+        XCTAssertEqual(allowedResult?.postCaretText, "after")
+        XCTAssertEqual(probeCount, 1)
+    }
+
     // MARK: - AIWritingContext & Pipeline Wiring
 
     func testAIWritingContextBoundsTextSanitizesURLAndStaysOutOfThePrompt() {

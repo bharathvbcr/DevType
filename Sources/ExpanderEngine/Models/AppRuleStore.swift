@@ -483,11 +483,15 @@ public final class AppRuleStore {
 
     /// True when expansion is blocked in `bundleID` under the active `AppFilterMode`.
     /// DevType's own bundle ID is never blocked.
-    public func isBlocked(_ bundleID: String) -> Bool {
-        guard !bundleID.isEmpty,
-              !isSelfBundleIdentifier(bundleID),
-              let canonical = Self.normalizeBundleID(bundleID) else {
+    /// Processes without a bundle identifier (`nil`, empty, or whitespace-only) are blocked in
+    /// `.onlyListed` (allowlist) mode and allowed in `.allExcept` (denylist) mode.
+    public func isBlocked(_ bundleID: String?) -> Bool {
+        if let bundleID, isSelfBundleIdentifier(bundleID) {
             return false
+        }
+        guard let bundleID,
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return filterMode() == .onlyListed
         }
         lock.lock()
         let mode = document.filterMode
@@ -503,7 +507,7 @@ public final class AppRuleStore {
     }
 
     /// True when expansion is allowed in `bundleID` under the active `AppFilterMode`.
-    public func isExpansionAllowed(for bundleID: String) -> Bool {
+    public func isExpansionAllowed(for bundleID: String?) -> Bool {
         !isBlocked(bundleID)
     }
 

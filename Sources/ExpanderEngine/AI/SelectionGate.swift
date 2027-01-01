@@ -88,7 +88,9 @@ public extension SelectionReader {
         public func message(loc: LocalizationManager = .shared) -> String {
             switch self {
             case .appMuted(let bundleID):
-                return loc.s(messageKey, bundleID)
+                let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = trimmed.isEmpty ? "this app" : trimmed
+                return loc.s(messageKey, label)
             case .selectionTooLarge(let characters):
                 return loc.s(
                     messageKey,
@@ -293,17 +295,14 @@ public extension SelectionReader {
         cached: SelectionMonitor.CachedSelection?,
         cacheMaxAge: TimeInterval? = nil,
         now: Date = Date(),
-        isMuted: (String) -> Bool = { AppMuteStore.shared.isMuted($0) },
+        isMuted: (String?) -> Bool = { AppMuteStore.shared.isMuted($0) },
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome {
         guard axTrusted else { return .failure(.accessibilityUntrusted) }
         guard !secureInputActive, !secureFieldFocused else { return .failure(.secureInputActive) }
 
-        if let frontmostBundleID,
-           !frontmostBundleID.isEmpty,
-           !frontmostIsOwnProcess,
-           isMuted(frontmostBundleID) {
-            return .failure(.appMuted(frontmostBundleID))
+        if !frontmostIsOwnProcess, isMuted(frontmostBundleID) {
+            return .failure(.appMuted(frontmostBundleID ?? ""))
         }
 
         func isUsable(_ candidate: Candidate) -> Bool {
@@ -312,7 +311,7 @@ public extension SelectionReader {
                 return false
             }
             // The mute list is per app, not per frontmost app.
-            if let bundleID = candidate.bundleID, !bundleID.isEmpty, isMuted(bundleID) {
+            if isMuted(candidate.bundleID) {
                 return false
             }
             return true
