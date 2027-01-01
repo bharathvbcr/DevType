@@ -31,7 +31,11 @@ public struct DeterministicGrade: Codable, Equatable, Sendable {
 ///
 /// These checks always execute first and are never replaced by judge-layer scoring.
 public enum DeterministicGrader {
-    public static func grade(evalCase: EvalCase, output: String) -> DeterministicGrade {
+    public static func grade(
+        evalCase: EvalCase,
+        output: String,
+        routeMetadata: AITransformRouteMetadata? = nil
+    ) -> DeterministicGrade {
         guard let kind = evalCase.transformKind else {
             return DeterministicGrade(checks: [
                 DeterministicCheck(
@@ -289,6 +293,50 @@ public enum DeterministicGrader {
                 passed: !wrapped,
                 detail: wrapped ? "Whole output was wrapped in a Markdown code fence" : "Not wrapped in a code fence"
             ))
+        }
+
+        // 7. Cloud PII placeholder-integrity and exact round-trip restoration checks.
+        if expected.requirePlaceholderIntegrity == true {
+            let integrityWarning = routeMetadata?.placeholderIntegrityWarning ?? false
+            checks.append(DeterministicCheck(
+                name: "placeholder_integrity_warning",
+                passed: !integrityWarning,
+                detail: integrityWarning
+                    ? "Route metadata reported placeholderIntegrityWarning == true"
+                    : "placeholderIntegrityWarning == false"
+            ))
+
+            let residualMarkers = ["[[DT_", "DT_EMAIL", "DT_PHONE", "DT_CARD", "DT_GOV_ID"]
+            let leakedMarkers = residualMarkers.filter { output.contains($0) }
+            checks.append(DeterministicCheck(
+                name: "no_unrestored_placeholders",
+                passed: leakedMarkers.isEmpty,
+                detail: leakedMarkers.isEmpty
+                    ? "No unrestored or altered [[DT_*]] placeholder fragments remain"
+                    : "Residual placeholder fragment(s) found: \(leakedMarkers.joined(separator: ", "))"
+            ))
+
+            var requiredOriginals: [String] = expected.expectedRestoredTokens ?? []
+            if case .allowed(let redactionContext) = PreEgressPrivacyGuard.evaluate(
+                input: evalCase.input,
+                customInstructions: evalCase.customInstructions,
+                ledger: RecentSecretFingerprintLedger()
+            ) {
+                for original in redactionContext.placeholderToOriginal.values
+                    where !requiredOriginals.contains(original) {
+                    requiredOriginals.append(original)
+                }
+            }
+            if !requiredOriginals.isEmpty {
+                let missingOriginals = requiredOriginals.filter { !output.contains($0) }
+                checks.append(DeterministicCheck(
+                    name: "exact_pii_restoration",
+                    passed: missingOriginals.isEmpty,
+                    detail: missingOriginals.isEmpty
+                        ? "All \(requiredOriginals.count) redacted PII value(s) restored verbatim"
+                        : "Missing exact round-trip restored PII value(s): \(missingOriginals.count) of \(requiredOriginals.count)"
+                ))
+            }
         }
 
         return DeterministicGrade(checks: checks)

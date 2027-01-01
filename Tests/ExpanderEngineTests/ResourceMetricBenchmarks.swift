@@ -1,3 +1,4 @@
+import AIEvalCore
 import AppKit
 import AVFAudio
 import CryptoKit
@@ -453,6 +454,64 @@ final class ResourceMetricBenchmarks: XCTestCase {
             XCTAssertEqual(waitResult, .success, "Neural TTS resource metric cycles timed out")
             XCTAssertEqual(player.playCount, 12)
             XCTAssertEqual(recorder.recentSynthesisLatencyTraces().count, 12)
+        }
+    }
+
+    func testCloudSSEReplayAndPrivacyGuardResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let cassettes = try CloudAIProvider.allCases.map { provider -> (CloudAIProvider, [Data]) in
+            let cassette = try CloudReplayCassette.load(for: provider)
+            try CloudCassetteSanitizer.validate(cassette)
+            let payloads = cassette.entries
+                .filter { $0.statusCode == 200 && !$0.sseChunks.isEmpty }
+                .map { Data($0.sseChunks.joined().utf8) }
+            return (provider, payloads)
+        }
+        let ledger = RecentSecretFingerprintLedger()
+        let piiSamples = [
+            "Please email alice.dev@example.com or bob@example.org and call (415) 555-0199.",
+            "Billing reference: card 4111-1111-1111-1111, backup 4242-4242-4242-4242, SSN 123-45-6789."
+        ]
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            var sink = 0
+            for _ in 0..<25 {
+                for (provider, payloads) in cassettes {
+                    for payload in payloads {
+                        var parser = CloudStreamParser(provider: provider)
+                        for delta in parser.consume(payload) {
+                            sink &+= delta.utf8.count
+                        }
+                        for delta in parser.finish() {
+                            sink &+= delta.utf8.count
+                        }
+                    }
+                }
+                for sample in piiSamples {
+                    if case .allowed(let context) = PreEgressPrivacyGuard.evaluate(input: sample, ledger: ledger) {
+                        let restored = context.restore(context.redactedText, isFinal: true)
+                        XCTAssertFalse(restored.placeholderIntegrityWarning)
+                        sink &+= restored.text.utf8.count
+                    }
+                }
+            }
+            XCTAssertGreaterThan(sink, 0)
+        }
+    }
+
+    func testRecentSecretFingerprintLedgerResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let ledger = RecentSecretFingerprintLedger()
+        for index in 0..<16 {
+            ledger.record(secret: "devtype-resource-metric-secret-\(index)-a1b2c3d4e5f6")
+        }
+        let chunk = "Deterministic 200 KB document line for Touch ID secret fingerprint scanning.\n"
+        let document200KB = String(repeating: chunk, count: max(1, (200 * 1_024) / chunk.utf8.count))
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            for _ in 0..<8 {
+                XCTAssertFalse(ledger.containsRecordedSecret(in: document200KB))
+            }
         }
     }
 }

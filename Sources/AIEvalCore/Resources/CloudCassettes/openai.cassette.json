@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "provider": "openai",
+  "model": "gpt-4o-mini",
+  "sanitized": true,
+  "recordedAt": "2026-12-29T00:00:00Z",
+  "entries": [
+    {
+      "id": "openai.proofread.landing-page",
+      "kind": "proofread",
+      "matchSubstring": "thanks for you",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"id\":\"chatcmpl-replay-001\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-001\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Thanks for \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-001\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"your help.\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-001\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-001\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Thanks for your help.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openai.pii.email-phone-proofread",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_EMAIL_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"id\":\"chatcmpl-replay-002\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Please contact \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-002\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[[DT_EMAIL_1]] or call \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-002\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[[DT_PHONE_1]] for billing help.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-002\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Please contact [[DT_EMAIL_1]] or call [[DT_PHONE_1]] for billing help.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openai.pii.all-categories",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_GOV_ID_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-003\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openai.default.fallback",
+      "kind": "proofread",
+      "matchSubstring": "",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"id\":\"chatcmpl-replay-004\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The quick \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-replay-004\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"brown fox jumps over the lazy dog.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"chatcmpl-replay-004\",\"object\":\"chat.completion\",\"created\":1735430400,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"The quick brown fox jumps over the lazy dog.\"},\"finish_reason\":\"stop\"}]}"
+    }
+  ]
+}

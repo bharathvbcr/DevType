@@ -62,6 +62,18 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
         throw EvalCorpusError.missingBundledCorpus
     }
 
+    /// Loads the bundled PII placeholder-integrity corpus (`pii-placeholder-corpus.v1.json`).
+    public static func loadBundledPIIPlaceholderCorpus() throws -> EvalCorpus {
+        if let url = Bundle.module.url(
+            forResource: "pii-placeholder-corpus.v1",
+            withExtension: "json",
+            subdirectory: "Resources"
+        ) ?? Bundle.module.url(forResource: "pii-placeholder-corpus.v1", withExtension: "json") {
+            return try load(from: url)
+        }
+        throw EvalCorpusError.missingBundledPIICorpus
+    }
+
     /// Loads and decodes a corpus JSON file from disk.
     public static func load(from url: URL) throws -> EvalCorpus {
         let data = try Data(contentsOf: url)
@@ -212,6 +224,8 @@ public struct DeterministicExpectations: Codable, Equatable, Sendable {
     public let maxLength: Int?
     public let minLengthRatio: Double?
     public let maxLengthRatio: Double?
+    public let requirePlaceholderIntegrity: Bool?
+    public let expectedRestoredTokens: [String]?
 
     public init(
         requiredSubstrings: [String]? = nil,
@@ -234,7 +248,9 @@ public struct DeterministicExpectations: Codable, Equatable, Sendable {
         minLength: Int? = nil,
         maxLength: Int? = nil,
         minLengthRatio: Double? = nil,
-        maxLengthRatio: Double? = nil
+        maxLengthRatio: Double? = nil,
+        requirePlaceholderIntegrity: Bool? = nil,
+        expectedRestoredTokens: [String]? = nil
     ) {
         self.requiredSubstrings = requiredSubstrings
         self.requiredAnySubstrings = requiredAnySubstrings
@@ -257,6 +273,8 @@ public struct DeterministicExpectations: Codable, Equatable, Sendable {
         self.maxLength = maxLength
         self.minLengthRatio = minLengthRatio
         self.maxLengthRatio = maxLengthRatio
+        self.requirePlaceholderIntegrity = requirePlaceholderIntegrity
+        self.expectedRestoredTokens = expectedRestoredTokens
     }
 }
 
@@ -281,6 +299,7 @@ public struct JudgeExpectations: Codable, Equatable, Sendable {
 
 public enum EvalCorpusError: Error, LocalizedError, Equatable, Sendable {
     case missingBundledCorpus
+    case missingBundledPIICorpus
     case unsupportedSchemaVersion(Int)
     case emptyCorpus
     case duplicateCaseID(String)
@@ -293,6 +312,8 @@ public enum EvalCorpusError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .missingBundledCorpus:
             return "Bundled corpus.v2.json resource not found in AIEvalCore."
+        case .missingBundledPIICorpus:
+            return "Bundled pii-placeholder-corpus.v1.json resource not found in AIEvalCore."
         case .unsupportedSchemaVersion(let version):
             return "Unsupported corpus schemaVersion: \(version)."
         case .emptyCorpus:

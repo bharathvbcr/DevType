@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "provider": "gemini",
+  "model": "gemini-2.5-flash",
+  "sanitized": true,
+  "recordedAt": "2026-12-29T00:00:00Z",
+  "entries": [
+    {
+      "id": "gemini.proofread.landing-page",
+      "kind": "proofread",
+      "matchSubstring": "thanks for you",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Thanks for \"}],\"role\":\"model\"},\"index\":0}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"your help.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n"
+      ],
+      "nonStreamingBody": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Thanks for your help.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}"
+    },
+    {
+      "id": "gemini.pii.email-phone-proofread",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_EMAIL_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Please contact [[DT_EMAIL_1]] \"}],\"role\":\"model\"},\"index\":0}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"or call [[DT_PHONE_1]] for billing help.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n"
+      ],
+      "nonStreamingBody": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Please contact [[DT_EMAIL_1]] or call [[DT_PHONE_1]] for billing help.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}"
+    },
+    {
+      "id": "gemini.pii.all-categories",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_GOV_ID_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) \"}],\"role\":\"model\"},\"index\":0}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n"
+      ],
+      "nonStreamingBody": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}"
+    },
+    {
+      "id": "gemini.default.fallback",
+      "kind": "proofread",
+      "matchSubstring": "",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"The quick brown fox \"}],\"role\":\"model\"},\"index\":0}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"jumps over the lazy dog.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}\n\n"
+      ],
+      "nonStreamingBody": "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"The quick brown fox jumps over the lazy dog.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}]}"
+    }
+  ]
+}

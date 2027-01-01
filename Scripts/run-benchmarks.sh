@@ -13,9 +13,9 @@ cd "${ROOT}"
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
 TIER="full"
-PR_FILTER='AppRulePacingBenchmarkTests|AuditBenchmarkTests|BrowserAXURLBenchmarkTests|DeadKeyTapBenchmarkTests|ExpansionHotPathBenchmarkTests|FillInMacroBenchmarkTests|LibraryDirectoryBenchmarkTests|MarkdownCompilerBenchmarkTests|MultiSegmentExpansionBenchmarkTests|PasteboardSnapshotBenchmarkTests|RTFDCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|TriggerAliasScalingBenchmarkTests|TriggerConflictBenchmarkTests'
+PR_FILTER='AppRulePacingBenchmarkTests|AuditBenchmarkTests|BrowserAXURLBenchmarkTests|CloudAITransformBenchmarkTests|DeadKeyTapBenchmarkTests|ExpansionHotPathBenchmarkTests|FillInMacroBenchmarkTests|LibraryDirectoryBenchmarkTests|MarkdownCompilerBenchmarkTests|MultiSegmentExpansionBenchmarkTests|PasteboardSnapshotBenchmarkTests|RTFDCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|TriggerAliasScalingBenchmarkTests|TriggerConflictBenchmarkTests'
 MARKDOWN_FILTER='MarkdownCompilerBenchmarkTests'
-FULL_FILTER='AppRulePacingBenchmarkTests|AuditBenchmarkTests|BrowserAXURLBenchmarkTests|DeadKeyTapBenchmarkTests|ExpansionHotPathBenchmarkTests|FillInMacroBenchmarkTests|FollowThroughBenchmarkTests|LibraryDirectoryBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|MultiSegmentExpansionBenchmarkTests|PaletteSearchBenchmarkTests|PasteboardSnapshotBenchmarkTests|PostPasteActionCoordinatorBenchmarkTests|RTFDCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationBenchmarkTests|TriggerAliasScalingBenchmarkTests|TriggerConflictBenchmarkTests|VoiceDictationFinishBenchmarkTests|VoiceStreamingBenchmarkTests|VoiceSynthesisBenchmarkTests|AIMarkdownStripperBenchmarkTests'
+FULL_FILTER='AppRulePacingBenchmarkTests|AuditBenchmarkTests|BrowserAXURLBenchmarkTests|CloudAITransformBenchmarkTests|DeadKeyTapBenchmarkTests|ExpansionHotPathBenchmarkTests|FillInMacroBenchmarkTests|FollowThroughBenchmarkTests|LibraryDirectoryBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|MultiSegmentExpansionBenchmarkTests|PaletteSearchBenchmarkTests|PasteboardSnapshotBenchmarkTests|PostPasteActionCoordinatorBenchmarkTests|RTFDCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationBenchmarkTests|TriggerAliasScalingBenchmarkTests|TriggerConflictBenchmarkTests|VoiceDictationFinishBenchmarkTests|VoiceStreamingBenchmarkTests|VoiceSynthesisBenchmarkTests|AIMarkdownStripperBenchmarkTests'
 FILTER=""
 CUSTOM_FILTER=0
 INCLUDE_AI_BENCHMARKS="${DEVTYPE_INCLUDE_AI_BENCH:-0}"
@@ -26,9 +26,9 @@ Usage: ./Scripts/run-benchmarks.sh [--tier pr|markdown|full] [--output <path>] [
 
 Options:
   --tier <pr|markdown|full> Benchmark tier to run (default: full).
-                            pr       = 14 deterministic hot-path suites for fast PR gating.
+                            pr       = 15 deterministic hot-path suites for fast PR gating.
                             markdown = MarkdownCompilerBenchmarkTests only for the Markdown CI gate.
-                            full     = all 23 suites (22 required suites + AIMarkdownStripperBenchmarkTests).
+                            full     = all 24 suites (23 required suites + AIMarkdownStripperBenchmarkTests).
   --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
   --filter <regex>         Override the SwiftPM --filter regex (disables tier completeness check).
   --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).
@@ -271,6 +271,7 @@ pr_suites = {
     "AppRulePacingBenchmarkTests",
     "AuditBenchmarkTests",
     "BrowserAXURLBenchmarkTests",
+    "CloudAITransformBenchmarkTests",
     "DeadKeyTapBenchmarkTests",
     "ExpansionHotPathBenchmarkTests",
     "FillInMacroBenchmarkTests",
@@ -287,6 +288,7 @@ full_suites = {
     "AppRulePacingBenchmarkTests",
     "AuditBenchmarkTests",
     "BrowserAXURLBenchmarkTests",
+    "CloudAITransformBenchmarkTests",
     "DeadKeyTapBenchmarkTests",
     "ExpansionHotPathBenchmarkTests",
     "FillInMacroBenchmarkTests",

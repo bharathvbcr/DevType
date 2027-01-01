@@ -643,8 +643,9 @@ public actor CloudHTTPTransformBackend: AITransformBackend {
         self.timeoutInterval = timeoutInterval
     }
 
-    /// Internal initializer allowing tests to inject a `URLProtocol`-backed `URLSession`.
-    init(
+    /// Public initializer allowing deterministic `URLProtocol`-backed `URLSession` injection
+    /// for offline SSE cassette replay in `AIEvalHarness` and unit/benchmark tests.
+    public init(
         providerSelection: @escaping @Sendable () -> CloudAIProvider,
         modelProvider: @escaping @Sendable (CloudAIProvider) -> String,
         apiKeyStateProvider: @escaping @Sendable (CloudAIProvider) -> ProviderAPIKeyStore.ReadState,
