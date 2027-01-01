@@ -4,8 +4,9 @@ import Foundation
 /// Local-first store for last submitted values of opted-in (`remember=yes`) fill-in fields.
 ///
 /// Entries are keyed by snippet title and field signature (using `rawDefaultValue` so dynamic
-/// defaults remain stable across evaluations). Values are kept in memory by default, with
-/// optional on-device JSON file persistence excluded from cloud backup (`isExcludedFromBackup`).
+/// defaults remain stable across evaluations). The shared store persists to a device-local JSON
+/// file under `SupportDirectory` excluded from cloud backup (`isExcludedFromBackup`), while
+/// `init(storageURL:)` defaults to `nil` for in-memory session caches.
 /// Secret snippet flows must never read from or write to this store.
 final class FillInHistoryStore {
     struct FieldSignature: Hashable, Codable {
@@ -60,9 +61,15 @@ final class FillInHistoryStore {
         let values: [Int: String]
     }
 
-    static let shared = FillInHistoryStore()
+    static let defaultFileName = "fill-in-history.json"
 
-    private let storageURL: URL?
+    static var defaultStorageURL: URL {
+        SupportDirectory.file(defaultFileName)
+    }
+
+    static let shared = FillInHistoryStore(storageURL: defaultStorageURL)
+
+    let storageURL: URL?
     private var entries: [Key: [Int: String]] = [:]
 
     /// Creates a history store. Pass `nil` (default) for an in-memory session cache,
@@ -121,7 +128,6 @@ final class FillInHistoryStore {
     }
 
     func clearAll() {
-        guard !entries.isEmpty else { return }
         entries.removeAll()
         persistToDiskIfNeeded()
     }

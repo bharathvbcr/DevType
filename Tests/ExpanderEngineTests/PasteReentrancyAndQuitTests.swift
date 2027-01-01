@@ -162,7 +162,12 @@ final class PasteReentrancyAndQuitTests: StallTolerantTestCase {
         let delegate = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
         let body = try SourceTree.functionBody("func applicationWillTerminate(", in: delegate)
         XCTAssertTrue(
-            body.contains("PasteboardBroker.shared.restorePendingClipboardForTermination()"),
+            body.contains("resolvedSecretSessionLockdownCoordinator().handle(.termination)"),
+            "applicationWillTerminate must delegate termination cleanup to SecretSessionLockdownCoordinator"
+        )
+        let coordinator = try SourceTree.text("Sources/DevTypeAppCore/SecretSessionLockdownCoordinator.swift")
+        XCTAssertTrue(
+            coordinator.contains("pasteboardBroker.restorePendingClipboardForTermination()"),
             "quitting inside a paste hold leaves the snippet as the user's clipboard"
         )
     }

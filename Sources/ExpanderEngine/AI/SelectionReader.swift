@@ -723,24 +723,29 @@ public enum SelectionReader {
                     deadline
                 )
                 if read.timedOut { stalling = true }
-                candidates.append(
-                    makeCandidate(
-                        text: read.text,
-                        via: read.via,
-                        element: element,
-                        ownPID: ownPID,
-                        oversizedCharacterCount: read.oversizedCharacterCount,
-                        supportsSelectionAttributes: read.supportsSelectionAttributes
-                    )
+                let candidate = makeCandidate(
+                    text: read.text,
+                    via: read.via,
+                    element: element,
+                    ownPID: ownPID,
+                    oversizedCharacterCount: read.oversizedCharacterCount,
+                    supportsSelectionAttributes: read.supportsSelectionAttributes,
+                    readWasIncomplete: stalling
                 )
+                candidates.append(candidate)
                 // Deliberately no early exit on the first non-blank read. Whether a candidate is
                 // *usable* is `evaluate`'s call, not ours: mid app-switch the system-wide probe
                 // resolves into the app the user just left, and stopping there would hand the
                 // gate a muted app's text as the only option — walking straight around a mute,
                 // or refusing while the real selection sat unread on the next probe.
                 // An over-cap body is already released. Reading a later, smaller selection and
-                // transforming that would hide the refusal.
-                if read.oversizedCharacterCount != nil { break }
+                // transforming that would hide the refusal. Only the frontmost app's own (or an
+                // unattributable) body settles it: one left over from the app being switched away
+                // from must not hide the frontmost app's selection on a later probe.
+                if read.oversizedCharacterCount != nil,
+                   candidate.bundleID == nil || frontmostBundleID == nil || candidate.bundleID == frontmostBundleID {
+                    break
+                }
             }
 
             // Nothing on any focused element. Widen before giving up: the focused node is often
@@ -904,7 +909,8 @@ public enum SelectionReader {
         element: AXUIElement,
         ownPID: pid_t,
         oversizedCharacterCount: Int? = nil,
-        supportsSelectionAttributes: Bool = true
+        supportsSelectionAttributes: Bool = true,
+        readWasIncomplete: Bool = false
     ) -> Candidate {
         var pid: pid_t = 0
         let pidStatus = AXUIElementGetPid(element, &pid)
@@ -921,6 +927,7 @@ public enum SelectionReader {
             via: via,
             oversizedCharacterCount: oversizedCharacterCount,
             supportsSelectionAttributes: supportsSelectionAttributes,
+            readWasIncomplete: readWasIncomplete,
             element: element
         )
     }
@@ -1119,6 +1126,8 @@ public enum SelectionReader {
         allowValueSlice: Bool = true,
         deadline: Date? = nil
     ) -> ElementRead {
+        // Every deadline exit below reports `timedOut`: rungs were left unread, so a blank result
+        // is not evidence that nothing is selected.
         AXContextChecker.applyMessagingTimeout(to: element)
 
         let (text, status) = copyAttributeString(element, kAXSelectedTextAttribute as String)
@@ -1165,7 +1174,7 @@ public enum SelectionReader {
             guard deadline.map({ Date() < $0 }) ?? true else {
                 return ElementRead(
                     text: nil,
-                    timedOut: timedOut,
+                    timedOut: true,
                     via: .unknown,
                     supportsSelectionAttributes: supportsSelectionAttributes
                 )
@@ -1191,7 +1200,7 @@ public enum SelectionReader {
         guard deadline.map({ Date() < $0 }) ?? true else {
             return ElementRead(
                 text: nil,
-                timedOut: timedOut,
+                timedOut: true,
                 via: .unknown,
                 supportsSelectionAttributes: supportsSelectionAttributes
             )
@@ -1222,7 +1231,7 @@ public enum SelectionReader {
         guard deadline.map({ Date() < $0 }) ?? true else {
             return ElementRead(
                 text: nil,
-                timedOut: timedOut,
+                timedOut: true,
                 via: .unknown,
                 supportsSelectionAttributes: supportsSelectionAttributes
             )

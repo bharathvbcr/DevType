@@ -235,6 +235,178 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertFalse(toggled.contains("(no matching .ips file available)"))
     }
 
+    func testLateIPSWriteTriggersWatcherUpdatesHistoryAndPresentsCrashReporter() throws {
+        let supportDir = tempRoot.appendingPathComponent("support", isDirectory: true)
+        let reportsDir = tempRoot.appendingPathComponent("reports", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: reportsDir, withIntermediateDirectories: true)
+
+        let store = CrashHistoryStore(fileURL: supportDir.appendingPathComponent(CrashHistoryStore.fileName))
+        let launchTime = Date()
+
+        _ = UncleanExitSentinel.noteLaunch(
+            supportDirectory: supportDir,
+            diagnosticReportsDirectory: reportsDir,
+            crashHistoryStore: store,
+            currentPID: 44_100,
+            now: launchTime
+        )
+        let relaunch = UncleanExitSentinel.noteLaunch(
+            supportDirectory: supportDir,
+            diagnosticReportsDirectory: reportsDir,
+            crashHistoryStore: store,
+            currentPID: 44_101,
+            now: launchTime.addingTimeInterval(1)
+        )
+        let initialIncident = try XCTUnwrap(relaunch.incident)
+        let priorSentinel = try XCTUnwrap(relaunch.priorSentinel)
+        XCTAssertNil(initialIncident.ipsFilename)
+
+        let presentedExpectation = expectation(description: "Crash Reporter presented for late .ips")
+        let closedExpectation = expectation(description: "watcher closed O_EVTONLY descriptor")
+        var presentedIncidents: [CrashIncidentRecord] = []
+        var capturedWatcher: CrashReportDirectoryWatcher?
+
+        let delegate = AppDelegate()
+        delegate.deferredCrashIncident = initialIncident
+        delegate.crashReporterDiagnosticReportsDirectory = reportsDir
+        delegate.crashReporterPresenter = { incident in
+            presentedIncidents.append(incident)
+            presentedExpectation.fulfill()
+        }
+        delegate.lateCrashReportWatcherFactory = { incident, onComplete in
+            let watcher = CrashReportDirectoryWatcher(
+                incident: incident,
+                priorSentinel: priorSentinel,
+                diagnosticReportsDirectory: reportsDir,
+                crashHistoryStore: store,
+                timeout: 5,
+                updateGlobalState: false,
+                onComplete: onComplete
+            )
+            watcher?.setOnDescriptorClosedForTesting {
+                closedExpectation.fulfill()
+            }
+            capturedWatcher = watcher
+            return watcher
+        }
+
+        delegate.presentCrashReporterIfNeeded()
+        XCTAssertNotNil(delegate.lateCrashReportWatcher)
+        XCTAssertTrue(presentedIncidents.isEmpty)
+
+        let lateIPSName = "DevType-2026-10-11-150000.ips"
+        let lateIPS = """
+        {"app_name":"DevType","app_version":"1.5.0","bundleID":"com.devtype.app"}
+        {
+          "pid": 44100,
+          "procName": "DevType",
+          "exception": { "type": "EXC_BREAKPOINT" },
+          "faultingThread": 0,
+          "threads": [{ "triggered": true, "queue": "com.devtype.late-watcher" }]
+        }
+        """
+        try Data(lateIPS.utf8).write(
+            to: reportsDir.appendingPathComponent(lateIPSName),
+            options: .atomic
+        )
+
+        wait(for: [presentedExpectation, closedExpectation], timeout: 5)
+
+        XCTAssertEqual(presentedIncidents.count, 1)
+        XCTAssertEqual(presentedIncidents.first?.id, initialIncident.id)
+        XCTAssertEqual(presentedIncidents.first?.ipsFilename, lateIPSName)
+        XCTAssertEqual(presentedIncidents.first?.exceptionType, "EXC_BREAKPOINT")
+        XCTAssertEqual(presentedIncidents.first?.faultingQueue, "com.devtype.late-watcher")
+        XCTAssertEqual(store.record(id: initialIncident.id)?.ipsFilename, lateIPSName)
+        XCTAssertNil(delegate.lateCrashReportWatcher)
+        XCTAssertEqual(capturedWatcher?.isDescriptorClosedForTesting, true)
+        XCTAssertEqual(capturedWatcher?.closeStatusForTesting, 0)
+    }
+
+    func testWatcherTimeoutExpiresQuietlyAndClosesDescriptor() throws {
+        let supportDir = tempRoot.appendingPathComponent("support-timeout", isDirectory: true)
+        let reportsDir = tempRoot.appendingPathComponent("reports-timeout", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: reportsDir, withIntermediateDirectories: true)
+
+        let store = CrashHistoryStore(fileURL: supportDir.appendingPathComponent(CrashHistoryStore.fileName))
+        let launchTime = Date()
+        let incident = CrashIncidentRecord(detectedAt: launchTime, ipsFilename: nil)
+        XCTAssertTrue(store.record(incident))
+
+        let timeoutExpectation = expectation(description: "watcher timeout completion delivered on main")
+        let closedExpectation = expectation(description: "watcher closed descriptor after timeout")
+        var presentedCount = 0
+        var capturedWatcher: CrashReportDirectoryWatcher?
+
+        let delegate = AppDelegate()
+        delegate.deferredCrashIncident = incident
+        delegate.crashReporterDiagnosticReportsDirectory = reportsDir
+        delegate.crashReporterPresenter = { _ in
+            presentedCount += 1
+        }
+        delegate.lateCrashReportWatcherFactory = { watchedIncident, onComplete in
+            let watcher = CrashReportDirectoryWatcher(
+                incident: watchedIncident,
+                priorSentinel: UncleanExitSentinel.PreviousSentinel(pid: 55_100, launchedAt: launchTime),
+                diagnosticReportsDirectory: reportsDir,
+                crashHistoryStore: store,
+                timeout: 0.2,
+                updateGlobalState: false
+            ) { matched in
+                onComplete(matched)
+                timeoutExpectation.fulfill()
+            }
+            watcher?.setOnDescriptorClosedForTesting {
+                closedExpectation.fulfill()
+            }
+            capturedWatcher = watcher
+            return watcher
+        }
+
+        delegate.presentCrashReporterIfNeeded()
+        XCTAssertNotNil(delegate.lateCrashReportWatcher)
+
+        wait(for: [timeoutExpectation, closedExpectation], timeout: 5)
+
+        XCTAssertEqual(presentedCount, 0)
+        XCTAssertNil(delegate.lateCrashReportWatcher)
+        XCTAssertEqual(capturedWatcher?.isDescriptorClosedForTesting, true)
+        XCTAssertEqual(capturedWatcher?.closeStatusForTesting, 0)
+    }
+
+    func testMissingDiagnosticReportsDirectorySkipsWatcherWithoutPresenting() {
+        let missingDir = tempRoot.appendingPathComponent("missing-reports", isDirectory: true)
+        let store = CrashHistoryStore(fileURL: tempRoot.appendingPathComponent("history.json"))
+        let incident = CrashIncidentRecord(ipsFilename: nil)
+        XCTAssertTrue(store.record(incident))
+
+        var presentedCount = 0
+        let delegate = AppDelegate()
+        delegate.deferredCrashIncident = incident
+        delegate.crashReporterDiagnosticReportsDirectory = missingDir
+        delegate.crashReporterPresenter = { _ in
+            presentedCount += 1
+        }
+        delegate.lateCrashReportWatcherFactory = { watchedIncident, onComplete in
+            CrashReportDirectoryWatcher(
+                incident: watchedIncident,
+                priorSentinel: UncleanExitSentinel.PreviousSentinel(pid: 66_100, launchedAt: Date()),
+                diagnosticReportsDirectory: missingDir,
+                crashHistoryStore: store,
+                timeout: 1,
+                updateGlobalState: false,
+                onComplete: onComplete
+            )
+        }
+
+        delegate.presentCrashReporterIfNeeded()
+        XCTAssertNil(delegate.lateCrashReportWatcher)
+        XCTAssertNil(delegate.deferredCrashIncident)
+        XCTAssertEqual(presentedCount, 0)
+    }
+
     private func sampleReportContext() -> DiagnosticReport.Context {
         let gate = DiagnosticReport.ExpandGateSnapshot(
             canUseAX: true,

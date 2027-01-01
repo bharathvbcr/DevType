@@ -13,8 +13,16 @@ public enum SnippetExporter {
     public enum Format: String, Equatable, CaseIterable {
         /// Espanso match file (`matches:` list). Round-trips through `EspansoImporter`.
         case espansoYAML
+        /// Standalone TextExpander `.textexpander` XML property list. Round-trips through `TEImporter`.
+        case textExpander
+        /// Raycast snippet JSON array (`[{"name", "text", "keyword"}]`). Round-trips through `RaycastJSONImporter`.
+        case raycastJSON
+        /// Alfred `.alfredsnippets` ZIP archive. Round-trips through `AlfredImporter`.
+        case alfred
         /// RFC 4180 CSV, one row per snippet.
         case csv
+        /// RFC-style tab-separated values, one row per snippet.
+        case tsv
         /// Apple macOS Text Replacements XML `.plist` (`shortcut` + `phrase` array).
         /// Round-trips through `MacOSTextReplacementImporter` and can be dragged into System Settings.
         case macOSTextReplacement
@@ -22,7 +30,11 @@ public enum SnippetExporter {
         public var fileExtension: String {
             switch self {
             case .espansoYAML: return "yml"
+            case .textExpander: return "textexpander"
+            case .raycastJSON: return "json"
+            case .alfred: return "alfredsnippets"
             case .csv: return "csv"
+            case .tsv: return "tsv"
             case .macOSTextReplacement: return "plist"
             }
         }
@@ -30,7 +42,11 @@ public enum SnippetExporter {
         public var displayName: String {
             switch self {
             case .espansoYAML: return "Espanso YAML"
+            case .textExpander: return "TextExpander"
+            case .raycastJSON: return "Raycast JSON"
+            case .alfred: return "Alfred"
             case .csv: return "CSV"
+            case .tsv: return "TSV"
             case .macOSTextReplacement: return "macOS Text Replacements"
             }
         }
@@ -39,9 +55,65 @@ public enum SnippetExporter {
         public var suggestedFileName: String {
             switch self {
             case .espansoYAML: return "devtype-espanso.\(fileExtension)"
+            case .textExpander: return "devtype-textexpander.\(fileExtension)"
+            case .raycastJSON: return "devtype-raycast.\(fileExtension)"
+            case .alfred: return "devtype-alfred.\(fileExtension)"
             case .csv: return "devtype-snippets.\(fileExtension)"
+            case .tsv: return "devtype-snippets.\(fileExtension)"
             case .macOSTextReplacement: return "Text Substitutions.\(fileExtension)"
             }
+        }
+
+        var macroTarget: ExportMacroTarget {
+            switch self {
+            case .espansoYAML: return .espanso
+            case .textExpander: return .textExpander
+            case .raycastJSON: return .raycast
+            case .alfred: return .alfred
+            case .csv: return .csv
+            case .tsv: return .tsv
+            case .macOSTextReplacement: return .macOSTextReplacement
+            }
+        }
+    }
+
+    /// Structured loss summary produced alongside an interchange export.
+    public struct ExportDiagnostics: Equatable, Sendable {
+        public var macroLosses: [ExportMacroLoss]
+        public var droppedImages: Int
+        public var droppedRichText: Int
+
+        public init(
+            macroLosses: [ExportMacroLoss] = [],
+            droppedImages: Int = 0,
+            droppedRichText: Int = 0
+        ) {
+            self.macroLosses = macroLosses
+            self.droppedImages = droppedImages
+            self.droppedRichText = droppedRichText
+        }
+
+        public var hasMacroLosses: Bool { !macroLosses.isEmpty }
+
+        /// Distinct untranslatable macro names in deterministic first-seen order.
+        public var uniqueUntranslatableMacros: [String] {
+            var seen: Set<String> = []
+            var ordered: [String] = []
+            for loss in macroLosses where seen.insert(loss.macroName).inserted {
+                ordered.append(loss.macroName)
+            }
+            return ordered
+        }
+    }
+
+    /// Serialized export bytes paired with structured loss diagnostics.
+    public struct ExportPayload: Equatable {
+        public let data: Data
+        public let diagnostics: ExportDiagnostics
+
+        public init(data: Data, diagnostics: ExportDiagnostics = ExportDiagnostics()) {
+            self.data = data
+            self.diagnostics = diagnostics
         }
     }
 
@@ -107,18 +179,92 @@ public enum SnippetExporter {
         format: Format,
         options: Options = .default
     ) throws -> Data {
+        try export(from: groups, format: format, options: options).data
+    }
+
+    /// Serializes `groups` into `format` and returns both the encoded bytes and structured
+    /// diagnostics describing any untranslatable macros or dropped rich media.
+    public static func export(
+        from groups: [SnippetGroup],
+        format: Format,
+        options: Options = .default
+    ) throws -> ExportPayload {
         switch format {
         case .espansoYAML:
-            let text = try espansoYAML(from: groups, options: options)
+            var images = ImageExportPlan()
+            var diagnostics = ExportDiagnostics()
+            let tree = SnippetGroupTree(groups: groups)
+            let text = try renderEspansoYAML(
+                from: groups,
+                tree: tree,
+                options: options,
+                images: &images,
+                diagnostics: &diagnostics
+            )
+            diagnostics.droppedImages = images.files.count
             guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
-            return data
+            return ExportPayload(data: data, diagnostics: diagnostics)
+        case .textExpander:
+            var diagnostics = ExportDiagnostics()
+            let data = try textExpanderData(from: groups, options: options, diagnostics: &diagnostics)
+            return ExportPayload(data: data, diagnostics: diagnostics)
+        case .raycastJSON:
+            var diagnostics = ExportDiagnostics()
+            let data = try raycastJSONData(from: groups, options: options, diagnostics: &diagnostics)
+            return ExportPayload(data: data, diagnostics: diagnostics)
+        case .alfred:
+            var diagnostics = ExportDiagnostics()
+            let data = try alfredArchiveData(from: groups, options: options, diagnostics: &diagnostics)
+            return ExportPayload(data: data, diagnostics: diagnostics)
         case .csv:
-            let text = csv(from: groups, options: options)
+            var diagnostics = ExportDiagnostics()
+            let text = delimited(from: groups, delimiter: ",", target: .csv, options: options, diagnostics: &diagnostics)
             guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
-            return data
+            return ExportPayload(data: data, diagnostics: diagnostics)
+        case .tsv:
+            var diagnostics = ExportDiagnostics()
+            let text = delimited(from: groups, delimiter: "\t", target: .tsv, options: options, diagnostics: &diagnostics)
+            guard let data = text.data(using: .utf8) else { throw ExportError.encodingFailed }
+            return ExportPayload(data: data, diagnostics: diagnostics)
         case .macOSTextReplacement:
-            return try macOSTextReplacementData(from: groups, options: options)
+            var diagnostics = ExportDiagnostics()
+            let data = try macOSTextReplacementData(from: groups, options: options, diagnostics: &diagnostics)
+            return ExportPayload(data: data, diagnostics: diagnostics)
         }
+    }
+
+    /// Computes loss diagnostics for `groups` without reading attachment stores or writing bytes.
+    /// Used by save-panel previews to surface accurate macro-loss notices with zero false positives.
+    public static func inspectDiagnostics(
+        from groups: [SnippetGroup],
+        format: Format,
+        options: Options = .default
+    ) -> ExportDiagnostics {
+        let tree = SnippetGroupTree(groups: groups)
+        let target = format.macroTarget
+        var diagnostics = ExportDiagnostics()
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
+                let primaryTrigger = tree.effectiveTriggers(for: snippet, in: group.id).first ?? ""
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: target,
+                    snippetTrigger: primaryTrigger
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+            }
+        }
+        return diagnostics
     }
 
     // MARK: - DevType Archive (.devtypelib)
@@ -563,8 +709,15 @@ public enum SnippetExporter {
         options: Options = .default
     ) throws -> String {
         var images = ImageExportPlan()
+        var diagnostics = ExportDiagnostics()
         let tree = SnippetGroupTree(groups: groups)
-        return try renderEspansoYAML(from: groups, tree: tree, options: options, images: &images)
+        return try renderEspansoYAML(
+            from: groups,
+            tree: tree,
+            options: options,
+            images: &images,
+            diagnostics: &diagnostics
+        )
     }
 
     /// Match files plus the image bytes those files reference. Paths are relative to the
@@ -573,15 +726,36 @@ public enum SnippetExporter {
         public struct MatchFile: Equatable {
             public let fileName: String
             public let contents: String
+
+            public init(fileName: String, contents: String) {
+                self.fileName = fileName
+                self.contents = contents
+            }
         }
 
         public struct ImageFile: Equatable {
             public let relativePath: String
             public let data: Data
+
+            public init(relativePath: String, data: Data) {
+                self.relativePath = relativePath
+                self.data = data
+            }
         }
 
         public let files: [MatchFile]
         public let images: [ImageFile]
+        public let diagnostics: ExportDiagnostics
+
+        public init(
+            files: [MatchFile],
+            images: [ImageFile],
+            diagnostics: ExportDiagnostics = ExportDiagnostics()
+        ) {
+            self.files = files
+            self.images = images
+            self.diagnostics = diagnostics
+        }
     }
 
     public static func espansoDirectoryDocument(
@@ -589,12 +763,19 @@ public enum SnippetExporter {
         options: Options = .default
     ) throws -> EspansoDirectoryDocument {
         var images = ImageExportPlan()
+        var diagnostics = ExportDiagnostics()
         let tree = SnippetGroupTree(groups: groups)
         var files: [EspansoDirectoryDocument.MatchFile] = []
         var usedNames: Set<String> = []
         for group in groups {
             if !options.includeDisabled && !group.enabled { continue }
-            let contents = try renderEspansoYAML(from: [group], tree: tree, options: options, images: &images)
+            let contents = try renderEspansoYAML(
+                from: [group],
+                tree: tree,
+                options: options,
+                images: &images,
+                diagnostics: &diagnostics
+            )
             var name = safeFileName(group.name)
             var suffix = 2
             while usedNames.contains(name) {
@@ -604,7 +785,7 @@ public enum SnippetExporter {
             usedNames.insert(name)
             files.append(EspansoDirectoryDocument.MatchFile(fileName: "\(name).yml", contents: contents))
         }
-        return EspansoDirectoryDocument(files: files, images: images.files)
+        return EspansoDirectoryDocument(files: files, images: images.files, diagnostics: diagnostics)
     }
 
     /// One Espanso match file per group, keyed by a safe file name. Useful for writing a whole
@@ -647,13 +828,15 @@ public enum SnippetExporter {
         from groups: [SnippetGroup],
         tree: SnippetGroupTree,
         options: Options,
-        images: inout ImageExportPlan
+        images: inout ImageExportPlan,
+        diagnostics: inout ExportDiagnostics
     ) throws -> String {
         var matches: [Node] = []
         for group in groups {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
                 let effectiveTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
                 guard !effectiveTriggers.isEmpty else { continue }
                 matches.append(try matchNode(
@@ -661,7 +844,8 @@ public enum SnippetExporter {
                     effectiveTriggers: effectiveTriggers,
                     groupName: group.name,
                     options: options,
-                    images: &images
+                    images: &images,
+                    diagnostics: &diagnostics
                 ))
             }
         }
@@ -680,19 +864,33 @@ public enum SnippetExporter {
         effectiveTriggers: [String],
         groupName: String,
         options: Options,
-        images: inout ImageExportPlan
+        images: inout ImageExportPlan,
+        diagnostics: inout ExportDiagnostics
     ) throws -> Node {
         let primaryTrigger = effectiveTriggers[0]
         var pairs: [(Node, Node)] = effectiveTriggers.count > 1
             ? [(Node("triggers"), Node(effectiveTriggers.map { Node($0) }, Tag(.seq)))]
             : [(Node("trigger"), Node(primaryTrigger))]
 
-        // `{{cursor}}` is DevType's marker; Espanso spells it `$|$`.
-        let replacement = snippet.replacementText.replacingOccurrences(of: "{{cursor}}", with: "$|$")
+        if snippet.isRTFDFormatted {
+            diagnostics.droppedRichText += 1
+        }
+        let translation = MacroExportTranslator.translate(
+            snippet.replacementText,
+            for: .espanso,
+            snippetTrigger: primaryTrigger
+        )
+        diagnostics.macroLosses.append(contentsOf: translation.losses)
+
+        let replacement = translation.text
         if snippet.isMarkdownFormatted {
             pairs.append((Node("markdown"), Node(replacement)))
         } else {
             pairs.append((Node("replace"), Node(replacement)))
+        }
+
+        if !translation.espansoVars.isEmpty {
+            pairs.append((Node("vars"), Node(translation.espansoVars.map(espansoVarNode), Tag(.seq))))
         }
 
         let label = snippet.label.isEmpty ? snippet.title : snippet.label
@@ -725,6 +923,71 @@ public enum SnippetExporter {
             // Espanso ignores unknown keys; keeping the origin group makes a round trip readable.
             pairs.append((Node("devtype_group"), Node(groupName)))
         }
+        return Node(pairs, Tag(.map))
+    }
+
+    private static func espansoVarNode(_ variable: EspansoExportVar) -> Node {
+        var pairs: [(Node, Node)] = [(Node("name"), Node(variable.name))]
+
+        switch variable.kind {
+        case .date(let format, let offsetSeconds, let locale):
+            pairs.append((Node("type"), Node("date")))
+            var params: [(Node, Node)] = [(Node("format"), Node(format))]
+            if let offsetSeconds, offsetSeconds != 0 {
+                params.append((Node("offset"), Node("\(offsetSeconds)", Tag(.int))))
+            }
+            if let locale, !locale.isEmpty {
+                params.append((Node("locale"), Node(locale)))
+            }
+            pairs.append((Node("params"), Node(params, Tag(.map))))
+
+        case .clipboard:
+            pairs.append((Node("type"), Node("clipboard")))
+
+        case .random(let choices):
+            pairs.append((Node("type"), Node("random")))
+            let params: [(Node, Node)] = [
+                (Node("choices"), Node(choices.map { Node($0) }, Tag(.seq)))
+            ]
+            pairs.append((Node("params"), Node(params, Tag(.map))))
+
+        case .choice(let values):
+            pairs.append((Node("type"), Node("choice")))
+            let params: [(Node, Node)] = [
+                (Node("values"), Node(values.map { Node($0) }, Tag(.seq)))
+            ]
+            pairs.append((Node("params"), Node(params, Tag(.map))))
+
+        case .form(let layout, let fields):
+            pairs.append((Node("type"), Node("form")))
+            var params: [(Node, Node)] = [(Node("layout"), Node(layout))]
+            var fieldEntries: [(Node, Node)] = []
+            for field in fields {
+                var fieldMeta: [(Node, Node)] = []
+                if field.multiline {
+                    fieldMeta.append((Node("multiline"), Node("true", Tag(.bool))))
+                }
+                if let choiceValues = field.choiceValues, !choiceValues.isEmpty {
+                    fieldMeta.append((Node("type"), Node("choice")))
+                    fieldMeta.append((Node("values"), Node(choiceValues.map { Node($0) }, Tag(.seq))))
+                }
+                if let defaultValue = field.defaultValue, !defaultValue.isEmpty {
+                    fieldMeta.append((Node("default"), Node(defaultValue)))
+                }
+                if !fieldMeta.isEmpty {
+                    fieldEntries.append((Node(field.name), Node(fieldMeta, Tag(.map))))
+                }
+            }
+            if !fieldEntries.isEmpty {
+                params.append((Node("fields"), Node(fieldEntries, Tag(.map))))
+            }
+            pairs.append((Node("params"), Node(params, Tag(.map))))
+
+        case .match(let trigger):
+            pairs.append((Node("type"), Node("match")))
+            pairs.append((Node("params"), Node([(Node("trigger"), Node(trigger))], Tag(.map))))
+        }
+
         return Node(pairs, Tag(.map))
     }
 
@@ -843,26 +1106,387 @@ public enum SnippetExporter {
         return resolved
     }
 
-    // MARK: - CSV
+    // MARK: - TextExpander (.textexpander XML plist)
+
+    /// Builds a standalone `.textexpander` XML property list compatible with `TEImporter`
+    /// and TextExpander's group import. Translates `{{cursor}}` to `%|` and UTS #35 date
+    /// patterns to TextExpander `%` tokens. Secret snippets and image-only payloads are omitted.
+    public static func textExpanderData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        var diagnostics = ExportDiagnostics()
+        return try textExpanderData(from: groups, options: options, diagnostics: &diagnostics)
+    }
+
+    private static func textExpanderData(
+        from groups: [SnippetGroup],
+        options: Options,
+        diagnostics: inout ExportDiagnostics
+    ) throws -> Data {
+        let tree = SnippetGroupTree(groups: groups)
+        let eligibleGroups = groups.filter { options.includeDisabled || $0.enabled }
+        var snippetPlists: [[String: Any]] = []
+
+        for group in eligibleGroups {
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                    if snippet.replacementText.isEmpty { continue }
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
+
+                let triggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                let effectiveTriggers = triggers.isEmpty ? [""] : triggers
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: .textExpander,
+                    snippetTrigger: effectiveTriggers[0]
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+
+                let label = snippet.label.isEmpty ? snippet.title : snippet.label
+                let abbreviationMode = textExpanderAbbreviationMode(for: snippet, group: group)
+
+                for (index, trigger) in effectiveTriggers.enumerated() {
+                    let uid = index == 0 ? snippet.id.uuidString : UUID().uuidString
+                    snippetPlists.append([
+                        "abbreviation": trigger,
+                        "label": label,
+                        "plainText": translation.text,
+                        "snippetType": TEImporter.TESnippetType.plainText.rawValue,
+                        "abbreviationMode": abbreviationMode,
+                        "creationDate": snippet.createdAt,
+                        "modificationDate": snippet.updatedAt,
+                        "uuidString": uid
+                    ])
+                }
+            }
+        }
+
+        let groupName: String
+        let groupUUID: String
+        let groupEnabled: Bool
+        let expandAfterMode: Int
+        let groupAbbreviationMode: Int
+        if eligibleGroups.count == 1, let onlyGroup = eligibleGroups.first {
+            groupName = onlyGroup.name
+            groupUUID = onlyGroup.id.uuidString
+            groupEnabled = onlyGroup.enabled
+            expandAfterMode = textExpanderExpandAfterMode(for: onlyGroup)
+            groupAbbreviationMode = textExpanderGroupAbbreviationMode(for: onlyGroup)
+        } else {
+            groupName = "DevType Snippets"
+            groupUUID = UUID().uuidString
+            groupEnabled = true
+            expandAfterMode = TEImporter.TEExpandAfterMode.delimiter.rawValue
+            groupAbbreviationMode = TEImporter.TEAbbreviationMode.ignoreCase.rawValue
+        }
+
+        let root: [String: Any] = [
+            "groupName": groupName,
+            "uuidString": groupUUID,
+            "enabled": groupEnabled,
+            "expandAfterMode": expandAfterMode,
+            "abbreviationMode": groupAbbreviationMode,
+            "snippetPlists": snippetPlists
+        ]
+
+        do {
+            return try PropertyListSerialization.data(
+                fromPropertyList: root,
+                format: .xml,
+                options: 0
+            )
+        } catch {
+            throw ExportError.encodingFailed
+        }
+    }
+
+    private static func textExpanderAbbreviationMode(
+        for snippet: SnippetModel,
+        group: SnippetGroup
+    ) -> Int {
+        if snippet.caseModeOverride == .adaptToCase || snippet.propagateCase {
+            return TEImporter.TEAbbreviationMode.adaptToCase.rawValue
+        }
+        if snippet.caseModeOverride == .caseSensitive || snippet.isCaseSensitive {
+            return TEImporter.TEAbbreviationMode.caseSensitive.rawValue
+        }
+        if snippet.caseModeOverride == .ignoreCase {
+            return TEImporter.TEAbbreviationMode.ignoreCase.rawValue
+        }
+        return textExpanderGroupAbbreviationMode(for: group)
+    }
+
+    private static func textExpanderGroupAbbreviationMode(for group: SnippetGroup) -> Int {
+        switch group.caseMode {
+        case .caseSensitive:
+            return TEImporter.TEAbbreviationMode.caseSensitive.rawValue
+        case .adaptToCase:
+            return TEImporter.TEAbbreviationMode.adaptToCase.rawValue
+        case .ignoreCase, nil:
+            return TEImporter.TEAbbreviationMode.ignoreCase.rawValue
+        }
+    }
+
+    private static func textExpanderExpandAfterMode(for group: SnippetGroup) -> Int {
+        switch group.expansionPolicy?.delimiterMode {
+        case .immediate:
+            return TEImporter.TEExpandAfterMode.anyCharacter.rawValue
+        case .keepDelimiter:
+            return TEImporter.TEExpandAfterMode.delimiter.rawValue
+        case .abandonDelimiter:
+            return TEImporter.TEExpandAfterMode.delimiterAbandon.rawValue
+        case nil:
+            return TEImporter.TEExpandAfterMode.delimiter.rawValue
+        }
+    }
+
+    // MARK: - Raycast JSON
+
+    private struct RaycastExportSnippet: Encodable {
+        let name: String
+        let text: String
+        let keyword: String
+    }
+
+    /// Builds a Raycast snippet JSON array (`[{"name", "text", "keyword"}]`) compatible with
+    /// Raycast's snippet importer and `RaycastJSONImporter`.
+    public static func raycastJSONData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        var diagnostics = ExportDiagnostics()
+        return try raycastJSONData(from: groups, options: options, diagnostics: &diagnostics)
+    }
+
+    private static func raycastJSONData(
+        from groups: [SnippetGroup],
+        options: Options,
+        diagnostics: inout ExportDiagnostics
+    ) throws -> Data {
+        let tree = SnippetGroupTree(groups: groups)
+        var entries: [RaycastExportSnippet] = []
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                    if snippet.replacementText.isEmpty { continue }
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
+
+                let triggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                let effectiveTriggers = triggers.isEmpty ? [""] : triggers
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: .raycast,
+                    snippetTrigger: effectiveTriggers[0]
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+
+                let baseName: String
+                if !snippet.title.isEmpty {
+                    baseName = snippet.title
+                } else if !snippet.label.isEmpty {
+                    baseName = snippet.label
+                } else {
+                    baseName = effectiveTriggers[0]
+                }
+
+                for trigger in effectiveTriggers {
+                    entries.append(RaycastExportSnippet(
+                        name: baseName,
+                        text: translation.text,
+                        keyword: trigger
+                    ))
+                }
+            }
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        do {
+            return try encoder.encode(entries)
+        } catch {
+            throw ExportError.encodingFailed
+        }
+    }
+
+    // MARK: - Alfred (.alfredsnippets ZIP archive)
+
+    private struct AlfredExportEnvelope: Encodable {
+        let alfredsnippet: AlfredExportPayload
+    }
+
+    private struct AlfredExportPayload: Encodable {
+        let snippet: String
+        let dontautoexpand: Bool
+        let uid: String
+        let name: String
+        let keyword: String
+    }
+
+    /// Builds an `.alfredsnippets` ZIP archive compatible with Alfred and `AlfredImporter`.
+    public static func alfredArchiveData(
+        from groups: [SnippetGroup],
+        options: Options = .default
+    ) throws -> Data {
+        var diagnostics = ExportDiagnostics()
+        return try alfredArchiveData(from: groups, options: options, diagnostics: &diagnostics)
+    }
+
+    private static func alfredArchiveData(
+        from groups: [SnippetGroup],
+        options: Options,
+        diagnostics: inout ExportDiagnostics
+    ) throws -> Data {
+        let tree = SnippetGroupTree(groups: groups)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+
+        let infoPlist: [String: String] = [
+            "snippetkeywordprefix": "",
+            "snippetkeywordsuffix": ""
+        ]
+        let infoPlistData: Data
+        do {
+            infoPlistData = try PropertyListSerialization.data(
+                fromPropertyList: infoPlist,
+                format: .xml,
+                options: 0
+            )
+        } catch {
+            throw ExportError.encodingFailed
+        }
+
+        var entries: [InMemoryZipWriter.Entry] = [
+            InMemoryZipWriter.Entry(name: "info.plist", data: infoPlistData, compress: true)
+        ]
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                    if snippet.replacementText.isEmpty { continue }
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
+
+                let triggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                let effectiveTriggers = triggers.isEmpty ? [""] : triggers
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: .alfred,
+                    snippetTrigger: effectiveTriggers[0]
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+
+                let baseName: String
+                if !snippet.title.isEmpty {
+                    baseName = snippet.title
+                } else if !snippet.label.isEmpty {
+                    baseName = snippet.label
+                } else if !effectiveTriggers[0].isEmpty {
+                    baseName = effectiveTriggers[0]
+                } else {
+                    baseName = "Snippet"
+                }
+
+                let safeStem = safeFileName(baseName)
+                for (index, trigger) in effectiveTriggers.enumerated() {
+                    let uid = index == 0 ? snippet.id.uuidString : UUID().uuidString
+                    let envelope = AlfredExportEnvelope(
+                        alfredsnippet: AlfredExportPayload(
+                            snippet: translation.text,
+                            dontautoexpand: !snippet.enabled || trigger.isEmpty,
+                            uid: uid,
+                            name: baseName,
+                            keyword: trigger
+                        )
+                    )
+                    let payloadData: Data
+                    do {
+                        payloadData = try encoder.encode(envelope)
+                    } catch {
+                        throw ExportError.encodingFailed
+                    }
+                    entries.append(InMemoryZipWriter.Entry(
+                        name: "\(safeStem) [\(uid)].json",
+                        data: payloadData,
+                        compress: true
+                    ))
+                }
+            }
+        }
+
+        return try InMemoryZipWriter.writeArchive(entries: entries)
+    }
+
+    // MARK: - CSV & TSV
 
     public static let csvColumns = [
         "group", "trigger", "title", "label", "replacement",
         "caseSensitive", "wordBoundary", "plainText", "enabled",
         "imagePath", "tags", "includeApps", "excludeApps",
-        "createdAt", "updatedAt",
+        "createdAt", "updatedAt"
     ]
 
     /// RFC 4180 CSV: CRLF line endings, `"` doubled inside quoted fields.
     public static func csv(from groups: [SnippetGroup], options: Options = .default) -> String {
+        var diagnostics = ExportDiagnostics()
+        return delimited(from: groups, delimiter: ",", target: .csv, options: options, diagnostics: &diagnostics)
+    }
+
+    /// RFC-compliant TSV: tab-separated, CRLF line endings, `"` doubled inside quoted fields.
+    public static func tsv(from groups: [SnippetGroup], options: Options = .default) -> String {
+        var diagnostics = ExportDiagnostics()
+        return delimited(from: groups, delimiter: "\t", target: .tsv, options: options, diagnostics: &diagnostics)
+    }
+
+    private static func delimited(
+        from groups: [SnippetGroup],
+        delimiter: Character,
+        target: ExportMacroTarget,
+        options: Options,
+        diagnostics: inout ExportDiagnostics
+    ) -> String {
         let formatter = ISO8601DateFormatter()
         let tree = SnippetGroupTree(groups: groups)
-        var rows: [String] = [csvRow(csvColumns)]
+        var rows: [String] = [delimitedRow(csvColumns, delimiter: delimiter)]
         for group in groups {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
                 let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
-                rows.append(csvRow([
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: target,
+                    snippetTrigger: effectiveTrigger
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+                rows.append(delimitedRow([
                     group.name,
                     effectiveTrigger,
                     snippet.title,
@@ -877,19 +1501,19 @@ public enum SnippetExporter {
                     snippet.includeApps.joined(separator: ";"),
                     snippet.excludeApps.joined(separator: ";"),
                     formatter.string(from: snippet.createdAt),
-                    formatter.string(from: snippet.updatedAt),
-                ]))
+                    formatter.string(from: snippet.updatedAt)
+                ], delimiter: delimiter))
             }
         }
         return rows.joined(separator: "\r\n") + "\r\n"
     }
 
-    private static func csvRow(_ fields: [String]) -> String {
-        fields.map(csvField).joined(separator: ",")
+    private static func delimitedRow(_ fields: [String], delimiter: Character) -> String {
+        fields.map { delimitedField($0, delimiter: delimiter) }.joined(separator: String(delimiter))
     }
 
     /// Leading characters that spreadsheet applications interpret as the start of
-    /// a formula. A CSV field beginning with any of these executes as a formula
+    /// a formula. A CSV/TSV field beginning with any of these executes as a formula
     /// when the export is opened in Excel / Numbers / Sheets — classic CSV
     /// injection, turning an innocent data export into code execution on the
     /// reader's machine (e.g. a snippet titled `=cmd|' /C calc'!A0`).
@@ -902,12 +1526,12 @@ public enum SnippetExporter {
     /// fidelity for an interchange export.
     private static let csvFormulaLeadingCharacters: Set<Character> = ["=", "+", "-", "@", "\t", "\r"]
 
-    private static func csvField(_ raw: String) -> String {
+    private static func delimitedField(_ raw: String, delimiter: Character) -> String {
         var field = raw
         if let first = field.first, csvFormulaLeadingCharacters.contains(first) {
             field = "'" + field
         }
-        let needsQuoting = field.contains(",") || field.contains("\"")
+        let needsQuoting = field.contains(delimiter) || field.contains("\"")
             || field.contains("\n") || field.contains("\r")
         guard needsQuoting else { return field }
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
@@ -924,6 +1548,15 @@ public enum SnippetExporter {
         from groups: [SnippetGroup],
         options: Options = .default
     ) throws -> Data {
+        var diagnostics = ExportDiagnostics()
+        return try macOSTextReplacementData(from: groups, options: options, diagnostics: &diagnostics)
+    }
+
+    private static func macOSTextReplacementData(
+        from groups: [SnippetGroup],
+        options: Options,
+        diagnostics: inout ExportDiagnostics
+    ) throws -> Data {
         let tree = SnippetGroupTree(groups: groups)
         var entries: [[String: String]] = []
         var seenShortcuts: Set<String> = []
@@ -933,9 +1566,23 @@ public enum SnippetExporter {
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
                 if snippet.isSecret { continue }
-                if snippet.isImageSnippet && snippet.replacementText.isEmpty { continue }
+                if snippet.isImageSnippet {
+                    diagnostics.droppedImages += 1
+                    if snippet.replacementText.isEmpty { continue }
+                }
+                if snippet.isRTFDFormatted {
+                    diagnostics.droppedRichText += 1
+                }
 
-                for trigger in tree.effectiveTriggers(for: snippet, in: group.id) {
+                let triggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                let translation = MacroExportTranslator.translate(
+                    snippet.replacementText,
+                    for: .macOSTextReplacement,
+                    snippetTrigger: triggers.first ?? ""
+                )
+                diagnostics.macroLosses.append(contentsOf: translation.losses)
+
+                for trigger in triggers {
                     let shortcut = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !shortcut.isEmpty, seenShortcuts.insert(shortcut).inserted else { continue }
                     entries.append([

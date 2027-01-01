@@ -474,8 +474,10 @@ final class TypinatorImporterTests: XCTestCase {
         let plan = try SnippetImporter.prepareImport(from: url)
         XCTAssertEqual(plan.snippetCount, 1)
         XCTAssertEqual(plan.skippedOversized, 1)
+        XCTAssertTrue(plan.notes.contains(.executableSnippetsRequireApproval(1)))
         XCTAssertTrue(plan.diagnostics.contains { $0.reason == .oversizedItem })
-        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .unsupportedPlaceholder && $0.sourceToken == "{/CustomScript}" })
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .placeholderApproximate && $0.sourceToken == "{/CustomScript}" })
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .executableRequiresApproval && $0.severity == .needsReview })
 
         XCTAssertEqual(
             SnippetImporter.warningNoteItemCount(in: plan.notes),
@@ -485,6 +487,80 @@ final class TypinatorImporterTests: XCTestCase {
         let report = SnippetImporter.formatMigrationReport(for: plan, loc: LocalizationManager())
         XCTAssertTrue(report.contains("Typinator"))
         XCTAssertFalse(report.contains(dir.path), "Private directory path must never leak into migration report")
+    }
+
+    func testTypinatorCountersIncludesCaseConditionalsAndInlineScriptsSurfaceApproval() throws {
+        let dir = try makeTempDir("macros")
+        defer { removeTempDir(dir) }
+
+        let markerFile = dir.appendingPathComponent("inline-must-not-run.txt")
+        let setDict: [String: Any] = [
+            "name": "Macros",
+            "items": [
+                [
+                    "abbreviation": "cnt",
+                    "expansion": "Ticket {#ticket+2} from {include:sig}"
+                ],
+                [
+                    "abbreviation": "fmt",
+                    "expansion": "{case:upper}{clip}{/case} {if vip}VIP{else}Std{/if}"
+                ],
+                [
+                    "abbreviation": "inlinesh",
+                    "expansion": "Run {/touch \(markerFile.path)} and {/HelperScript}"
+                ],
+                [
+                    "abbreviation": "bothsh",
+                    "type": "shell",
+                    "expansion": "echo {/InlineInsideScript}"
+                ],
+                [
+                    "abbreviation": "bad",
+                    "expansion": "Keep {#set x=1} {case:nope} {if}"
+                ]
+            ]
+        ]
+        let url = dir.appendingPathComponent("Macros.tyset")
+        try writePlist(setDict, to: url)
+
+        let plan = try SnippetImporter.prepareImport(from: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerFile.path))
+
+        let group = try XCTUnwrap(plan.groups.first)
+        let cnt = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "cnt" })
+        XCTAssertEqual(cnt.replacementText, "Ticket {{counter:ticket:+2}} from {{snippet:sig}}")
+
+        let fmt = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "fmt" })
+        let expectedCond = try FillInBuilder.fillConditional(
+            name: "vip",
+            branches: [
+                FillInBranch(label: "vip", content: "VIP"),
+                FillInBranch(label: "Else", content: "Std")
+            ],
+            defaultBranch: "vip"
+        )
+        XCTAssertEqual(fmt.replacementText, "%case:upper%{{clipboard}}%caseend% \(expectedCond)")
+
+        let inlineSh = try XCTUnwrap(group.snippets.first { $0.triggerKeyword == "inlinesh" })
+        XCTAssertEqual(
+            inlineSh.replacementText,
+            "Run {{script:touch \(markerFile.path)}} and {{script:HelperScript}}"
+        )
+
+        // Exactly one approval diagnostic per script snippet (deduplicated across multiple inline scripts
+        // and when itemKind is already .script).
+        let directResult = try TypinatorImporter.importSource(url)
+        XCTAssertEqual(directResult.scriptCount, 2)
+        XCTAssertTrue(plan.notes.contains(.executableSnippetsRequireApproval(2)))
+        let approvalDiags = plan.diagnostics.filter { $0.reason == .executableRequiresApproval }
+        XCTAssertEqual(approvalDiags.count, 2)
+        XCTAssertTrue(approvalDiags.allSatisfy { $0.severity == .needsReview })
+        XCTAssertEqual(Set(approvalDiags.map(\.trigger)), ["inlinesh", "bothsh"])
+
+        let badUnsupported = plan.diagnostics
+            .filter { $0.trigger == "bad" && $0.reason == .unsupportedPlaceholder }
+            .compactMap(\.sourceToken)
+        XCTAssertEqual(Set(badUnsupported), ["{#set x=1}", "{case:nope}", "{if}"])
     }
 
     func testDeeplyNestedSetsAreCappedAndReportedAndNestedArchivesAreBounded() throws {

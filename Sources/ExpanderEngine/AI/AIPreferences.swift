@@ -95,7 +95,7 @@ public enum CloudAIProvider: String, Sendable, Equatable, CaseIterable {
     public var defaultModel: String {
         switch self {
         case .openai: return "gpt-4o-mini"
-        case .anthropic: return "claude-3-5-haiku-latest"
+        case .anthropic: return "claude-haiku-5-5"
         case .gemini: return "gemini-2.5-flash"
         case .openrouter: return "openai/gpt-4o-mini"
         }
@@ -722,6 +722,8 @@ public extension AITransformError {
             return "ai.error.assets"
         case .decodingFailure:
             return "ai.error.decoding"
+        case .responseTruncated:
+            return "ai.error.responseTruncated"
         case .refusal:
             return "ai.error.refusal"
         case .unsupportedGuide:

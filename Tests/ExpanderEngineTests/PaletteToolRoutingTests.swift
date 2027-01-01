@@ -77,6 +77,39 @@ final class PaletteToolRoutingTests: XCTestCase {
         XCTAssertEqual(PaletteToolRouter.sanitize("  2026-09-22  "), "2026-09-22")
     }
 
+    func testEveryKindOfLineBreakIsRefused() {
+        for separator in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}", "\u{85}"] {
+            XCTAssertNil(PaletteToolRouter.sanitize("one\(separator)two"), separator.debugDescription)
+        }
+    }
+
+    /// The model's own words are never a row, however short and answer-shaped they are.
+    func testOnlyAToolResultCanBecomeARow() {
+        XCTAssertNil(PaletteToolRouter.toolResult(for: "Because of dissolved minerals.", among: []))
+        XCTAssertNil(PaletteToolRouter.toolResult(for: "No snippet found", among: ["", "  "]))
+        XCTAssertEqual(PaletteToolRouter.toolResult(for: "HELLO WORLD", among: ["HELLO WORLD"]), "HELLO WORLD")
+        XCTAssertEqual(
+            PaletteToolRouter.toolResult(for: "The date is 2026-09-04.", among: ["2026-09-04"]),
+            "2026-09-04",
+            "Prose around a real result must not cost the user the result."
+        )
+    }
+
+    func testSeveralToolResultsNeedAReplyThatNamesOne() {
+        let results = ["2026-09-04", ";standup"]
+        XCTAssertEqual(PaletteToolRouter.toolResult(for: " ;standup\n", among: results), ";standup")
+        XCTAssertNil(PaletteToolRouter.toolResult(for: "Either would work.", among: results))
+        XCTAssertEqual(PaletteToolRouter.toolResult(for: "done", among: ["A", "A"]), "A")
+    }
+
+    func testMacroTextMustComeFromTheQuery() {
+        XCTAssertTrue(PaletteToolRouter.isAuthored(text: "hello world", query: "uppercase Hello  World"))
+        XCTAssertTrue(PaletteToolRouter.isAuthored(text: "RELEASE NOTES", query: "lowercase RELEASE NOTES"))
+        XCTAssertTrue(PaletteToolRouter.isAuthored(text: "안녕 👋🏽", query: "base64 encode 안녕 👋🏽"))
+        XCTAssertFalse(PaletteToolRouter.isAuthored(text: "The ocean is salty", query: "why is the ocean salty"))
+        XCTAssertFalse(PaletteToolRouter.isAuthored(text: " ", query: "uppercase it"))
+    }
+
     func testRefusedOutputProducesNoRow() async {
         let routed = await PaletteToolRouter.route(query: "what is the date") { _ in
             "Sure! Here is what I found:\nThe date is..."

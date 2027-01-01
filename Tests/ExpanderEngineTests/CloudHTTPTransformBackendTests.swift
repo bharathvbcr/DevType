@@ -186,7 +186,8 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
             capturedPath.set(request.url?.absoluteString ?? "")
             if request.url?.absoluteString.contains("alt=sse") == true {
                 let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Fixed \"}]}}]}\n\n"
-                    + "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"sentence.\"}]}}]}\n\n"
+                    + "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"sentence.\"}]},"
+                    + "\"finishReason\":\"STOP\"}]}\n\n"
                 return .stream(statusCode: 200, chunks: [Data(sse.utf8)])
             }
             let json = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Fixed sentence.\"}]}}]}"
@@ -367,6 +368,175 @@ final class CloudHTTPTransformBackendTests: XCTestCase {
             )
         }
         return (partialsBox.values, final)
+    }
+
+    // MARK: - Fragments and reasoning
+
+    func testTextArrivingWithAServerErrorStillReachesThePreview() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        CloudTransformStubURLProtocol.setHandler { _ in
+            let sse = #"data: {"choices":[{"delta":{"content":"Hello world."}}]}"# + "\n\n"
+                + #"data: {"error":{"message":"overloaded"}}"# + "\n\n"
+            return .stream(statusCode: 200, chunks: [Data(sse.utf8)])
+        }
+        let result = await runStreaming(backend: makeBackend(provider: .openai, session: session), input: "helo wrld")
+        XCTAssertEqual(result.final, .failure(.decodingFailure))
+        XCTAssertEqual(result.partials, ["Hello world."])
+    }
+
+    func testStreamParserFlagsTruncatedAndErroredStreams() {
+        let cases: [(CloudAIProvider, String, AITransformError)] = [
+            (.anthropic, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n", .responseTruncated),
+            (.anthropic, "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n", .decodingFailure),
+            (.gemini, "data: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}\n", .responseTruncated),
+            (.openai, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n", .responseTruncated)
+        ]
+        for (provider, line, failure) in cases {
+            var parser = CloudStreamParser(provider: provider)
+            XCTAssertEqual(parser.consume(Data(line.utf8)), [], line)
+            XCTAssertEqual(parser.failure, failure, line)
+        }
+    }
+
+    private func parse(
+        _ provider: CloudAIProvider,
+        _ body: String
+    ) -> (text: String, failure: AITransformError?, safetyBlocked: Bool) {
+        var parser = CloudStreamParser(provider: provider)
+        let deltas = parser.consume(Data(body.utf8)) + parser.finish()
+        return (deltas.joined(), parser.failure, parser.safetyBlocked)
+    }
+
+    func testStreamThatEndsWithoutAFinishReasonIsNotAnAnswer() {
+        let openAI = #"data: {"choices":[{"delta":{"content":"Half"},"finish_reason":null}]}"# + "\n\n"
+        let anthropic = #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Half"}}"# + "\n\n"
+        let gemini = #"data: {"candidates":[{"content":{"parts":[{"text":"Half"}]}}]}"# + "\n\n"
+        for (provider, body) in [
+            (CloudAIProvider.openai, openAI), (.openrouter, openAI), (.anthropic, anthropic), (.gemini, gemini)
+        ] {
+            XCTAssertEqual(parse(provider, body).failure, .responseTruncated, provider.rawValue)
+        }
+
+        // The finish reason alone is enough; `[DONE]` and `message_stop` may be missing.
+        let finished: [(CloudAIProvider, String)] = [
+            (.openai, openAI + #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+            (.openrouter, openAI + "data: [DONE]"),
+            (.anthropic, anthropic + #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#),
+            (.gemini, gemini + #"data: {"candidates":[{"finishReason":"STOP"}]}"#)
+        ]
+        for (provider, body) in finished {
+            let result = parse(provider, body)
+            XCTAssertNil(result.failure, provider.rawValue)
+            XCTAssertEqual(result.text, "Half", provider.rawValue)
+        }
+    }
+
+    func testFilteredAnswersAreNotDelivered() {
+        XCTAssertEqual(
+            parse(.openai, #"data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}"# + "\n").failure,
+            .refusal
+        )
+        XCTAssertEqual(
+            parse(.anthropic, #"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"# + "\n").failure,
+            .refusal
+        )
+        for body in [#"{"candidates":[{"finishReason":"RECITATION"}]}"#, #"{"promptFeedback":{"blockReason":"OTHER"}}"#] {
+            XCTAssertTrue(parse(.gemini, "data: " + body + "\n").safetyBlocked, body)
+            XCTAssertThrowsError(try GeminiCloudAdapter().decodeNonStreamingResponse(data: Data(body.utf8))) {
+                XCTAssertEqual($0 as? AITransformError, .guardrailViolation, body)
+            }
+        }
+        XCTAssertEqual(
+            parse(.gemini, #"data: {"candidates":[{"finishReason":"OTHER"}]}"# + "\n").failure,
+            .responseTruncated
+        )
+    }
+
+    func testAnthropicOutputLimitGrowsWithTheSelection() {
+        func limit(_ prompt: String, _ model: String) -> Int {
+            AnthropicCloudAdapter.maxTokens(forPrompt: prompt, model: model)
+        }
+        let long = String(repeating: "word ", count: 6_000)
+        XCTAssertEqual(limit("Fix this.", "claude-haiku-4-5"), AnthropicCloudAdapter.defaultMaxTokens)
+        XCTAssertGreaterThan(limit(long, "claude-haiku-4-5"), 10_000)
+        // Thinking counts toward the limit, so a model that thinks gets more room for the same text.
+        for prompt in ["Fix this.", long] {
+            XCTAssertGreaterThan(limit(prompt, "claude-haiku-5-5"), limit(prompt, "claude-haiku-4-5"))
+        }
+        // Haiku 4.5 refuses a request above 64,000 tokens.
+        XCTAssertLessThan(limit(String(repeating: long, count: 20), "claude-haiku-4-5"), 64_000)
+    }
+
+    private func anthropicBody(model: String) throws -> [String: Any] {
+        let request = try AnthropicCloudAdapter().buildTransformRequest(
+            model: model,
+            systemInstructions: "Proofread.",
+            userPrompt: "teh fox",
+            temperature: 0.2,
+            stream: true,
+            apiKey: "sk-test-1234567890",
+            timeout: 10
+        )
+        let data = try XCTUnwrap(request.httpBody)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testAnthropicRequestLeavesOutWhatTheModelRefuses() throws {
+        // Current models answer a custom temperature with a 400. An unknown name counts as current.
+        for model in [CloudAIProvider.anthropic.defaultModel, "claude-sonnet-5-6", "claude-opus-4-8", "claude-next-9"] {
+            let body = try anthropicBody(model: model)
+            XCTAssertNil(body["temperature"], model)
+            XCTAssertEqual((body["output_config"] as? [String: String])?["effort"], "low", model)
+        }
+        // Haiku 4.5 is the other way round: it refuses an effort level.
+        for model in ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-4-6"] {
+            let body = try anthropicBody(model: model)
+            XCTAssertEqual(body["temperature"] as? Double, 0.2, model)
+            XCTAssertNil(body["output_config"], model)
+        }
+    }
+
+    func testAnthropicThinkingBeforeTheAnswerIsNotDelivered() throws {
+        let sse = [
+            #"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            #"data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Fix teh."}}"#,
+            #"data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}"#,
+            #"data: {"type":"content_block_stop","index":0}"#,
+            #"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"The fox."}}"#,
+            #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+            #"data: {"type":"message_stop"}"#
+        ].joined(separator: "\n\n") + "\n\n"
+        let streamed = parse(.anthropic, sse)
+        XCTAssertNil(streamed.failure)
+        XCTAssertEqual(streamed.text, "The fox.")
+
+        let json = #"{"content":[{"type":"thinking","thinking":"","signature":"abc"},"#
+            + #"{"type":"text","text":"The fox."}],"stop_reason":"end_turn"}"#
+        XCTAssertEqual(try AnthropicCloudAdapter().decodeNonStreamingResponse(data: Data(json.utf8)), "The fox.")
+    }
+
+    func testRetryStartsFromAnEmptyAnswer() async {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        let calls = AtomicCounter()
+        CloudTransformStubURLProtocol.setHandler { _ in
+            calls.increment()
+            guard calls.value > 1 else { return .body(statusCode: 503, data: Data("Hello stale".utf8)) }
+            let sse = #"data: {"choices":[{"delta":{"content":"Hello world."},"finish_reason":"stop"}]}"# + "\n\n"
+            return .stream(statusCode: 200, chunks: [Data(sse.utf8)])
+        }
+        let result = await runStreaming(backend: makeBackend(provider: .openai, session: session), input: "helo wrld")
+        XCTAssertEqual(calls.value, 2)
+        XCTAssertEqual(result.final, .success("Hello world."))
+        XCTAssertEqual(result.partials, ["Hello world."])
+    }
+
+    func testGeminiThoughtPartsAreNotTheAnswer() throws {
+        let body = "{\"candidates\":[{\"content\":{\"parts\":["
+            + "{\"text\":\"Thinking about it\",\"thought\":true},{\"text\":\"Hello.\"}]},"
+            + "\"finishReason\":\"STOP\"}]}"
+        XCTAssertEqual(try GeminiCloudAdapter.parseGeminiPayload(Data(body.utf8)).text, "Hello.")
     }
 }
 

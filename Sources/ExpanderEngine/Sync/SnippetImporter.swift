@@ -1306,7 +1306,7 @@ public enum SnippetImporter {
                 return .typinator
             case "atext":
                 return .aText
-            case "csv":
+            case "csv", "tsv":
                 return .csv
             case "devtypelib":
                 return .devTypeArchive

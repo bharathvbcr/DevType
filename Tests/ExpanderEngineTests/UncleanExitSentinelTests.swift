@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -38,7 +39,12 @@ final class UncleanExitSentinelTests: XCTestCase {
         XCTAssertTrue(result.sentinelWritten)
         XCTAssertEqual(UncleanExitSentinel.diagnosticLines(for: result), [])
         XCTAssertEqual(try posixMode(sentinelURL), 0o600)
-        XCTAssertEqual(try String(contentsOf: sentinelURL, encoding: .utf8), "devtype-unclean-exit\n")
+        let sentinelData = try Data(contentsOf: sentinelURL)
+        let sentinelPayload = try XCTUnwrap(UncleanExitSentinel.decodeSentinelPayload(from: sentinelData))
+        XCTAssertEqual(sentinelPayload.pid, getpid())
+        XCTAssertEqual(sentinelPayload.launchedAt.timeIntervalSinceNow, 0, accuracy: 10)
+        let rawSentinel = try String(contentsOf: sentinelURL, encoding: .utf8)
+        XCTAssertFalse(rawSentinel.contains("/"))
 
         let report = DiagnosticReport.formatFullReport(
             context: reportContext(uncleanExitLines: UncleanExitSentinel.diagnosticLines(for: result)),
@@ -353,6 +359,330 @@ final class UncleanExitSentinelTests: XCTestCase {
         XCTAssertEqual(UncleanExitSentinel.diagnosticLines(for: next), ["unclean: yes"])
     }
 
+    func testRejectsCrashReportWithMismatchedPIDAndAcceptsMatchingPID() throws {
+        let launchTime = Date().addingTimeInterval(-60)
+        let first = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 42_420,
+            now: launchTime
+        )
+        XCTAssertTrue(first.sentinelWritten)
+
+        try writeReport(
+            named: "DevType-wrong-pid.ips",
+            created: launchTime.addingTimeInterval(1),
+            modified: launchTime.addingTimeInterval(1),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BAD_ACCESS",
+                queue: "com.devtype.wrong-pid",
+                pid: 99_999
+            )
+        )
+
+        let second = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 42_421,
+            now: launchTime.addingTimeInterval(2)
+        )
+        XCTAssertTrue(second.previousRunUnclean)
+        XCTAssertNil(second.attachment)
+        XCTAssertNil(second.incident?.ipsFilename)
+
+        try writeReport(
+            named: "DevType-matching-pid.ips",
+            created: launchTime.addingTimeInterval(3),
+            modified: launchTime.addingTimeInterval(3),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BREAKPOINT",
+                queue: "com.devtype.matching-pid",
+                pid: 42_421
+            )
+        )
+
+        let third = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 42_422,
+            now: launchTime.addingTimeInterval(4)
+        )
+        XCTAssertTrue(third.previousRunUnclean)
+        XCTAssertEqual(third.attachment?.basename, "DevType-matching-pid.ips")
+        XCTAssertEqual(third.attachment?.pid, 42_421)
+        XCTAssertEqual(third.incident?.ipsFilename, "DevType-matching-pid.ips")
+    }
+
+    func testRejectsCrashReportEarlierThanSentinelLaunchedAt() throws {
+        let launchTime = Date().addingTimeInterval(-60)
+        let first = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 51_000,
+            now: launchTime
+        )
+        XCTAssertTrue(first.sentinelWritten)
+
+        try writeReport(
+            named: "DevType-stale-mtime.ips",
+            created: launchTime.addingTimeInterval(-60),
+            modified: launchTime.addingTimeInterval(-60),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BAD_ACCESS",
+                queue: "com.devtype.stale-mtime",
+                pid: 51_000
+            )
+        )
+        try writeReport(
+            named: "DevType-stale-json-time.ips",
+            created: launchTime.addingTimeInterval(1),
+            modified: launchTime.addingTimeInterval(1),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BAD_ACCESS",
+                queue: "com.devtype.stale-json",
+                pid: 51_000,
+                timestamp: "2020-01-01T00:00:00Z"
+            )
+        )
+
+        let second = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 51_001,
+            now: launchTime.addingTimeInterval(5)
+        )
+        XCTAssertTrue(second.previousRunUnclean)
+        XCTAssertNil(second.attachment)
+        XCTAssertNil(second.incident?.ipsFilename)
+    }
+
+    func testRejectsCrashReportAlreadyRecordedInCrashHistoryStore() throws {
+        let launchTime = Date().addingTimeInterval(-60)
+        let storeURL = support.appendingPathComponent(CrashHistoryStore.fileName)
+        let store = CrashHistoryStore(fileURL: storeURL)
+        let existing = CrashIncidentRecord(
+            detectedAt: launchTime.addingTimeInterval(-10),
+            appVersion: "1.4.0",
+            ipsFilename: "DevType-already-recorded.ips",
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.recorded"
+        )
+        XCTAssertTrue(store.record(existing))
+
+        let first = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            currentPID: 61_000,
+            now: launchTime
+        )
+        XCTAssertTrue(first.sentinelWritten)
+
+        try writeReport(
+            named: "DevType-already-recorded.ips",
+            created: launchTime.addingTimeInterval(1),
+            modified: launchTime.addingTimeInterval(1),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BREAKPOINT",
+                queue: "com.devtype.recorded",
+                pid: 61_000
+            )
+        )
+
+        let second = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            currentPID: 61_001,
+            now: launchTime.addingTimeInterval(2)
+        )
+        XCTAssertTrue(second.previousRunUnclean)
+        XCTAssertNil(second.attachment)
+        XCTAssertNil(second.incident?.ipsFilename)
+    }
+
+    func testLegacyPlainTextSentinelFallsBackToModificationTimeAndUpgradesToJSON() throws {
+        let sentinelTime = Date().addingTimeInterval(-120)
+        try Data(UncleanExitSentinel.legacySentinelContents.utf8).write(to: sentinelURL)
+        try FileManager.default.setAttributes([.modificationDate: sentinelTime], ofItemAtPath: sentinelURL.path)
+
+        try writeReport(
+            named: "DevType-before-legacy.ips",
+            created: sentinelTime.addingTimeInterval(-30),
+            modified: sentinelTime.addingTimeInterval(-30),
+            contents: matchJSON(
+                version: "1.3.0",
+                exception: "EXC_BAD_ACCESS",
+                queue: "com.devtype.old",
+                pid: 11_111
+            )
+        )
+        try writeReport(
+            named: "DevType-after-legacy.ips",
+            created: sentinelTime.addingTimeInterval(30),
+            modified: sentinelTime.addingTimeInterval(30),
+            contents: matchJSON(
+                version: "1.4.0",
+                exception: "EXC_BREAKPOINT",
+                queue: "com.devtype.new",
+                pid: 22_222
+            )
+        )
+
+        let result = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            currentPID: 33_333,
+            now: Date()
+        )
+        XCTAssertTrue(result.previousRunUnclean)
+        XCTAssertNil(result.priorSentinel?.pid)
+        XCTAssertEqual(result.attachment?.basename, "DevType-after-legacy.ips")
+        XCTAssertEqual(result.incident?.ipsFilename, "DevType-after-legacy.ips")
+
+        let upgraded = try XCTUnwrap(UncleanExitSentinel.decodeSentinelPayload(from: try Data(contentsOf: sentinelURL)))
+        XCTAssertEqual(upgraded.pid, 33_333)
+        XCTAssertEqual(try posixMode(sentinelURL), 0o600)
+    }
+
+    func testDirectoryWatcherAttachesLateCrashReportAndClosesDescriptor() throws {
+        let launchTime = Date().addingTimeInterval(-10)
+        let storeURL = support.appendingPathComponent(CrashHistoryStore.fileName)
+        let store = CrashHistoryStore(fileURL: storeURL)
+
+        _ = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            currentPID: 71_000,
+            now: launchTime
+        )
+        let relaunch = UncleanExitSentinel.noteLaunch(
+            supportDirectory: support,
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            currentPID: 71_001,
+            now: launchTime.addingTimeInterval(1)
+        )
+        let incident = try XCTUnwrap(relaunch.incident)
+        let priorSentinel = try XCTUnwrap(relaunch.priorSentinel)
+        XCTAssertNil(incident.ipsFilename)
+
+        let matchExpectation = expectation(description: "watcher matches late .ips")
+        let closeExpectation = expectation(description: "watcher closes directory fd")
+        var matchedIncident: CrashIncidentRecord?
+
+        let watcher = try XCTUnwrap(CrashReportDirectoryWatcher(
+            incident: incident,
+            priorSentinel: priorSentinel,
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            timeout: 5,
+            updateGlobalState: false
+        ) { updated in
+            matchedIncident = updated
+            matchExpectation.fulfill()
+        })
+        let fd = watcher.fileDescriptorForTesting
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertNotEqual(fcntl(fd, F_GETFD), -1)
+        watcher.setOnDescriptorClosedForTesting {
+            closeExpectation.fulfill()
+        }
+
+        try writeReport(
+            named: "DevType-late-match.ips",
+            created: launchTime.addingTimeInterval(2),
+            modified: launchTime.addingTimeInterval(2),
+            contents: matchJSON(
+                version: "1.5.0",
+                exception: "EXC_BREAKPOINT",
+                queue: "com.devtype.late-queue",
+                pid: 71_000
+            )
+        )
+
+        wait(for: [matchExpectation, closeExpectation], timeout: 5)
+        XCTAssertEqual(matchedIncident?.id, incident.id)
+        XCTAssertEqual(matchedIncident?.ipsFilename, "DevType-late-match.ips")
+        XCTAssertEqual(matchedIncident?.exceptionType, "EXC_BREAKPOINT")
+        XCTAssertEqual(matchedIncident?.faultingQueue, "com.devtype.late-queue")
+        XCTAssertEqual(store.record(id: incident.id)?.ipsFilename, "DevType-late-match.ips")
+        XCTAssertTrue(watcher.isDescriptorClosedForTesting)
+        XCTAssertEqual(watcher.closeStatusForTesting, 0)
+    }
+
+    func testDirectoryWatcherClosesDescriptorOnTimeoutExpiry() throws {
+        let launchTime = Date()
+        let storeURL = support.appendingPathComponent(CrashHistoryStore.fileName)
+        let store = CrashHistoryStore(fileURL: storeURL)
+        let incident = CrashIncidentRecord(detectedAt: launchTime, ipsFilename: nil)
+        XCTAssertTrue(store.record(incident))
+
+        let timeoutExpectation = expectation(description: "watcher expires on timeout")
+        let closeExpectation = expectation(description: "watcher closes fd on timeout")
+        var matchedIncident: CrashIncidentRecord? = incident
+
+        let watcher = try XCTUnwrap(CrashReportDirectoryWatcher(
+            incident: incident,
+            priorSentinel: UncleanExitSentinel.PreviousSentinel(pid: 81_000, launchedAt: launchTime),
+            diagnosticReportsDirectory: reports,
+            crashHistoryStore: store,
+            timeout: 0.2,
+            updateGlobalState: false
+        ) { updated in
+            matchedIncident = updated
+            timeoutExpectation.fulfill()
+        })
+        XCTAssertGreaterThanOrEqual(watcher.fileDescriptorForTesting, 0)
+        watcher.setOnDescriptorClosedForTesting {
+            closeExpectation.fulfill()
+        }
+
+        wait(for: [timeoutExpectation, closeExpectation], timeout: 5)
+        XCTAssertNil(matchedIncident)
+        XCTAssertTrue(watcher.isDescriptorClosedForTesting)
+        XCTAssertEqual(watcher.closeStatusForTesting, 0)
+    }
+
+    func testDirectoryWatcherSkipsMissingAndUnreadableDirectoriesGracefully() throws {
+        let store = CrashHistoryStore(fileURL: support.appendingPathComponent(CrashHistoryStore.fileName))
+        let incident = CrashIncidentRecord(ipsFilename: nil)
+        let prior = UncleanExitSentinel.PreviousSentinel(pid: 91_000, launchedAt: Date())
+
+        let missingDir = root.appendingPathComponent("does-not-exist", isDirectory: true)
+        let missingWatcher = CrashReportDirectoryWatcher(
+            incident: incident,
+            priorSentinel: prior,
+            diagnosticReportsDirectory: missingDir,
+            crashHistoryStore: store,
+            timeout: 1
+        ) { _ in }
+        XCTAssertNil(missingWatcher)
+
+        if geteuid() != 0 {
+            let unreadableDir = root.appendingPathComponent("unreadable-reports", isDirectory: true)
+            try FileManager.default.createDirectory(at: unreadableDir, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableDir.path)
+            defer {
+                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: unreadableDir.path)
+            }
+            let unreadableWatcher = CrashReportDirectoryWatcher(
+                incident: incident,
+                priorSentinel: prior,
+                diagnosticReportsDirectory: unreadableDir,
+                crashHistoryStore: store,
+                timeout: 1
+            ) { _ in }
+            XCTAssertNil(unreadableWatcher)
+        }
+    }
+
     private var sentinelURL: URL {
         support.appendingPathComponent(UncleanExitSentinel.sentinelFileName)
     }
@@ -376,10 +706,18 @@ final class UncleanExitSentinelTests: XCTestCase {
     }
 
     @discardableResult
-    private func writeReport(named name: String, created: Date, contents: String) throws -> URL {
+    private func writeReport(
+        named name: String,
+        created: Date,
+        modified: Date? = nil,
+        contents: String
+    ) throws -> URL {
         let url = reports.appendingPathComponent(name)
         try Data(contents.utf8).write(to: url, options: .atomic)
         try setCreated(created, at: url)
+        if let modified {
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        }
         return url
     }
 
@@ -388,14 +726,23 @@ final class UncleanExitSentinelTests: XCTestCase {
         exception: String,
         queue: String,
         appName: String = "DevType",
-        bundleID: String = "com.devtype.app"
+        bundleID: String = "com.devtype.app",
+        pid: Int32? = nil,
+        timestamp: String? = nil
     ) -> String {
-        """
+        var extraFields = ""
+        if let pid {
+            extraFields += "\n  \"pid\": \(pid),"
+        }
+        if let timestamp {
+            extraFields += "\n  \"timestamp\": \"\(timestamp)\","
+        }
+        return """
         {
           "app_name": "\(appName)",
           "bundleID": "\(bundleID)",
           "app_version": "\(version)",
-          "procName": "\(appName)",
+          "procName": "\(appName)",\(extraFields)
           "exception": { "type": "\(exception)" },
           "faultingThread": 0,
           "threads": [{ "triggered": true, "queue": "\(queue)" }]

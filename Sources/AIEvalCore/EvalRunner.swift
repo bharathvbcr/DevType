@@ -419,6 +419,7 @@ public struct EvalRunner {
         case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
         case .assetsUnavailable: return "assetsUnavailable"
         case .decodingFailure: return "decodingFailure"
+        case .responseTruncated: return "responseTruncated"
         case .refusal: return "refusal"
         case .concurrentRequests: return "concurrentRequests"
         case .unsupportedGuide: return "unsupportedGuide"

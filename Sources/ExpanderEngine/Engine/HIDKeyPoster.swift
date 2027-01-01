@@ -23,6 +23,9 @@ public final class HIDKeyPoster: BackspacePosting {
         let post: (CGEvent) -> Void
         let pause: () -> Void
         let scheduleAfter: (TimeInterval, @escaping () -> Void) -> Void
+        let heldModifierFlags: () -> CGEventFlags
+        /// Monotonic seconds. Decides when a used-up modifier wait may be spent again.
+        let uptime: () -> TimeInterval
 
         init(
             canPost: @escaping () -> Bool,
@@ -30,24 +33,36 @@ public final class HIDKeyPoster: BackspacePosting {
             pause: @escaping () -> Void,
             scheduleAfter: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-            }
+            },
+            heldModifierFlags: @escaping () -> CGEventFlags = { [] },
+            uptime: @escaping () -> TimeInterval = InputClock.monotonicNow
         ) {
             self.canPost = canPost
             self.post = post
             self.pause = pause
             self.scheduleAfter = scheduleAfter
+            self.heldModifierFlags = heldModifierFlags
+            self.uptime = uptime
         }
 
         static var live: Self {
-            Self(canPost: { CGPreflightPostEventAccess() },
-                 post: { $0.post(tap: .cghidEventTap) },
-                 pause: { usleep(useconds_t(InjectTiming.cmdVModifierGap * 1_000_000)) })
+            Self(
+                canPost: { CGPreflightPostEventAccess() },
+                post: { $0.post(tap: .cghidEventTap) },
+                pause: { usleep(useconds_t(InjectTiming.cmdVModifierGap * 1_000_000)) },
+                heldModifierFlags: { CGEventSource.flagsState(.hidSystemState) }
+            )
         }
     }
 
     private let commandEventIO: CommandEventIO
     /// The sole owner of keyboard-layout state. This class never calls TIS itself.
     private let layout: KeyboardLayoutState
+    private let modifierWaitLock = NSLock()
+    /// Release polls already spent by the current delivery. Guarded by `modifierWaitLock`.
+    private var modifierWaitPollsUsed = 0
+    /// When a delivery step last met a held modifier. Guarded by `modifierWaitLock`.
+    private var lastModifierWaitUptime: TimeInterval?
 
     public init() {
         commandEventIO = .live
@@ -71,6 +86,145 @@ public final class HIDKeyPoster: BackspacePosting {
         return source
     }
 
+    /// Builds a synthetic keyDown/keyUp pair with explicit `flags` so events never inherit
+    /// physical modifier flags if `makeTaggedEventSource()` fell back to `.hidSystemState`.
+    private static func makeKeyEventPair(
+        source: CGEventSource?,
+        virtualKey: CGKeyCode,
+        flags: CGEventFlags = []
+    ) -> (down: CGEvent, up: CGEvent)? {
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: false) else {
+            return nil
+        }
+        down.flags = flags
+        up.flags = flags
+        return (down, up)
+    }
+
+    // MARK: - Physical modifier isolation
+
+    /// The four physical modifier masks that can corrupt synthetic events if held in HID state.
+    static let trackedPhysicalModifiers: CGEventFlags = [
+        .maskAlternate,
+        .maskShift,
+        .maskControl,
+        .maskCommand
+    ]
+
+    /// Computes which physically held modifiers conflict with `intendedFlags`.
+    /// Unmodified events (`intendedFlags == []`) conflict with any of Option, Shift, Control, or
+    /// Command; chords conflict with held modifiers outside their required mask.
+    static func conflictingPhysicalModifiers(
+        held: CGEventFlags,
+        intendedFlags: CGEventFlags = []
+    ) -> CGEventFlags {
+        held.intersection(trackedPhysicalModifiers).subtracting(intendedFlags)
+    }
+
+    private static func conflictingModifierKeyCodes(for flags: CGEventFlags) -> [CGKeyCode] {
+        var keyCodes: [CGKeyCode] = []
+        if flags.contains(.maskAlternate) { keyCodes.append(CGKeyCode(kVK_Option)) }
+        if flags.contains(.maskShift) { keyCodes.append(CGKeyCode(kVK_Shift)) }
+        if flags.contains(.maskControl) { keyCodes.append(CGKeyCode(kVK_Control)) }
+        if flags.contains(.maskCommand) { keyCodes.append(CGKeyCode(kVK_Command)) }
+        return keyCodes
+    }
+
+    /// Posts tagged synthetic modifier key-up events (`SyntheticEventMarker.magicUserData`,
+    /// `flags = []`) for each physically held modifier that conflicts with `intendedFlags`.
+    private func neutralizeConflictingModifiers(
+        intendedFlags: CGEventFlags = [],
+        source: CGEventSource? = nil
+    ) {
+        let conflicting = Self.conflictingPhysicalModifiers(
+            held: commandEventIO.heldModifierFlags(),
+            intendedFlags: intendedFlags
+        )
+        guard !conflicting.isEmpty else { return }
+        let eventSource = source ?? makeTaggedEventSource()
+        for keyCode in Self.conflictingModifierKeyCodes(for: conflicting) {
+            if let up = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: false) {
+                up.flags = []
+                commandEventIO.post(up)
+            }
+        }
+    }
+
+    /// Takes one release poll from the allowance shared by every step of a delivery. Returns false
+    /// once `InjectTiming.modifierReleaseTimeout` is used up; the allowance refills after
+    /// `InjectTiming.modifierWaitRefillInterval` without a step meeting a held modifier.
+    private func takeModifierWaitPoll() -> Bool {
+        let maxPolls = max(
+            1,
+            Int((InjectTiming.modifierReleaseTimeout / InjectTiming.modifierReleasePollInterval).rounded())
+        )
+        let now = commandEventIO.uptime()
+        modifierWaitLock.lock()
+        defer { modifierWaitLock.unlock() }
+        if let last = lastModifierWaitUptime, now - last >= InjectTiming.modifierWaitRefillInterval {
+            modifierWaitPollsUsed = 0
+        }
+        lastModifierWaitUptime = now
+        guard modifierWaitPollsUsed < maxPolls else { return false }
+        modifierWaitPollsUsed += 1
+        return true
+    }
+
+    /// Waits for conflicting physical modifiers to clear before running `proceed`. When no
+    /// conflicting modifier is held, runs `proceed` synchronously with zero scheduling overhead.
+    ///
+    /// All steps of one delivery (erase, paste, cursor arrows) share a single
+    /// `InjectTiming.modifierReleaseTimeout`. Waiting that long at every step would push ⌘V past the
+    /// type-ahead hold, and the user's next key would then cancel the paste after the trigger was
+    /// already erased. Once the wait is used up, a step that still finds a modifier held emits tagged
+    /// modifier-up neutralization events and runs `proceed` at once.
+    private func waitForConflictingModifiersAsync(
+        intendedFlags: CGEventFlags = [],
+        shouldContinue: @escaping () -> Bool,
+        onAbort: @escaping () -> Void,
+        proceed: @escaping () -> Void
+    ) {
+        let io = commandEventIO
+        let initialConflicts = Self.conflictingPhysicalModifiers(
+            held: io.heldModifierFlags(),
+            intendedFlags: intendedFlags
+        )
+        guard !initialConflicts.isEmpty else {
+            proceed()
+            return
+        }
+        guard io.canPost(), shouldContinue() else {
+            onAbort()
+            return
+        }
+
+        func poll() {
+            guard takeModifierWaitPoll() else {
+                neutralizeConflictingModifiers(intendedFlags: intendedFlags)
+                proceed()
+                return
+            }
+            io.scheduleAfter(InjectTiming.modifierReleasePollInterval) {
+                guard io.canPost(), shouldContinue() else {
+                    onAbort()
+                    return
+                }
+                let remaining = Self.conflictingPhysicalModifiers(
+                    held: io.heldModifierFlags(),
+                    intendedFlags: intendedFlags
+                )
+                guard !remaining.isEmpty else {
+                    proceed()
+                    return
+                }
+                poll()
+            }
+        }
+
+        poll()
+    }
+
     // MARK: - Unicode key events
 
     /// Posts a keyDown/keyUp carrying `unicode` (best-effort delivery; post ≠ guaranteed delivery).
@@ -80,23 +234,20 @@ public final class HIDKeyPoster: BackspacePosting {
         // §1.2: was a bare `CGEventSource(stateID:)` — the reinjected trigger key was therefore
         // seen by our own tap as user input and could re-trigger the same expansion.
         let source = makeTaggedEventSource()
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+        guard let pair = Self.makeKeyEventPair(source: source, virtualKey: keyCode, flags: flags) else {
             return false
         }
-        down.flags = flags
-        up.flags = flags
         if !unicode.isEmpty {
             let utf16 = Array(unicode.utf16)
             utf16.withUnsafeBufferPointer { buffer in
                 if let base = buffer.baseAddress {
-                    down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
-                    up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                    pair.down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                    pair.up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
                 }
             }
         }
-        commandEventIO.post(down)
-        commandEventIO.post(up)
+        commandEventIO.post(pair.down)
+        commandEventIO.post(pair.up)
         return true
     }
 
@@ -174,22 +325,35 @@ public final class HIDKeyPoster: BackspacePosting {
         _ events: [UnicodeInsertEvent],
         shouldContinue: () -> Bool = { true }
     ) -> Int {
+        postUnicodeInsertCore(events, shouldContinue: shouldContinue, neutralizeModifiers: true)
+    }
+
+    private func postUnicodeInsertCore(
+        _ events: [UnicodeInsertEvent],
+        shouldContinue: () -> Bool,
+        neutralizeModifiers: Bool
+    ) -> Int {
         let io = commandEventIO
         guard !events.isEmpty, io.canPost() else { return 0 }
         let source = makeTaggedEventSource()
+        var needsNeutralization = neutralizeModifiers
         return Self.deliverUnicodeInsert(events: events, shouldContinue: {
             commandEventIO.canPost() && shouldContinue()
         }) { event in
-            Self.postInsertEvent(event, source: source, post: io.post)
+            if needsNeutralization {
+                needsNeutralization = false
+                self.neutralizeConflictingModifiers(intendedFlags: [], source: source)
+            }
+            return Self.postInsertEvent(event, source: source, post: io.post)
         }
     }
 
     /// Non-blocking async form of `postUnicodeInsert` with optional per-keystroke pacing.
     ///
-    /// When `keystrokeDelayMs == 0`, runs the exact synchronous zero-delay path and invokes
-    /// `completion` immediately with zero scheduling overhead. When `keystrokeDelayMs > 0`,
-    /// spaces consecutive key pairs asynchronously via `scheduleAfter` and rechecks both
-    /// `canPost()` and `shouldContinue()` before every pair.
+    /// When `keystrokeDelayMs == 0` and no conflicting physical modifier is held, runs the exact
+    /// synchronous zero-delay path and invokes `completion` immediately with zero scheduling
+    /// overhead. When `keystrokeDelayMs > 0`, spaces consecutive key pairs asynchronously via
+    /// `scheduleAfter` and rechecks both `canPost()` and `shouldContinue()` before every pair.
     public func postUnicodeInsertAsync(
         _ events: [UnicodeInsertEvent],
         keystrokeDelayMs: Int = 0,
@@ -202,45 +366,53 @@ public final class HIDKeyPoster: BackspacePosting {
             completion(0)
             return
         }
-        guard clampedMs > 0 else {
-            completion(postUnicodeInsert(events, shouldContinue: shouldContinue))
-            return
-        }
 
-        let delay = Double(clampedMs) / 1_000.0
-        let source = makeTaggedEventSource()
-        var totalPosted = 0
+        waitForConflictingModifiersAsync(
+            intendedFlags: [],
+            shouldContinue: shouldContinue,
+            onAbort: { completion(0) },
+            proceed: {
+                guard clampedMs > 0 else {
+                    completion(self.postUnicodeInsertCore(events, shouldContinue: shouldContinue, neutralizeModifiers: false))
+                    return
+                }
 
-        func runBurst(startingAt startIndex: Int) {
-            let remaining = events.count - startIndex
-            guard remaining > 0 else {
-                completion(totalPosted)
-                return
-            }
-            let burst = min(Self.maxKeyPairsPerBurst, remaining)
-            Self.postKeyPairsAsync(
-                count: burst,
-                delay: delay,
-                shouldContinue: { io.canPost() && shouldContinue() },
-                postPair: { offset in
-                    Self.postInsertEvent(events[startIndex + offset], source: source, post: io.post)
-                },
-                scheduleAfter: io.scheduleAfter,
-                completion: { postedInBurst in
-                    totalPosted += postedInBurst
-                    let nextIndex = startIndex + postedInBurst
-                    if postedInBurst < burst || nextIndex >= events.count {
+                let delay = Double(clampedMs) / 1_000.0
+                let source = self.makeTaggedEventSource()
+                var totalPosted = 0
+
+                func runBurst(startingAt startIndex: Int) {
+                    let remaining = events.count - startIndex
+                    guard remaining > 0 else {
                         completion(totalPosted)
                         return
                     }
-                    io.scheduleAfter(delay) {
-                        runBurst(startingAt: nextIndex)
-                    }
+                    let burst = min(Self.maxKeyPairsPerBurst, remaining)
+                    Self.postKeyPairsAsync(
+                        count: burst,
+                        delay: delay,
+                        shouldContinue: { io.canPost() && shouldContinue() },
+                        postPair: { offset in
+                            Self.postInsertEvent(events[startIndex + offset], source: source, post: io.post)
+                        },
+                        scheduleAfter: io.scheduleAfter,
+                        completion: { postedInBurst in
+                            totalPosted += postedInBurst
+                            let nextIndex = startIndex + postedInBurst
+                            if postedInBurst < burst || nextIndex >= events.count {
+                                completion(totalPosted)
+                                return
+                            }
+                            io.scheduleAfter(delay) {
+                                runBurst(startingAt: nextIndex)
+                            }
+                        }
+                    )
                 }
-            )
-        }
 
-        runBurst(startingAt: 0)
+                runBurst(startingAt: 0)
+            }
+        )
     }
 
     private static func postInsertEvent(
@@ -256,21 +428,20 @@ public final class HIDKeyPoster: BackspacePosting {
             keyCode = code
             unicode = ""
         }
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+        guard let pair = makeKeyEventPair(source: source, virtualKey: keyCode, flags: []) else {
             return false
         }
         if !unicode.isEmpty {
             let utf16 = Array(unicode.utf16)
             utf16.withUnsafeBufferPointer { buffer in
                 if let base = buffer.baseAddress {
-                    down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
-                    up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                    pair.down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
+                    pair.up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: base)
                 }
             }
         }
-        post(down)
-        post(up)
+        post(pair.down)
+        post(pair.up)
         return true
     }
 
@@ -310,12 +481,12 @@ public final class HIDKeyPoster: BackspacePosting {
         if chord.modifiers.isEmpty {
             guard commandEventIO.canPost(), shouldContinue(),
                   let source = makeTaggedEventSource(),
-                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                  let pair = Self.makeKeyEventPair(source: source, virtualKey: chord.keyCode, flags: []) else {
                 return false
             }
-            commandEventIO.post(down)
-            commandEventIO.post(up)
+            neutralizeConflictingModifiers(intendedFlags: [], source: source)
+            commandEventIO.post(pair.down)
+            commandEventIO.post(pair.up)
             return true
         }
         return withoutActuallyEscaping(shouldContinue) { continuation in
@@ -324,6 +495,7 @@ public final class HIDKeyPoster: BackspacePosting {
                 chord,
                 shouldContinue: continuation,
                 schedule: { action in self.commandEventIO.pause(); action() },
+                neutralizeModifiers: true,
                 completion: { posted = $0 }
             )
             return posted
@@ -331,8 +503,8 @@ public final class HIDKeyPoster: BackspacePosting {
     }
 
     /// Asynchronously posts a single `%key:` name with guaranteed Shift key-up cleanup.
-    /// Unmodified keys complete synchronously on the caller's thread; `shift-tab` schedules
-    /// across `InjectTiming.cmdVModifierGap` on the main queue.
+    /// Unmodified keys complete synchronously on the caller's thread when no conflicting physical
+    /// modifier is held; `shift-tab` schedules across `InjectTiming.cmdVModifierGap`.
     public func postKeySpecAsync(
         _ name: String,
         shouldContinue: @escaping () -> Bool = { true },
@@ -342,26 +514,34 @@ public final class HIDKeyPoster: BackspacePosting {
             completion(false)
             return
         }
-        if chord.modifiers.isEmpty {
-            guard commandEventIO.canPost(), shouldContinue(),
-                  let source = makeTaggedEventSource(),
-                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
-                completion(false)
-                return
-            }
-            commandEventIO.post(down)
-            commandEventIO.post(up)
-            completion(true)
-            return
-        }
-        postModifierChord(
-            chord,
+        let io = commandEventIO
+        waitForConflictingModifiersAsync(
+            intendedFlags: chord.modifiers,
             shouldContinue: shouldContinue,
-            schedule: { action in
-                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
-            },
-            completion: completion
+            onAbort: { completion(false) },
+            proceed: {
+                if chord.modifiers.isEmpty {
+                    guard io.canPost(), shouldContinue(),
+                          let source = self.makeTaggedEventSource(),
+                          let pair = Self.makeKeyEventPair(source: source, virtualKey: chord.keyCode, flags: []) else {
+                        completion(false)
+                        return
+                    }
+                    io.post(pair.down)
+                    io.post(pair.up)
+                    completion(true)
+                    return
+                }
+                self.postModifierChord(
+                    chord,
+                    shouldContinue: shouldContinue,
+                    schedule: { action in
+                        io.scheduleAfter(InjectTiming.cmdVModifierGap, action)
+                    },
+                    neutralizeModifiers: false,
+                    completion: completion
+                )
+            }
         )
     }
 
@@ -436,6 +616,7 @@ public final class HIDKeyPoster: BackspacePosting {
         _ chord: KeyChord,
         shouldContinue: @escaping () -> Bool,
         schedule: @escaping (@escaping () -> Void) -> Void,
+        neutralizeModifiers: Bool,
         completion: @escaping (Bool) -> Void
     ) {
         guard commandEventIO.canPost(), shouldContinue(), let source = makeTaggedEventSource() else {
@@ -458,13 +639,14 @@ public final class HIDKeyPoster: BackspacePosting {
             down.flags = activeFlags
             modDowns.append(down)
         }
-        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
-              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+        guard let keyPair = Self.makeKeyEventPair(
+            source: source,
+            virtualKey: chord.keyCode,
+            flags: chord.modifiers
+        ) else {
             completion(false)
             return
         }
-        keyDown.flags = chord.modifiers
-        keyUp.flags = chord.modifiers
 
         var modUps: [CGEvent] = []
         var remainingFlags = chord.modifiers
@@ -483,12 +665,15 @@ public final class HIDKeyPoster: BackspacePosting {
             shouldContinue: shouldContinue,
             canPost: io.canPost,
             postCommandDown: {
+                if neutralizeModifiers {
+                    self.neutralizeConflictingModifiers(intendedFlags: chord.modifiers, source: source)
+                }
                 for event in modDowns { io.post(event) }
                 return true
             },
             postLetter: {
-                io.post(keyDown)
-                io.post(keyUp)
+                io.post(keyPair.down)
+                io.post(keyPair.up)
                 return true
             },
             releaseCommand: {
@@ -519,6 +704,7 @@ public final class HIDKeyPoster: BackspacePosting {
                 keyCode: letter,
                 shouldContinue: continuation,
                 schedule: { action in self.commandEventIO.pause(); action() },
+                neutralizeModifiers: true,
                 completion: { posted = $0 }
             )
             return posted
@@ -546,14 +732,23 @@ public final class HIDKeyPoster: BackspacePosting {
         completion: @escaping (Bool) -> Void
     ) {
         let keyCode = virtualKeyCode(for: "z") ?? CGKeyCode(kVK_ANSI_Z)
-        postKeyChord(
-            modifiers: [(CGKeyCode(kVK_Command), .maskCommand)],
-            keyCode: keyCode,
+        let io = commandEventIO
+        waitForConflictingModifiersAsync(
+            intendedFlags: .maskCommand,
             shouldContinue: shouldContinue,
-            schedule: { action in
-                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
-            },
-            completion: completion
+            onAbort: { completion(false) },
+            proceed: {
+                self.postKeyChord(
+                    modifiers: [(CGKeyCode(kVK_Command), .maskCommand)],
+                    keyCode: keyCode,
+                    shouldContinue: shouldContinue,
+                    schedule: { action in
+                        io.scheduleAfter(InjectTiming.cmdVModifierGap, action)
+                    },
+                    neutralizeModifiers: false,
+                    completion: completion
+                )
+            }
         )
     }
 
@@ -578,14 +773,24 @@ public final class HIDKeyPoster: BackspacePosting {
             modifiers = [(CGKeyCode(kVK_Command), .maskCommand)]
             keyCode = virtualKeyCode(for: "v") ?? CGKeyCode(kVK_ANSI_V)
         }
-        postKeyChord(
-            modifiers: modifiers,
-            keyCode: keyCode,
+        let intendedFlags = modifiers.reduce(into: CGEventFlags()) { $0.insert($1.flag) }
+        let io = commandEventIO
+        waitForConflictingModifiersAsync(
+            intendedFlags: intendedFlags,
             shouldContinue: shouldContinue,
-            schedule: { action in
-                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
-            },
-            completion: completion
+            onAbort: { completion(false) },
+            proceed: {
+                self.postKeyChord(
+                    modifiers: modifiers,
+                    keyCode: keyCode,
+                    shouldContinue: shouldContinue,
+                    schedule: { action in
+                        io.scheduleAfter(InjectTiming.cmdVModifierGap, action)
+                    },
+                    neutralizeModifiers: false,
+                    completion: completion
+                )
+            }
         )
     }
 
@@ -596,6 +801,7 @@ public final class HIDKeyPoster: BackspacePosting {
         keyCode: CGKeyCode,
         shouldContinue: @escaping () -> Bool,
         schedule: @escaping (@escaping () -> Void) -> Void,
+        neutralizeModifiers: Bool,
         completion: @escaping (Bool) -> Void
     ) {
         guard !modifiers.isEmpty, commandEventIO.canPost(), shouldContinue(),
@@ -625,26 +831,31 @@ public final class HIDKeyPoster: BackspacePosting {
             modifierUpEvents.append(up)
         }
 
-        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+        guard let keyPair = Self.makeKeyEventPair(
+            source: source,
+            virtualKey: keyCode,
+            flags: cumulativeFlags
+        ) else {
             completion(false)
             return
         }
-        keyDown.flags = cumulativeFlags
-        keyUp.flags = cumulativeFlags
 
         let io = commandEventIO
+        let intendedFlags = cumulativeFlags
         Self.performKeyChord(
             modifierCount: modifiers.count,
             shouldContinue: shouldContinue,
             canPost: io.canPost,
             postModifierDown: { index in
+                if index == 0, neutralizeModifiers {
+                    self.neutralizeConflictingModifiers(intendedFlags: intendedFlags, source: source)
+                }
                 io.post(modifierDownEvents[index])
                 return true
             },
             postKey: {
-                io.post(keyDown)
-                io.post(keyUp)
+                io.post(keyPair.down)
+                io.post(keyPair.up)
                 return true
             },
             releaseModifier: { index in
@@ -799,6 +1010,14 @@ public final class HIDKeyPoster: BackspacePosting {
 
     @discardableResult
     public func sendBackspaces(count: Int, shouldContinue: () -> Bool) -> Int {
+        sendBackspacesCore(count: count, shouldContinue: shouldContinue, neutralizeModifiers: true)
+    }
+
+    private func sendBackspacesCore(
+        count: Int,
+        shouldContinue: () -> Bool,
+        neutralizeModifiers: Bool
+    ) -> Int {
         guard count > 0 else { return 0 }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
@@ -807,13 +1026,17 @@ public final class HIDKeyPoster: BackspacePosting {
             return 0
         }
         let source = makeTaggedEventSource()
+        var needsNeutralization = neutralizeModifiers
         let posted = Self.postKeyPairs(count: count, shouldContinue: {
             commandEventIO.canPost() && shouldContinue()
         }) { _ in
-            if let bDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
-               let bUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
-                commandEventIO.post(bDown)
-                commandEventIO.post(bUp)
+            if needsNeutralization {
+                needsNeutralization = false
+                self.neutralizeConflictingModifiers(intendedFlags: [], source: source)
+            }
+            if let pair = Self.makeKeyEventPair(source: source, virtualKey: CGKeyCode(kVK_Delete), flags: []) {
+                commandEventIO.post(pair.down)
+                commandEventIO.post(pair.up)
                 return true
             }
             return false
@@ -858,55 +1081,69 @@ public final class HIDKeyPoster: BackspacePosting {
         }
         let clampedMs = InjectTiming.clampedBackspaceDelayMs(backspaceDelayMs)
         let io = commandEventIO
-        guard clampedMs > 0 else {
-            let posted = sendBackspaces(count: count, shouldContinue: shouldContinue)
-            let settle = Double(posted) * InjectTiming.backspacePerKeyDelay + InjectTiming.backspaceTrailingDelay
-            io.scheduleAfter(settle) {
-                // `shouldContinue` already gated each pair. A completed post means the trigger is
-                // gone; a later combo-box retarget must not report that as an incomplete erase.
-                completion(Self.erasePostCompleted(requested: count, posted: posted))
-            }
-            return
-        }
-
-        guard io.canPost() else {
-            DevTypeLog.inject.error(
-                "[Inject] backspace refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
-            )
-            completion(false)
-            return
-        }
-
-        let source = makeTaggedEventSource()
-        let delay = Double(clampedMs) / 1_000.0
-        Self.postKeyPairsAsync(
-            count: count,
-            delay: delay,
-            shouldContinue: { io.canPost() && shouldContinue() },
-            postPair: { _ in
-                if let bDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: true),
-                   let bUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Delete), keyDown: false) {
-                    io.post(bDown)
-                    io.post(bUp)
-                    return true
+        waitForConflictingModifiersAsync(
+            intendedFlags: [],
+            shouldContinue: shouldContinue,
+            onAbort: { completion(false) },
+            proceed: {
+                guard clampedMs > 0 else {
+                    let posted = self.sendBackspacesCore(
+                        count: count,
+                        shouldContinue: shouldContinue,
+                        neutralizeModifiers: false
+                    )
+                    let settle = Double(posted) * InjectTiming.backspacePerKeyDelay + InjectTiming.backspaceTrailingDelay
+                    io.scheduleAfter(settle) {
+                        // `shouldContinue` already gated each pair. A completed post means the trigger is
+                        // gone; a later combo-box retarget must not report that as an incomplete erase.
+                        completion(Self.erasePostCompleted(requested: count, posted: posted))
+                    }
+                    return
                 }
-                return false
-            },
-            scheduleAfter: io.scheduleAfter,
-            completion: { posted in
-                if posted == 0 {
+
+                guard io.canPost() else {
                     DevTypeLog.inject.error(
-                        "[Inject] backspace CGEvent create failed count=\(count, privacy: .public) — Post Events may be revoked"
+                        "[Inject] backspace refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
                     )
-                } else if posted < count {
-                    DevTypeLog.inject.notice(
-                        "[Inject] backspace CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
-                    )
+                    completion(false)
+                    return
                 }
-                // Paced backspaces already spaced each pair; only wait the trailing settle delay.
-                io.scheduleAfter(InjectTiming.backspaceTrailingDelay) {
-                    completion(Self.erasePostCompleted(requested: count, posted: posted))
-                }
+
+                let source = self.makeTaggedEventSource()
+                let delay = Double(clampedMs) / 1_000.0
+                Self.postKeyPairsAsync(
+                    count: count,
+                    delay: delay,
+                    shouldContinue: { io.canPost() && shouldContinue() },
+                    postPair: { _ in
+                        if let pair = Self.makeKeyEventPair(
+                            source: source,
+                            virtualKey: CGKeyCode(kVK_Delete),
+                            flags: []
+                        ) {
+                            io.post(pair.down)
+                            io.post(pair.up)
+                            return true
+                        }
+                        return false
+                    },
+                    scheduleAfter: io.scheduleAfter,
+                    completion: { posted in
+                        if posted == 0 {
+                            DevTypeLog.inject.error(
+                                "[Inject] backspace CGEvent create failed count=\(count, privacy: .public) — Post Events may be revoked"
+                            )
+                        } else if posted < count {
+                            DevTypeLog.inject.notice(
+                                "[Inject] backspace CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
+                            )
+                        }
+                        // Paced backspaces already spaced each pair; only wait the trailing settle delay.
+                        io.scheduleAfter(InjectTiming.backspaceTrailingDelay) {
+                            completion(Self.erasePostCompleted(requested: count, posted: posted))
+                        }
+                    }
+                )
             }
         )
     }
@@ -922,6 +1159,14 @@ public final class HIDKeyPoster: BackspacePosting {
     /// Posts up to `count` left-arrow pairs and returns how many were handed to the HID tap.
     @discardableResult
     public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) -> Int {
+        sendLeftArrowsCore(count: count, shouldContinue: shouldContinue, neutralizeModifiers: true)
+    }
+
+    private func sendLeftArrowsCore(
+        count: Int,
+        shouldContinue: () -> Bool,
+        neutralizeModifiers: Bool
+    ) -> Int {
         guard count > 0 else { return 0 }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
@@ -931,13 +1176,17 @@ public final class HIDKeyPoster: BackspacePosting {
         }
         // §1.2: was a bare `CGEventSource(stateID:)`. Untagged arrows are visible to our own tap.
         let source = makeTaggedEventSource()
+        var needsNeutralization = neutralizeModifiers
         let posted = Self.postKeyPairs(count: count, shouldContinue: {
             commandEventIO.canPost() && shouldContinue()
         }) { _ in
-            if let aDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: true),
-               let aUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_LeftArrow), keyDown: false) {
-                commandEventIO.post(aDown)
-                commandEventIO.post(aUp)
+            if needsNeutralization {
+                needsNeutralization = false
+                self.neutralizeConflictingModifiers(intendedFlags: [], source: source)
+            }
+            if let pair = Self.makeKeyEventPair(source: source, virtualKey: CGKeyCode(kVK_LeftArrow), flags: []) {
+                commandEventIO.post(pair.down)
+                commandEventIO.post(pair.up)
                 return true
             }
             return false
@@ -962,20 +1211,40 @@ public final class HIDKeyPoster: BackspacePosting {
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (_ posted: Int) -> Void
     ) {
-        guard count > 0, count <= 4096 else {
+        guard count > 0, count <= 4_096 else {
             completion(0)
             return
         }
-        let posted = sendLeftArrows(count: count, shouldContinue: shouldContinue)
-        let settle = Double(posted) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
-            completion(posted)
-        }
+        let io = commandEventIO
+        waitForConflictingModifiersAsync(
+            intendedFlags: [],
+            shouldContinue: shouldContinue,
+            onAbort: { completion(0) },
+            proceed: {
+                let posted = self.sendLeftArrowsCore(
+                    count: count,
+                    shouldContinue: shouldContinue,
+                    neutralizeModifiers: false
+                )
+                let settle = Double(posted) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
+                io.scheduleAfter(settle) {
+                    completion(posted)
+                }
+            }
+        )
     }
 
     // MARK: - Right arrows
 
     public func sendRightArrows(count: Int, shouldContinue: () -> Bool = { true }) {
+        sendRightArrowsCore(count: count, shouldContinue: shouldContinue, neutralizeModifiers: true)
+    }
+
+    private func sendRightArrowsCore(
+        count: Int,
+        shouldContinue: () -> Bool,
+        neutralizeModifiers: Bool
+    ) {
         guard count > 0 else { return }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
@@ -984,16 +1253,20 @@ public final class HIDKeyPoster: BackspacePosting {
             return
         }
         let source = makeTaggedEventSource()
+        var needsNeutralization = neutralizeModifiers
         let posted = Self.postKeyPairs(
             count: count,
             shouldContinue: {
                 commandEventIO.canPost() && shouldContinue()
             },
             postPair: { _ in
-                if let aDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: true),
-                   let aUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: false) {
-                    commandEventIO.post(aDown)
-                    commandEventIO.post(aUp)
+                if needsNeutralization {
+                    needsNeutralization = false
+                    self.neutralizeConflictingModifiers(intendedFlags: [], source: source)
+                }
+                if let pair = Self.makeKeyEventPair(source: source, virtualKey: CGKeyCode(kVK_RightArrow), flags: []) {
+                    commandEventIO.post(pair.down)
+                    commandEventIO.post(pair.up)
                     return true
                 }
                 return false
@@ -1015,9 +1288,21 @@ public final class HIDKeyPoster: BackspacePosting {
             completion()
             return
         }
-        sendRightArrows(count: count, shouldContinue: shouldContinue)
-        let settle = Double(count) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: completion)
+        let io = commandEventIO
+        waitForConflictingModifiersAsync(
+            intendedFlags: [],
+            shouldContinue: shouldContinue,
+            onAbort: completion,
+            proceed: {
+                self.sendRightArrowsCore(
+                    count: count,
+                    shouldContinue: shouldContinue,
+                    neutralizeModifiers: false
+                )
+                let settle = Double(count) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
+                io.scheduleAfter(settle, completion)
+            }
+        )
     }
 
     // MARK: - Unit conversion

@@ -40,7 +40,15 @@ enum LibraryExporter {
         /// Espanso actually reads from `match/`, and the one users keep in version control —
         /// a single concatenated document is convenient to hand around but not to install.
         case espansoDirectory
+        /// Standalone TextExpander `.textexpander` XML property list.
+        case textExpander
+        /// Raycast snippet JSON array (`[{"name", "text", "keyword"}]`).
+        case raycastJSON
+        /// Alfred `.alfredsnippets` ZIP archive.
+        case alfred
         case csv
+        /// RFC-compliant tab-separated values (`.tsv`).
+        case tsv
         /// Apple macOS Text Replacements XML `.plist` for dragging into System Settings.
         case macOSTextReplacement
 
@@ -52,7 +60,11 @@ enum LibraryExporter {
             case .json: return LocalizationManager.shared.s("export.json")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.displayName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory")
+            case .textExpander: return LocalizationManager.shared.s("export.textExpander")
+            case .raycastJSON: return LocalizationManager.shared.s("export.raycastJSON")
+            case .alfred: return LocalizationManager.shared.s("export.alfred")
             case .csv: return SnippetExporter.Format.csv.displayName
+            case .tsv: return LocalizationManager.shared.s("export.tsv")
             case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.displayName
             }
         }
@@ -65,7 +77,11 @@ enum LibraryExporter {
             case .json: return "json"
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.fileExtension
             case .espansoDirectory: return ""
+            case .textExpander: return SnippetExporter.Format.textExpander.fileExtension
+            case .raycastJSON: return SnippetExporter.Format.raycastJSON.fileExtension
+            case .alfred: return SnippetExporter.Format.alfred.fileExtension
             case .csv: return SnippetExporter.Format.csv.fileExtension
+            case .tsv: return SnippetExporter.Format.tsv.fileExtension
             case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.fileExtension
             }
         }
@@ -78,7 +94,11 @@ enum LibraryExporter {
             case .json: return LocalizationManager.shared.s("export.json.file")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.suggestedFileName
             case .espansoDirectory: return LocalizationManager.shared.s("export.espansoDirectory.file")
+            case .textExpander: return LocalizationManager.shared.s("export.textExpander.file")
+            case .raycastJSON: return LocalizationManager.shared.s("export.raycastJSON.file")
+            case .alfred: return LocalizationManager.shared.s("export.alfred.file")
             case .csv: return SnippetExporter.Format.csv.suggestedFileName
+            case .tsv: return LocalizationManager.shared.s("export.tsv.file")
             case .macOSTextReplacement: return SnippetExporter.Format.macOSTextReplacement.suggestedFileName
             }
         }
@@ -93,8 +113,33 @@ enum LibraryExporter {
             case .json: return .json
             case .espansoYAML: return UTType(filenameExtension: "yml") ?? .plainText
             case .espansoDirectory: return .folder
+            case .textExpander: return UTType(filenameExtension: "textexpander") ?? .xml
+            case .raycastJSON: return .json
+            case .alfred: return UTType(filenameExtension: "alfredsnippets") ?? .zip
             case .csv: return .commaSeparatedText
+            case .tsv: return .tabSeparatedText
             case .macOSTextReplacement: return .propertyList
+            }
+        }
+
+        var exporterFormat: SnippetExporter.Format? {
+            switch self {
+            case .devTypePackage, .devTypePackageZip, .devTypeArchive, .json:
+                return nil
+            case .espansoYAML, .espansoDirectory:
+                return .espansoYAML
+            case .textExpander:
+                return .textExpander
+            case .raycastJSON:
+                return .raycastJSON
+            case .alfred:
+                return .alfred
+            case .csv:
+                return .csv
+            case .tsv:
+                return .tsv
+            case .macOSTextReplacement:
+                return .macOSTextReplacement
             }
         }
     }
@@ -177,7 +222,7 @@ enum LibraryExporter {
             color: .secondaryLabelColor,
             wrapping: true
         )
-        noticeLabel.maximumNumberOfLines = 2
+        noticeLabel.maximumNumberOfLines = 4
         noticeLabel.isHidden = true
 
         let accessoryWidth: CGFloat = 440
@@ -501,8 +546,16 @@ enum LibraryExporter {
             try SnippetStore.exportLibraryData(groups: groups).write(to: url, options: .atomic)
         case .espansoYAML:
             try SnippetExporter.data(from: groups, format: .espansoYAML, options: options).write(to: url, options: .atomic)
+        case .textExpander:
+            try SnippetExporter.data(from: groups, format: .textExpander, options: options).write(to: url, options: .atomic)
+        case .raycastJSON:
+            try SnippetExporter.data(from: groups, format: .raycastJSON, options: options).write(to: url, options: .atomic)
+        case .alfred:
+            try SnippetExporter.data(from: groups, format: .alfred, options: options).write(to: url, options: .atomic)
         case .csv:
             try SnippetExporter.data(from: groups, format: .csv, options: options).write(to: url, options: .atomic)
+        case .tsv:
+            try SnippetExporter.data(from: groups, format: .tsv, options: options).write(to: url, options: .atomic)
         case .macOSTextReplacement:
             try SnippetExporter.data(from: groups, format: .macOSTextReplacement, options: options)
                 .write(to: url, options: .atomic)
@@ -545,14 +598,18 @@ enum LibraryExporter {
             !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil
                 || $0.caseModeOverride != nil || $0.ignoreGroupAffixes
         })
-        // CSV has one trigger column: aliases (which Espanso's `triggers:` list carries) are lost.
+        // CSV/TSV have one trigger column: aliases (which Espanso's `triggers:` list carries) are lost.
         let hasCSVOnlyOmissions = snippets.contains(where: {
             $0.propagateCase || $0.isMarkdownFormatted || !$0.triggerAliases.isEmpty
+        })
+        let hasCompetitorFlatOmissions = snippets.contains(where: {
+            $0.propagateCase || $0.isMarkdownFormatted
         })
         let hasMacOSTextReplacementOmissions = snippets.contains(where: {
             $0.propagateCase || $0.isMarkdownFormatted || $0.isRTFDFormatted
         })
 
+        let baseNotice: String?
         switch choice {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:
             return nil
@@ -565,16 +622,50 @@ enum LibraryExporter {
             }
             return hasImages ? loc.s("export.notice.jsonImages") : nil
         case .espansoYAML:
-            return (hasImages || hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoYAML") : nil
         case .espansoDirectory:
-            return (hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoDirectory") : nil
+            baseNotice = (hasRichText || hasDevTypeOnlyFields) ? loc.s("export.notice.espansoDirectory") : nil
+        case .textExpander:
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields || snippets.contains(where: \.isMarkdownFormatted))
+                ? loc.s("export.notice.textExpander")
+                : nil
+        case .raycastJSON:
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields || hasCompetitorFlatOmissions)
+                ? loc.s("export.notice.raycastJSON")
+                : nil
+        case .alfred:
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields || hasCompetitorFlatOmissions)
+                ? loc.s("export.notice.alfred")
+                : nil
         case .csv:
-            return (hasImages || hasRichText || hasDevTypeOnlyFields || hasCSVOnlyOmissions) ? loc.s("export.notice.csv") : nil
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields || hasCSVOnlyOmissions)
+                ? loc.s("export.notice.csv")
+                : nil
+        case .tsv:
+            baseNotice = (hasImages || hasRichText || hasDevTypeOnlyFields || hasCSVOnlyOmissions)
+                ? loc.s("export.notice.tsv")
+                : nil
         case .macOSTextReplacement:
-            return (hasImages || hasDevTypeOnlyFields || hasMacOSTextReplacementOmissions)
+            baseNotice = (hasImages || hasDevTypeOnlyFields || hasMacOSTextReplacementOmissions)
                 ? loc.s("export.notice.macOSTextReplacement")
                 : nil
         }
+
+        let macroNotice: String?
+        if let exportFormat = choice.exporterFormat {
+            let diagnostics = SnippetExporter.inspectDiagnostics(from: groups, format: exportFormat)
+            if diagnostics.hasMacroLosses {
+                let macroList = diagnostics.uniqueUntranslatableMacros.joined(separator: ", ")
+                macroNotice = loc.s("export.notice.untranslatableMacros", macroList)
+            } else {
+                macroNotice = nil
+            }
+        } else {
+            macroNotice = nil
+        }
+
+        let parts = [baseNotice, macroNotice].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     enum ExportError: Error, Equatable {

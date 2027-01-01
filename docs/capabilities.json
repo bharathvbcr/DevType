@@ -165,7 +165,7 @@
     ]
   },
   "exporters": {
-    "count": 8,
+    "count": 12,
     "formats": [
       {
         "id": "devTypePackage",
@@ -192,8 +192,24 @@
         "name": "Espanso Folder"
       },
       {
+        "id": "textExpander",
+        "name": "TextExpander"
+      },
+      {
+        "id": "raycastJSON",
+        "name": "Raycast JSON"
+      },
+      {
+        "id": "alfred",
+        "name": "Alfred"
+      },
+      {
         "id": "csv",
         "name": "CSV"
+      },
+      {
+        "id": "tsv",
+        "name": "TSV"
       },
       {
         "id": "macOSTextReplacement",

@@ -27,6 +27,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
     private let loc: LocalizationManager
     private let coordinator: SecretVaultOperationCoordinator
     private let settingsOpener: SystemSettingsPaneOpener
+    private let lockdownCoordinator: SecretSessionLockdownCoordinator
     private let onOpenPreferences: () -> Void
     private let onDismiss: (_ handoffToAnotherWindow: Bool) -> Void
 
@@ -107,6 +108,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         defaults: UserDefaults = .standard,
         loc: LocalizationManager = .shared,
         settingsOpener: SystemSettingsPaneOpener = .shared,
+        lockdownCoordinator: SecretSessionLockdownCoordinator? = nil,
         onOpenPreferences: @escaping () -> Void,
         onDismiss: @escaping (_ handoffToAnotherWindow: Bool) -> Void
     ) {
@@ -115,6 +117,13 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
         self.defaults = defaults
         self.loc = loc
         self.settingsOpener = settingsOpener
+        if let lockdownCoordinator {
+            self.lockdownCoordinator = lockdownCoordinator
+        } else if biometricGate === BiometricGate.shared {
+            self.lockdownCoordinator = .shared
+        } else {
+            self.lockdownCoordinator = SecretSessionLockdownCoordinator(biometricGate: biometricGate)
+        }
         self.onOpenPreferences = onOpenPreferences
         self.onDismiss = onDismiss
         super.init()
@@ -296,7 +305,7 @@ final class SecretProtectionPopoverController: AccessiblePanelController {
     }
 
     @objc private func lockNowTapped() {
-        SecretVaultOperationCoordinator.lockSecretsNow(gate: biometricGate)
+        lockdownCoordinator.lock(.manualLock)
         onDismiss(false)
     }
 

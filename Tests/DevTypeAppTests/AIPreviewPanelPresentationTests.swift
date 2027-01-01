@@ -1242,6 +1242,199 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         )
         XCTAssertTrue(try button(action: "toggleLayoutModeTapped", in: panel).isEnabled)
     }
+
+    func testCompactHeaderReleasesPopupsTrailingConstraintAndUsesFullHeaderWidth() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        LocalizationManager.shared.language = .en
+
+        let panel = try present("short **bold** phrase", kind: .removeMarkdown)
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        XCTAssertEqual(
+            AIPreviewPanel.isCompactHeaderTrailingConstraintActiveForTesting,
+            true,
+            "Compact mode must pin headerText trailing to root instead of hidden popupsStack"
+        )
+
+        let (tonePopup, _) = try popups(in: panel)
+        let popupsStack = try XCTUnwrap(tonePopup.superview)
+        let root = try XCTUnwrap(popupsStack.superview)
+        let headerText = try XCTUnwrap(
+            root.subviews.compactMap { $0 as? NSStackView }.first { $0.orientation == .vertical }
+        )
+
+        XCTAssertTrue(popupsStack.isHidden)
+        let headerFrame = headerText.convert(headerText.bounds, to: content)
+        let popupsFrame = popupsStack.convert(popupsStack.bounds, to: content)
+        XCTAssertGreaterThan(
+            headerFrame.maxX,
+            popupsFrame.minX,
+            "Compact headerText must be able to occupy horizontal space freed by hiding popupsStack"
+        )
+        XCTAssertLessThanOrEqual(
+            headerFrame.maxX,
+            content.bounds.width - 18 + 1,
+            "Compact headerText must stay within the right panel margin"
+        )
+
+        AIPreviewPanel.setLayoutModeForTesting(.expanded)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .expanded)
+        XCTAssertEqual(
+            AIPreviewPanel.isCompactHeaderTrailingConstraintActiveForTesting,
+            false,
+            "Expanded mode must re-pin headerText trailing to popupsStack"
+        )
+        XCTAssertFalse(popupsStack.isHidden)
+        let expandedHeaderFrame = headerText.convert(headerText.bounds, to: content)
+        let expandedPopupsFrame = popupsStack.convert(popupsStack.bounds, to: content)
+        XCTAssertLessThanOrEqual(
+            expandedHeaderFrame.maxX,
+            expandedPopupsFrame.minX - 8 + 1,
+            "Expanded headerText must not overlap visible popupsStack"
+        )
+    }
+
+    func testCompactHeightAccommodatesDiffSpeechBarAndErrorLabelUnderScaledText() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        LocalizationManager.shared.language = .en
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale))
+
+        let speechController = VoiceSpeechController(
+            coordinator: .shared,
+            hudProvider: { nil },
+            isEnabledProvider: { true }
+        )
+        var capturedPartial: (@Sendable (String?) -> Void)?
+        var capturedCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "The quick brown fox jumps over the lazy dog",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                capturedPartial = onPartial
+                capturedCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            },
+            speechController: speechController
+        )
+
+        let panel = try openPanel()
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+
+        capturedPartial?("The fast red fox leaps over the sleepy dog")
+        runMainLoop(for: 0.05)
+        capturedCompletion?(.failure(.exceededContextWindowSize))
+        runMainLoop(for: 0.05)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        let speechBar = try XCTUnwrap(AIPreviewPanel.activeSpeechControlBar)
+        XCTAssertFalse(speechBar.isHidden, "Read Aloud bar must be visible for partialFailure with result text")
+
+        let expectedError = AITransformFlow.localizedError(.exceededContextWindowSize, loc: LocalizationManager.shared)
+        let visibleErrors = descendants(of: content).compactMap { $0 as? NSTextField }
+            .filter { !$0.isHidden && $0.stringValue == expectedError }
+        XCTAssertEqual(visibleErrors.count, 1, "partialFailure errorLabel must be visible in compact mode")
+
+        let heightBeforeDiff = content.frame.height
+        let diffButton = try button(action: "diffTapped", in: panel)
+        XCTAssertTrue(diffButton.isEnabled)
+        diffButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        let diffList = try XCTUnwrap(visibleDiffList(in: content))
+        XCTAssertGreaterThan(
+            content.frame.height,
+            heightBeforeDiff,
+            "Enabling Diff in compact mode must recalculate and increase panel height"
+        )
+        let scaledMaxHeight = ceil(AIPreviewPanel.compactFittingPolicy.maxHeight * ThemeSnapshot.maximumTextScale)
+        XCTAssertLessThanOrEqual(
+            content.frame.height,
+            scaledMaxHeight + 1,
+            "Compact height must stay within scaled compactFittingPolicy.maxHeight"
+        )
+        XCTAssertGreaterThanOrEqual(
+            diffList.frame.height,
+            44,
+            "Compact diff viewport must remain readable when Diff, Read Aloud, and errorLabel are all visible at 1.5x"
+        )
+
+        // Compact height must still clamp to visibleFrame on smaller displays.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 420)
+        diffButton.performClick(nil)
+        diffButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            content.frame.height,
+            420 - AIPreviewPanel.compactFittingPolicy.screenInset + 1,
+            "Compact height must clamp against visibleFrame on small displays"
+        )
+    }
+
+    func testAutoExpandAnnouncesExpandedToVoiceOverOnceDuringStreaming() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        var announcements: [String] = []
+        var capturedPartial: (@Sendable (String?) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "make this short sentence clearer",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, onPartial, _, _ in
+                capturedPartial = onPartial
+                return AITransformDiscardHandle.unattached()
+            },
+            onAnnouncement: { message, _ in announcements.append(message) }
+        )
+
+        _ = try openPanel()
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+
+        capturedPartial?("Make this sentence clearer.")
+        runMainLoop(for: 0.05)
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .compact)
+        XCTAssertFalse(
+            announcements.contains(loc.s("ai.preview.announce.expanded")),
+            "Short compact partials must not announce expansion"
+        )
+
+        capturedPartial?("First line of rewritten text.\nSecond line triggers automatic expansion.")
+        runMainLoop(for: 0.05)
+        XCTAssertEqual(AIPreviewPanel.activeLayoutModeForTesting, .expanded)
+        XCTAssertEqual(
+            announcements.filter { $0 == loc.s("ai.preview.announce.expanded") }.count,
+            1,
+            "Automatic compact-to-expanded transition must announce expansion to VoiceOver"
+        )
+
+        capturedPartial?("First line of rewritten text.\nSecond line triggers automatic expansion.\nThird streamed line.")
+        runMainLoop(for: 0.05)
+        XCTAssertEqual(
+            announcements.filter { $0 == loc.s("ai.preview.announce.expanded") }.count,
+            1,
+            "Subsequent streamed chunks must not repeat the expansion announcement"
+        )
+    }
 }
 
 private actor PreviewStaleProbeGate {
