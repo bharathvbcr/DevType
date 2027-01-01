@@ -17,10 +17,26 @@ TREND_COLUMNS: tuple[tuple[str, str], ...] = (
     ("markdown.large_doc_preview", "Large Preview (ms)"),
     ("markdown.large_doc_preview_html", "Large HTML (ms)"),
     ("markdown.rich_doc_preview_html", "Rich GFM HTML (ms)"),
-    ("markdown.docs_corpus_preview_html_42", "Docs Corpus HTML (ms)"),
+    ("markdown.docs_corpus_preview_html", "Docs Corpus HTML (ms)"),
     ("markdown.webview_mermaid_preview_render", "Mermaid 1x (ms)"),
     ("markdown.webview_mermaid_multi_diagram_render", "Mermaid 4x (ms)"),
 )
+
+# Legacy metric IDs preserved for historical snapshots on the benchmark-history branch.
+LEGACY_METRIC_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "markdown.docs_corpus_preview_html": ("markdown.docs_corpus_preview_html_42",),
+}
+
+
+def _lookup_metric(metrics: dict[str, Any] | None, metric_id: str) -> float | None:
+    if not isinstance(metrics, dict):
+        return None
+    if metric_id in metrics:
+        return metrics.get(metric_id)
+    for legacy_id in LEGACY_METRIC_FALLBACKS.get(metric_id, ()):
+        if legacy_id in metrics:
+            return metrics.get(legacy_id)
+    return None
 
 
 def _safe_slug(value: str, fallback: str) -> str:
@@ -87,8 +103,8 @@ def render_trend_markdown(entries: list[dict[str, Any]], max_rows: int = 10) -> 
         sha = str(entry.get("gitSHA") or "local")[:7]
         cells = [f"`{ts}`", f"`{sha}`"]
         for metric_id, _ in TREND_COLUMNS:
-            cur_val = cur_metrics.get(metric_id)
-            prev_val = prev_metrics.get(metric_id) if isinstance(prev_metrics, dict) else None
+            cur_val = _lookup_metric(cur_metrics, metric_id)
+            prev_val = _lookup_metric(prev_metrics, metric_id)
             cells.append(_format_ms_with_delta(cur_val, prev_val))
         lines.append("| " + " | ".join(cells) + " |")
 

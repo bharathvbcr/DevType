@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = ROOT / "docs" / "benchmarks" / "release-baseline.json"
-HOSTED_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "hosted-macos-26-baseline.json"
+HOSTED_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "hosted-ci-baseline.json"
 LIVE_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "live-expansion-baseline.json"
 CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
 RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
@@ -706,7 +706,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertNotIn("run-benchmarks", pr_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", pr_body)
         self.assertIn("--tier pr", pr_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", pr_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", pr_body)
         self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', pr_body)
         self.assertIn("--strict-new", pr_body)
         self.assertIn("--max-retries 1", pr_body)
@@ -724,14 +724,15 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )
         self.assertIn("--tier full", full_body)
         self.assertNotIn("--compare-base-ref", full_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", full_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", full_body)
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
 
     def test_blocking_markdown_benchmark_job_and_history_archiving_in_ci(self) -> None:
-        # The Markdown gate is blocking (no continue-on-error: true) and enforces
-        # --forbid-provisional; benchmark-markdown-history archives main pushes with
-        # continue-on-error: true bookkeeping.
+        # The Markdown gate is blocking (no continue-on-error: true), uses paired PR
+        # comparison on pull_request events, and enforces --forbid-provisional;
+        # benchmark-markdown-history archives main pushes and workflow_dispatch without
+        # masking push failures via continue-on-error: true.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split(
             "\n  benchmark-markdown-history:\n", 1
@@ -746,7 +747,10 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", md_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", md_body)
         self.assertIn("--tier markdown", md_body)
-        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-ci-baseline.json", md_body)
+        self.assertIn('--compare-base-ref "${{ github.event.pull_request.base.sha }}"', md_body)
+        self.assertIn("if: github.event_name == 'pull_request'", md_body)
+        self.assertIn("if: github.event_name != 'pull_request'", md_body)
         self.assertIn("--output .build/benchmark-report-markdown.json", md_body)
         self.assertIn("--strict-new", md_body)
         self.assertIn("--forbid-provisional", md_body)
@@ -757,9 +761,14 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         )[0]
         hist_header = hist_body.split("\n    steps:\n", 1)[0]
         self.assertIn("needs: [benchmark-markdown]", hist_header)
-        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", hist_header)
-        self.assertIn("continue-on-error: true", hist_header)
+        self.assertIn("github.ref == 'refs/heads/main'", hist_header)
+        self.assertIn("github.event_name == 'workflow_dispatch'", hist_header)
+        self.assertIn("github.event_name == 'push'", hist_header)
+        self.assertNotIn("continue-on-error: true", hist_header)
         self.assertIn("contents: write", hist_header)
+        self.assertIn("id: checkout_history", hist_body)
+        self.assertIn("CHECKOUT_HISTORY_OUTCOME: ${{ steps.checkout_history.outcome }}", hist_body)
+        self.assertIn('rm -rf "${HIST_DIR}"', hist_body)
         self.assertIn("Scripts/publish-markdown-benchmark-history.py", hist_body)
         self.assertIn("benchmark-history", hist_body)
 
@@ -774,8 +783,8 @@ class HostedBenchmarkJobTests(unittest.TestCase):
             "markdown.large_doc_preview",
             "markdown.large_doc_preview_html",
             "markdown.rich_doc_preview_html",
-            "markdown.docs_corpus_preview_41",
-            "markdown.docs_corpus_preview_html_42",
+            "markdown.docs_corpus_preview",
+            "markdown.docs_corpus_preview_html",
             "markdown.webview_mermaid_preview_render",
             "markdown.webview_mermaid_multi_diagram_render",
         )
@@ -2677,7 +2686,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             "Package.swift",
             "Scripts/run-benchmarks.sh",
             "Sources/ExpanderEngine/Models/SnippetModel.swift",
-            "docs/benchmarks/hosted-macos-26-baseline.json",
+            "docs/benchmarks/hosted-ci-baseline.json",
             ".github/workflows/ci.yml",
         ):
             shared = router.route_paths([shared_path])

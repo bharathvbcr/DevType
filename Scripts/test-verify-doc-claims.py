@@ -628,7 +628,7 @@ class DocClaimsTests(unittest.TestCase):
             f"{coe_line}"
             f"    if: {pr_if}\n"
             "    steps:\n"
-            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json{pr_compare}\n"
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-ci-baseline.json{pr_compare}\n"
             "  benchmark:\n"
             "    runs-on: macos-26\n"
             f"{full_coe_line}"
@@ -636,7 +636,7 @@ class DocClaimsTests(unittest.TestCase):
             "      github.event_name == 'workflow_call' ||\n"
             "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
             "    steps:\n"
-            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json{full_compare}\n",
+            f"      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-ci-baseline.json{full_compare}\n",
             encoding="utf-8",
         )
         provenance = (
@@ -673,7 +673,7 @@ class DocClaimsTests(unittest.TestCase):
             "calibration": calibration,
             "metrics": {"audit.b6_clip_window": metric_entry},
         }
-        (self.repo / "docs/benchmarks/hosted-macos-26-baseline.json").write_text(
+        (self.repo / "docs/benchmarks/hosted-ci-baseline.json").write_text(
             json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
         )
         if provisional_release:
@@ -783,13 +783,14 @@ class DocClaimsTests(unittest.TestCase):
             "      - run: >-\n"
             "          python3 ./Scripts/run-benchmark-gate.py\n"
             "          --tier markdown\n"
-            "          --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            "          --baseline docs/benchmarks/hosted-ci-baseline.json\n"
+            '          --compare-base-ref "${{ github.event.pull_request.base.sha }}"\n'
             "          --forbid-provisional\n"
         )
         history_job = (
             "  benchmark-markdown-history:\n"
             "    needs: [benchmark-markdown]\n"
-            "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"
+            "    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')\n"
             "    runs-on: ubuntu-latest\n"
             "{hist_coe}"
             "    steps:\n"
@@ -805,7 +806,7 @@ class DocClaimsTests(unittest.TestCase):
             coe: bool,
             documented_advisory: bool = False,
             include_history: bool = True,
-            history_coe: bool = True,
+            history_coe: bool = False,
             provisional_markdown_metric: bool = False,
         ) -> list[str]:
             self._write_benchmark_parity_fixture(
@@ -830,7 +831,7 @@ class DocClaimsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             if provisional_markdown_metric:
-                baseline_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+                baseline_path = self.repo / "docs/benchmarks/hosted-ci-baseline.json"
                 doc = json.loads(baseline_path.read_text(encoding="utf-8"))
                 doc["metrics"]["markdown.large_doc_preview_html"] = {
                     "suite": "MarkdownCompilerBenchmarkTests",
@@ -843,7 +844,7 @@ class DocClaimsTests(unittest.TestCase):
                 baseline_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
             return VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
 
-        # Blocking benchmark-markdown + continue-on-error history archiving passes.
+        # Blocking paired benchmark-markdown + visible history archiving (no continue-on-error) passes.
         self.assertEqual(write(coe=False), [])
 
         # Re-adding continue-on-error: true to benchmark-markdown must fail.
@@ -867,11 +868,11 @@ class DocClaimsTests(unittest.TestCase):
             prov_md,
         )
 
-        # History job without continue-on-error: true must fail.
-        blocking_hist = write(coe=False, history_coe=False)
+        # Re-adding job-level continue-on-error: true to history archiving must fail.
+        masked_hist = write(coe=False, history_coe=True)
         self.assertTrue(
-            any("'benchmark-markdown-history' lacks continue-on-error: true" in e for e in blocking_hist),
-            blocking_hist,
+            any("'benchmark-markdown-history' sets continue-on-error: true" in e for e in masked_hist),
+            masked_hist,
         )
 
     def test_advisory_benchmark_docs_enforce_blocking_benchmark_markdown_job(self):
@@ -887,7 +888,7 @@ class DocClaimsTests(unittest.TestCase):
             "    runs-on: macos-26\n"
             "    if: github.event_name == 'pull_request'\n"
             "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier markdown --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier markdown --baseline docs/benchmarks/hosted-ci-baseline.json\n"
         )
         ci_path.write_text(base_ci + blocking_md, encoding="utf-8")
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
@@ -1156,7 +1157,7 @@ class DocClaimsTests(unittest.TestCase):
             'EXTENDED_SUITES = ("VoiceStreamingBenchmarkTests",)\n',
             encoding="utf-8",
         )
-        hosted_path = self.repo / "docs/benchmarks/hosted-macos-26-baseline.json"
+        hosted_path = self.repo / "docs/benchmarks/hosted-ci-baseline.json"
         hosted_doc = json.loads(hosted_path.read_text(encoding="utf-8"))
         hosted_doc["metrics"]["voice.streaming_partial"] = {
             "suite": "VoiceStreamingBenchmarkTests",
@@ -1187,7 +1188,7 @@ class DocClaimsTests(unittest.TestCase):
             + "    runs-on: macos-26\n"
             + "    if: github.event_name == 'pull_request'\n"
             + "    steps:\n"
-            + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-macos-26-baseline.json --compare-base-ref base\n"
+            + "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --suites \"${ROUTED}\" --baseline docs/benchmarks/hosted-ci-baseline.json --compare-base-ref base\n"
             + "  benchmark-pr-extended-gate:\n"
             + "    needs: [benchmark-pr-filter, benchmark-pr-extended]\n"
             + "    if: always() && github.event_name == 'pull_request'\n"

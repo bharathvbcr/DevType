@@ -450,14 +450,14 @@
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=10.0 ms, noise_floor=0.5 ms)"
     },
-    "markdown.docs_corpus_preview_41": {
+    "markdown.docs_corpus_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 59.0,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 0.5,
       "provenance": "Measured 2026-12-15 on local Apple Silicon (DevTypeBenchmarkTests pure-release, baseline=59.0 ms, noise_floor=0.5 ms)"
     },
-    "markdown.docs_corpus_preview_html_42": {
+    "markdown.docs_corpus_preview_html": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 50.0,
       "ceiling_ms": 2000.0,

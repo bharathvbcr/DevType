@@ -55,12 +55,12 @@ def _sample_report(sha: str, ts: str, scale: float = 1.0) -> dict:
                 "measured_ms": round(70.0 * scale, 2),
                 "ceiling_ms": 400.0,
             },
-            "markdown.docs_corpus_preview_41": {
+            "markdown.docs_corpus_preview": {
                 "suite": "MarkdownCompilerBenchmarkTests",
                 "measured_ms": round(280.0 * scale, 2),
                 "ceiling_ms": 2000.0,
             },
-            "markdown.docs_corpus_preview_html_42": {
+            "markdown.docs_corpus_preview_html": {
                 "suite": "MarkdownCompilerBenchmarkTests",
                 "measured_ms": round(220.0 * scale, 2),
                 "ceiling_ms": 2000.0,
@@ -117,7 +117,55 @@ class PublishMarkdownBenchmarkHistoryTests(unittest.TestCase):
             self.assertIn("`1111111`", rendered)
             self.assertIn("`2222222`", rendered)
             self.assertIn("77.00 (+10.0%)", rendered)
+            self.assertIn("242.00 (+10.0%)", rendered)
             self.assertIn("880.00 (+10.0%)", rendered)
+
+    def test_renders_continuous_trend_across_legacy_and_canonical_docs_corpus_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history_dir = root / "benchmark-history"
+            history_dir.mkdir(parents=True, exist_ok=True)
+            summary_md = root / "summary.md"
+
+            # Seed history.json with a legacy snapshot using the pre-canonical _42 metric ID.
+            legacy_key = MOD.LEGACY_METRIC_FALLBACKS["markdown.docs_corpus_preview_html"][0]
+            legacy_entry = {
+                "generatedAtISO8601": "2026-12-27T00:19:00Z",
+                "gitSHA": "ec8f7911abcd",
+                "configuration": "release",
+                "tier": "markdown",
+                "executedTests": 8,
+                "metrics": {
+                    "markdown.single_doc_compile": 0.70,
+                    "markdown.large_doc_preview": 20.0,
+                    "markdown.large_doc_preview_html": 15.0,
+                    "markdown.rich_doc_preview_html": 12.0,
+                    legacy_key: 200.0,
+                    "markdown.webview_mermaid_preview_render": 25.0,
+                    "markdown.webview_mermaid_multi_diagram_render": 90.0,
+                },
+                "retriedMetrics": [],
+            }
+            (history_dir / "history.json").write_text(
+                json.dumps({"schemaVersion": 1, "entries": [legacy_entry]}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            # Append a new snapshot using the canonical markdown.docs_corpus_preview_html ID.
+            r_new = root / "r_new.json"
+            r_new.write_text(
+                json.dumps(_sample_report("3333333cccc", "2026-12-31T10:00:00Z", scale=1.0)),
+                encoding="utf-8",
+            )
+            _, entries = MOD.publish_history(r_new, history_dir, summary_out=summary_md)
+            self.assertEqual(len(entries), 2)
+
+            rendered = summary_md.read_text(encoding="utf-8")
+            self.assertIn("`ec8f791`", rendered)
+            self.assertIn("`3333333`", rendered)
+            self.assertIn("| 200.00 |", rendered)
+            self.assertIn("| 220.00 (+10.0%) |", rendered)
+            self.assertNotIn("n/a", rendered)
 
     def test_cli_returns_nonzero_when_report_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
