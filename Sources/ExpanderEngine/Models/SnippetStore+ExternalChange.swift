@@ -206,7 +206,10 @@ extension SnippetStore {
             RichTextDocumentStore.shared.prefetchReferencedPackages(in: reloadedGroups)
         }
 
-        let merged = _mountCoordinator.map { reloadedGroups + $0.mountedGroups() } ?? reloadedGroups
+        let merged = reloadedGroups + Self.secondaryGroups(
+            mountCoordinator: _mountCoordinator,
+            subscriptionManager: _remoteSubscriptionManager
+        )
         let flat = Self.expandableSnippets(in: merged)
         // `self` is only needed to prove the store is still alive — all listener tables were
         // already copied out above, so nothing here reads through it.

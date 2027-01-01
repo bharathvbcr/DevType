@@ -20,6 +20,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var mountCoordinatorObserverToken: UUID?
     private var mountRowActionTargets: [NSObject] = []
     private let mountedFoldersListStack = NSStackView()
+    private var remoteSubscriptionObserverToken: UUID?
+    private var subscriptionRowActionTargets: [NSObject] = []
+    private let remoteSubscriptionsListStack = NSStackView()
+    private var refreshAllSubscriptionsButton: CapsuleButton?
     let restoreProgressRow: AsyncProgressRowView
 
     private let settingsOpener: SystemSettingsPaneOpener
@@ -191,6 +195,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 self.refreshMountedFoldersList()
                 self.rescanConflicts()
             }
+        remoteSubscriptionObserverToken = (store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared)
+            .addChangeListener { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.isViewLoaded else { return }
+                    self.refreshRemoteSubscriptionsList()
+                    self.rescanConflicts()
+                }
+            }
     }
 
     @available(*, unavailable)
@@ -200,6 +212,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         if let mountCoordinatorObserverToken {
             (store.mountCoordinator ?? LibraryMountCoordinator.shared)
                 .removeChangeListener(token: mountCoordinatorObserverToken)
+        }
+        if let remoteSubscriptionObserverToken {
+            (store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared)
+                .removeChangeListener(token: remoteSubscriptionObserverToken)
         }
         if let vaultStateObserverToken {
             vaultCoordinator.removeStateObserver(vaultStateObserverToken)
@@ -316,6 +332,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
         let mountedCard = buildMountedFoldersCard()
+        let remoteSubscriptionsCard = buildRemoteSubscriptionsCard()
 
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
@@ -386,9 +403,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(mountedCard)
+        stack.addArrangedSubview(remoteSubscriptionsCard)
         stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, mountedCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, remoteSubscriptionsCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
@@ -400,6 +418,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
         refreshMountedFoldersList()
+        refreshRemoteSubscriptionsList()
         refreshTriggerConflicts(announceResult: false)
     }
 
@@ -706,6 +725,426 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         } catch {
             DevTypeAlert.warn(
                 title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
+    }
+
+    // MARK: - URL Subscriptions
+
+    private var activeRemoteSubscriptionManager: RemoteSubscriptionManager {
+        store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared
+    }
+
+    private func buildRemoteSubscriptionsCard() -> NSView {
+        let card = makeCard(title: loc.s("prefs.subscriptions.card"), symbol: "globe")
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        remoteSubscriptionsListStack.orientation = .vertical
+        remoteSubscriptionsListStack.alignment = .leading
+        remoteSubscriptionsListStack.spacing = 10
+        remoteSubscriptionsListStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let addURLButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.add"),
+            symbol: "plus.circle",
+            style: .primary,
+            target: self,
+            action: #selector(addSubscriptionURLClicked)
+        )
+        let refreshAllButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.refreshAll"),
+            symbol: "arrow.clockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(refreshAllSubscriptionsClicked)
+        )
+        refreshAllSubscriptionsButton = refreshAllButton
+
+        let actionsRow = NSStackView(views: [addURLButton, refreshAllButton])
+        actionsRow.orientation = .horizontal
+        actionsRow.alignment = .centerY
+        actionsRow.spacing = 8
+        actionsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(card, views: [note, remoteSubscriptionsListStack, actionsRow])
+        refreshRemoteSubscriptionsList()
+        return card
+    }
+
+    private func refreshRemoteSubscriptionsList() {
+        subscriptionRowActionTargets.removeAll()
+        for subview in remoteSubscriptionsListStack.arrangedSubviews {
+            remoteSubscriptionsListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let states = activeRemoteSubscriptionManager.subscriptionStates()
+        refreshAllSubscriptionsButton?.isHidden = states.isEmpty
+
+        if states.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.subscriptions.empty"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            remoteSubscriptionsListStack.addArrangedSubview(emptyLabel)
+            return
+        }
+
+        for state in states {
+            let rowView = makeRemoteSubscriptionRow(for: state)
+            remoteSubscriptionsListStack.addArrangedSubview(rowView)
+            rowView.widthAnchor.constraint(equalTo: remoteSubscriptionsListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeRemoteSubscriptionRow(for state: RemoteSubscriptionState) -> NSView {
+        let record = state.record
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            border: { DevTypeTheme.cardBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let rowStack = NSStackView()
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 6
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
+        ])
+
+        let nameLabel = DevTypeTheme.makeLabel(
+            record.displayName,
+            style: .callout,
+            weight: .semibold,
+            color: record.isEnabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
+        )
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        var headerViews: [NSView] = [nameLabel]
+        if let sourceKind = record.sourceKind {
+            let formatBadge = PillBadgeView(
+                text: sourceKind.displayLabel,
+                tint: DevTypeTheme.accent,
+                style: .micro,
+                weight: .semibold
+            )
+            headerViews.append(formatBadge)
+        }
+
+        let (statusText, statusTint) = subscriptionStatusPresentation(for: state)
+        let statusBadge = PillBadgeView(
+            text: statusText,
+            tint: statusTint,
+            style: .micro,
+            weight: .semibold
+        )
+        headerViews.append(statusBadge)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerViews.append(spacer)
+
+        let enableTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let toggle = sender as? NSSwitch else { return }
+            self.setSubscriptionEnabled(toggle.state == .on, for: id)
+        }
+        subscriptionRowActionTargets.append(enableTarget)
+        let enableSwitch = NSSwitch()
+        enableSwitch.controlSize = .small
+        enableSwitch.state = record.isEnabled ? .on : .off
+        enableSwitch.target = enableTarget
+        enableSwitch.action = #selector(MountRowActionTarget.invoke(_:))
+        enableSwitch.setAccessibilityLabel(loc.s("prefs.subscriptions.enable.ax", record.displayName))
+        headerViews.append(enableSwitch)
+
+        let headerRow = NSStackView(views: headerViews)
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+
+        let urlLabel = DevTypeTheme.makeLabel(
+            record.urlString,
+            style: .micro,
+            family: .monospaced,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(urlLabel)
+
+        let detailText: String
+        let detailColor: NSColor
+        if let errorText = record.lastError, !errorText.isEmpty {
+            if state.hasCachedSnapshot {
+                detailText = loc.s("prefs.subscriptions.errorWithCache", errorText)
+            } else {
+                detailText = errorText
+            }
+            detailColor = DevTypeTheme.statusOrange
+        } else {
+            detailText = loc.s("prefs.mounts.counts", state.groupCount, state.snippetCount)
+            detailColor = DevTypeTheme.textSecondary
+        }
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .micro,
+            color: detailColor,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(detailLabel)
+
+        let intervalPopup = DevTypeTheme.makePopUpButton()
+        let intervals = RemoteSubscriptionRefreshInterval.allCases
+        for (index, interval) in intervals.enumerated() {
+            intervalPopup.addItem(withTitle: loc.s(interval.localizationKey))
+            intervalPopup.item(at: index)?.tag = index
+        }
+        if let selectedIndex = intervals.firstIndex(of: record.refreshInterval) {
+            intervalPopup.selectItem(withTag: selectedIndex)
+        }
+        let intervalTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let popup = sender as? NSPopUpButton else { return }
+            let idx = popup.selectedTag()
+            guard intervals.indices.contains(idx) else { return }
+            self.setSubscriptionRefreshInterval(intervals[idx], for: id)
+        }
+        subscriptionRowActionTargets.append(intervalTarget)
+        intervalPopup.target = intervalTarget
+        intervalPopup.action = #selector(MountRowActionTarget.invoke(_:))
+
+        let refreshTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.refreshSubscription(id: id)
+        }
+        subscriptionRowActionTargets.append(refreshTarget)
+        let refreshButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.refreshNow"),
+            symbol: "arrow.clockwise",
+            style: .secondary,
+            target: refreshTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+        refreshButton.isEnabled = !state.isRefreshing
+
+        let unsubscribeTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.unsubscribeRemote(id: id)
+        }
+        subscriptionRowActionTargets.append(unsubscribeTarget)
+        let unsubscribeButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.unsubscribe"),
+            symbol: "trash",
+            style: .destructive,
+            target: unsubscribeTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+
+        let controlsRow = NSStackView(views: [intervalPopup, refreshButton, unsubscribeButton])
+        controlsRow.orientation = .horizontal
+        controlsRow.alignment = .centerY
+        controlsRow.spacing = 8
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(controlsRow)
+
+        return container
+    }
+
+    private func subscriptionStatusPresentation(for state: RemoteSubscriptionState) -> (String, NSColor) {
+        if state.isRefreshing {
+            return (loc.s("prefs.subscriptions.status.syncing"), DevTypeTheme.accent)
+        }
+        if !state.record.isEnabled {
+            return (loc.s("mount.status.disabled"), DevTypeTheme.statusGray)
+        }
+        switch state.record.syncStatus {
+        case .synced, .notModified:
+            return (loc.s("mount.status.live"), DevTypeTheme.statusGreen)
+        case .pending:
+            return (loc.s("prefs.subscriptions.status.syncing"), DevTypeTheme.accent)
+        case .failed:
+            return (loc.s("mount.status.error"), DevTypeTheme.statusOrange)
+        }
+    }
+
+    @objc private func addSubscriptionURLClicked() {
+        let alert = NSAlert()
+        alert.messageText = loc.s("prefs.subscriptions.add.title")
+        alert.informativeText = loc.s("prefs.subscriptions.add.message")
+        alert.addButton(withTitle: loc.s("prefs.subscriptions.add.confirm"))
+        alert.addButton(withTitle: loc.s("common.cancel"))
+
+        let urlField = NSTextField()
+        urlField.placeholderString = "https://example.com/snippets.json"
+        urlField.translatesAutoresizingMaskIntoConstraints = false
+
+        let nameField = NSTextField()
+        nameField.placeholderString = loc.s("prefs.subscriptions.add.namePlaceholder")
+        nameField.translatesAutoresizingMaskIntoConstraints = false
+
+        let intervals = RemoteSubscriptionRefreshInterval.allCases
+        let intervalPopup = DevTypeTheme.makePopUpButton()
+        for (index, interval) in intervals.enumerated() {
+            intervalPopup.addItem(withTitle: loc.s(interval.localizationKey))
+            intervalPopup.item(at: index)?.tag = index
+        }
+        if let dailyIndex = intervals.firstIndex(of: .daily) {
+            intervalPopup.selectItem(withTag: dailyIndex)
+        }
+
+        let urlLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.urlLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let nameLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.nameLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let intervalLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.intervalLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+
+        let accessory = NSStackView(views: [
+            urlLabel,
+            urlField,
+            nameLabel,
+            nameField,
+            intervalLabel,
+            intervalPopup
+        ])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 6
+        accessory.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            accessory.widthAnchor.constraint(equalToConstant: 360),
+            urlField.widthAnchor.constraint(equalTo: accessory.widthAnchor),
+            nameField.widthAnchor.constraint(equalTo: accessory.widthAnchor)
+        ])
+        accessory.layoutSubtreeIfNeeded()
+        accessory.frame = NSRect(origin: .zero, size: accessory.fittingSize)
+        alert.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            let rawURL = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let idx = intervalPopup.selectedTag()
+            let interval = intervals.indices.contains(idx) ? intervals[idx] : .daily
+
+            if case .failure(let error) = RemoteSubscriptionURLValidator.validate(rawURL) {
+                DevTypeAlert.warn(
+                    title: self.loc.s("prefs.subscriptions.add.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+                return
+            }
+
+            Task { @MainActor in
+                do {
+                    _ = try await self.activeRemoteSubscriptionManager.subscribe(
+                        urlString: rawURL,
+                        displayName: rawName.isEmpty ? nil : rawName,
+                        refreshInterval: interval
+                    )
+                    self.refreshRemoteSubscriptionsList()
+                    self.rescanConflicts()
+                } catch {
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.subscriptions.add.title"),
+                        message: error.localizedDescription,
+                        window: self.view.window
+                    )
+                }
+            }
+        }
+
+        if let window = view.window {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
+        }
+    }
+
+    @objc private func refreshAllSubscriptionsClicked() {
+        Task { @MainActor in
+            await self.activeRemoteSubscriptionManager.refreshAllEnabled()
+            self.refreshRemoteSubscriptionsList()
+            self.rescanConflicts()
+        }
+    }
+
+    private func refreshSubscription(id: UUID) {
+        Task { @MainActor in
+            _ = await self.activeRemoteSubscriptionManager.refresh(id: id)
+            self.refreshRemoteSubscriptionsList()
+            self.rescanConflicts()
+        }
+    }
+
+    private func setSubscriptionEnabled(_ enabled: Bool, for id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.setEnabled(enabled, for: id)
+            refreshRemoteSubscriptionsList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshRemoteSubscriptionsList()
+        }
+    }
+
+    private func setSubscriptionRefreshInterval(_ interval: RemoteSubscriptionRefreshInterval, for id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.setRefreshInterval(interval, for: id)
+            refreshRemoteSubscriptionsList()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshRemoteSubscriptionsList()
+        }
+    }
+
+    private func unsubscribeRemote(id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.unsubscribe(id: id)
+            refreshRemoteSubscriptionsList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
                 message: error.localizedDescription,
                 window: view.window
             )

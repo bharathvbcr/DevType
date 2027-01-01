@@ -17,8 +17,12 @@ extension SnippetStore {
         listeners[token] = listener
         let primary = _cachedGroups ?? loadGroupsUnlocked()
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         lock.unlock()
-        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let merged = primary + Self.secondaryGroups(
+            mountCoordinator: coordinator,
+            subscriptionManager: subscriptionManager
+        )
         listener(Self.expandableSnippets(in: merged))
         return token
     }
@@ -30,8 +34,12 @@ extension SnippetStore {
         groupListeners[token] = listener
         let primary = _cachedGroups ?? loadGroupsUnlocked()
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         lock.unlock()
-        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let merged = primary + Self.secondaryGroups(
+            mountCoordinator: coordinator,
+            subscriptionManager: subscriptionManager
+        )
         listener(merged)
         return token
     }
@@ -264,6 +272,7 @@ extension SnippetStore {
         let primary: [SnippetGroup]
         let revision: UInt64
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         if let cached = _cachedGroups {
             primary = cached
             revision = _libraryRevision
@@ -279,10 +288,16 @@ extension SnippetStore {
         }
         lock.unlock()
 
-        guard let coordinator else {
+        if coordinator == nil && subscriptionManager == nil {
             return (primary, revision)
         }
-        return (primary + coordinator.mountedGroups(), revision)
+        return (
+            primary + Self.secondaryGroups(
+                mountCoordinator: coordinator,
+                subscriptionManager: subscriptionManager
+            ),
+            revision
+        )
     }
 
     /// Returns only the primary store's own groups without any secondary mounted groups.

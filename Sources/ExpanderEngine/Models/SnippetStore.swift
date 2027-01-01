@@ -119,6 +119,7 @@ public final class SnippetStore {
             secretPurgeEnabled: true
         )
         store.attachMountCoordinator(.shared)
+        store.attachRemoteSubscriptionManager(.shared)
         return store
     }()
 
@@ -137,11 +138,19 @@ public final class SnippetStore {
     let isSecondaryMount: Bool
     var _mountCoordinator: LibraryMountCoordinator?
     private var mountCoordinatorListenerToken: UUID?
+    var _remoteSubscriptionManager: RemoteSubscriptionManager?
+    private var remoteSubscriptionListenerToken: UUID?
 
     public var mountCoordinator: LibraryMountCoordinator? {
         lock.lock()
         defer { lock.unlock() }
         return _mountCoordinator
+    }
+
+    public var remoteSubscriptionManager: RemoteSubscriptionManager? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _remoteSubscriptionManager
     }
 
     /// Attaches (or detaches) a `LibraryMountCoordinator` to merge secondary mounted groups
@@ -176,16 +185,66 @@ public final class SnippetStore {
         handleMountedLibrariesChanged()
     }
 
+    /// Attaches (or detaches) a `RemoteSubscriptionManager` to project read-only remote
+    /// subscription groups alongside mounted libraries. Ignored on secondary mount stores.
+    public func attachRemoteSubscriptionManager(_ manager: RemoteSubscriptionManager?) {
+        guard !isSecondaryMount else { return }
+        lock.lock()
+        let previousManager = _remoteSubscriptionManager
+        let previousToken = remoteSubscriptionListenerToken
+        _remoteSubscriptionManager = manager
+        remoteSubscriptionListenerToken = nil
+        _libraryRevision &+= 1
+        lock.unlock()
+
+        if let previousManager, let previousToken {
+            previousManager.removeChangeListener(token: previousToken)
+        }
+        if let manager {
+            let token = manager.addChangeListener { [weak self] in
+                self?.handleMountedLibrariesChanged()
+            }
+            lock.lock()
+            if _remoteSubscriptionManager === manager {
+                remoteSubscriptionListenerToken = token
+            } else {
+                lock.unlock()
+                manager.removeChangeListener(token: token)
+                return
+            }
+            lock.unlock()
+        }
+        handleMountedLibrariesChanged()
+    }
+
+    static func secondaryGroups(
+        mountCoordinator: LibraryMountCoordinator?,
+        subscriptionManager: RemoteSubscriptionManager?
+    ) -> [SnippetGroup] {
+        var result: [SnippetGroup] = []
+        if let mountCoordinator {
+            result.append(contentsOf: mountCoordinator.mountedGroups())
+        }
+        if let subscriptionManager {
+            result.append(contentsOf: subscriptionManager.subscribedGroups())
+        }
+        return result
+    }
+
     func handleMountedLibrariesChanged() {
         lock.lock()
         _libraryRevision &+= 1
         let primary = _cachedGroups ?? loadGroupsUnlocked()
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         let snippetListeners = listeners
         let groupListenersCopy = groupListeners
         lock.unlock()
 
-        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let merged = primary + Self.secondaryGroups(
+            mountCoordinator: coordinator,
+            subscriptionManager: subscriptionManager
+        )
         let flat = Self.expandableSnippets(in: merged)
         deliverListenersOnMain { [weak self] in
             for listener in snippetListeners.values { listener(flat) }
@@ -1272,6 +1331,9 @@ public final class SnippetStore {
         watcher?.stop()
         if let coordinator = _mountCoordinator, let token = mountCoordinatorListenerToken {
             coordinator.removeChangeListener(token: token)
+        }
+        if let manager = _remoteSubscriptionManager, let token = remoteSubscriptionListenerToken {
+            manager.removeChangeListener(token: token)
         }
     }
 

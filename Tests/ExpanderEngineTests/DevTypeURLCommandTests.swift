@@ -198,4 +198,35 @@ final class DevTypeURLCommandTests: XCTestCase {
         XCTAssertFalse(confirmed.contains(";hi"))
         XCTAssertFalse(confirmed.contains("Hello"))
     }
+
+    func testSubscribeURLParsingAndValidation() {
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=https%3A%2F%2Fexample.com%2Fpack.zip&name=Team%20Pack"),
+            .command(.subscribe(url: "https://example.com/pack.zip", name: "Team Pack"))
+        )
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=https%3A%2F%2FExample.COM%2Fsnippets.json"),
+            .command(.subscribe(url: "https://example.com/snippets.json", name: nil))
+        )
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=http%3A%2F%2Fexample.com%2Fsnippets.json"),
+            .failure(.malformed)
+        )
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=file%3A%2F%2F%2Fetc%2Fpasswd"),
+            .failure(.malformed)
+        )
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=https%3A%2F%2Fuser%3Apass%40example.com%2Fsnippets.json"),
+            .failure(.malformed)
+        )
+        XCTAssertEqual(DevTypeURLParser.parse("devtype://subscribe"), .failure(.malformed))
+        XCTAssertEqual(DevTypeURLParser.parse("devtype://subscribe/extra?url=https%3A%2F%2Fexample.com%2Fa.json"), .failure(.malformed))
+
+        let hugeName = String(repeating: "n", count: SnippetImporter.SnippetImportLimits.maxTriggerCharacters + 1)
+        XCTAssertEqual(
+            DevTypeURLParser.parse("devtype://subscribe?url=https%3A%2F%2Fexample.com%2Fa.json&name=\(hugeName)"),
+            .failure(.oversized)
+        )
+    }
 }

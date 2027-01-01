@@ -176,14 +176,19 @@ extension SnippetStore {
         origin: GroupChangeOrigin = .localMutation,
         _ mutation: (inout [SnippetGroup]) -> Bool
     ) -> GroupMutationResult {
-        guard let coordinator = _mountCoordinator else {
+        let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
+        guard coordinator != nil || subscriptionManager != nil else {
             return mutatePrimaryGroupsOnly(safetyKind: safetyKind, origin: origin, mutation)
         }
         return withRMWLock {
             lock.lock()
             let primaryBefore = _cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
-            let mountedBefore = coordinator.mountedGroups()
+            let mountedBefore = Self.secondaryGroups(
+                mountCoordinator: coordinator,
+                subscriptionManager: subscriptionManager
+            )
             let before = primaryBefore + mountedBefore
             invokeConcurrencyProbe(\.mutationDidRead)
 
@@ -218,7 +223,27 @@ extension SnippetStore {
                 let mAfter = mountedAfterByID[mountID] ?? []
                 guard mAfter != mBefore else { continue }
 
-                guard let entry = coordinator.mountEntry(for: mountID) else {
+                if let subscriptionName = subscriptionManager?.subscriptionDisplayName(for: mountID) {
+                    return (
+                        .refused(.failed(LocalizationManager.shared.s(
+                            "mount.error.readOnly",
+                            subscriptionName
+                        ))),
+                        nil
+                    )
+                }
+
+                guard let entry = coordinator?.mountEntry(for: mountID) else {
+                    if let readOnlyOrigin = (mBefore.first ?? mAfter.first)?.mountOrigin,
+                       readOnlyOrigin.isReadOnly {
+                        return (
+                            .refused(.failed(LocalizationManager.shared.s(
+                                "mount.error.readOnly",
+                                readOnlyOrigin.mountDisplayName
+                            ))),
+                            nil
+                        )
+                    }
                     return (
                         .refused(.failed(LocalizationManager.shared.s("mount.error.unavailable", ""))),
                         nil
@@ -277,7 +302,10 @@ extension SnippetStore {
                 }
             }
 
-            let mergedAfter = committedPrimary + coordinator.mountedGroups()
+            let mergedAfter = committedPrimary + Self.secondaryGroups(
+                mountCoordinator: coordinator,
+                subscriptionManager: subscriptionManager
+            )
             return (.saved(before: before, after: mergedAfter), primaryNotify)
         }
     }
@@ -478,7 +506,10 @@ extension SnippetStore {
             backupWarning = nil
         }
         let backupWarningNotify = recordBackupWarningNotification(backupWarning)
-        let merged = _mountCoordinator.map { sanitized + $0.mountedGroups() } ?? sanitized
+        let merged = sanitized + Self.secondaryGroups(
+            mountCoordinator: _mountCoordinator,
+            subscriptionManager: _remoteSubscriptionManager
+        )
         let flat = merged.flatMap(\.snippets)
 
         // Only after bytes, cache, and deterministic notifications have committed. Keychain and

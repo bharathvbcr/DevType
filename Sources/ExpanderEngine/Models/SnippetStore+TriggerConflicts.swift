@@ -132,7 +132,10 @@ extension SnippetStore {
             lock.lock()
             let primaryGroups = _cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
-            let mountedGroups = _mountCoordinator?.mountedGroups() ?? []
+            let mountedGroups = Self.secondaryGroups(
+                mountCoordinator: _mountCoordinator,
+                subscriptionManager: _remoteSubscriptionManager
+            )
             var groups = primaryGroups + mountedGroups
 
             guard let location = locate(groups) else { return (.targetUnavailable, nil) }
