@@ -258,7 +258,10 @@ final class UncleanExitSentinelAttackTests: XCTestCase {
         XCTAssertEqual(targetAfter.bytes, original)
         XCTAssertTrue((sentinelInfo.st_mode & S_IFMT) == S_IFREG)
         XCTAssertNotEqual(sentinelInfo.st_ino, targetAfter.inode)
-        XCTAssertEqual(try String(contentsOf: sentinelURL, encoding: .utf8), "devtype-unclean-exit\n")
+        let sentinelPayload = try XCTUnwrap(
+            UncleanExitSentinel.decodeSentinelPayload(from: try Data(contentsOf: sentinelURL))
+        )
+        XCTAssertEqual(sentinelPayload.pid, getpid())
         XCTAssertTrue(result.sentinelWritten)
     }
 

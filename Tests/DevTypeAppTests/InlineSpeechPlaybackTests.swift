@@ -715,6 +715,237 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(mapped, NSRange(location: 14, length: 7))
     }
 
+    func testHighlighterAdvancesForwardAcrossRepeatedWords() {
+        _ = NSApplication.shared
+        let displayedText = "[Today] The cat saw the dog and the bird."
+        let spokenText = "The cat saw the dog and the bird."
+        let total = (spokenText as NSString).length
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.string = displayedText
+
+        let highlighter = SpokenWordRangeHighlighter(textView: textView)
+        let firstThe = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 3, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        let secondThe = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 12, utf16Length: 3, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        let thirdThe = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 24, utf16Length: 3, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+
+        XCTAssertEqual(firstThe, NSRange(location: 8, length: 3))
+        XCTAssertEqual(secondThe, NSRange(location: 20, length: 3))
+        XCTAssertEqual(thirdThe, NSRange(location: 32, length: 3))
+    }
+
+    func testHighlighterRequiresWordBoundariesForShortTokensAndPreservesMarkdownPunctuation() {
+        let shortSpoken = "That is a cat"
+        let shortDisplayed = "**That** is a cat"
+        let shortProgress = SpeechSynthesisProgress(
+            utf16Location: 8,
+            utf16Length: 1,
+            totalUTF16Length: (shortSpoken as NSString).length
+        )
+        let shortMatch = SpokenWordRangeHighlighter.resolvedHighlightRange(
+            for: shortProgress,
+            spokenText: shortSpoken,
+            displayedText: shortDisplayed
+        )
+        XCTAssertEqual(shortMatch, NSRange(location: 12, length: 1))
+
+        let markdownSpoken = "Important Today update"
+        let markdownDisplayed = "**Important:** [Today] update"
+        let markdownTotal = (markdownSpoken as NSString).length
+        let importantMatch = SpokenWordRangeHighlighter.resolvedHighlightRange(
+            for: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 9, totalUTF16Length: markdownTotal),
+            spokenText: markdownSpoken,
+            displayedText: markdownDisplayed
+        )
+        let todayMatch = SpokenWordRangeHighlighter.resolvedHighlightRange(
+            for: SpeechSynthesisProgress(utf16Location: 10, utf16Length: 5, totalUTF16Length: markdownTotal),
+            spokenText: markdownSpoken,
+            displayedText: markdownDisplayed,
+            minimumSearchLocation: 11
+        )
+        XCTAssertEqual(importantMatch, NSRange(location: 2, length: 9))
+        XCTAssertEqual(todayMatch, NSRange(location: 16, length: 5))
+    }
+
+    func testHighlighterPreservesForwardCursorAcrossSpokenOnlyMacroTokensAndNeverJumpsBack() {
+        _ = NSApplication.shared
+        let displayedText = "**Intro:** [Today] Summary done"
+        let spokenText = "Intro Tuesday December Summary done"
+        let total = (spokenText as NSString).length
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.string = displayedText
+
+        let highlighter = SpokenWordRangeHighlighter(textView: textView)
+        let introRange = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        XCTAssertEqual(introRange, NSRange(location: 2, length: 5))
+
+        let tuesdayRange = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        XCTAssertNil(tuesdayRange)
+        XCTAssertNil(highlighter.highlightedRange)
+
+        let decemberRange = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 14, utf16Length: 8, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        XCTAssertNil(decemberRange)
+
+        let summaryRange = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 23, utf16Length: 7, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        XCTAssertEqual(summaryRange, NSRange(location: 19, length: 7))
+
+        // Searching with a cursor past "Intro" must return nil rather than jumping backwards.
+        let backwardMiss = SpokenWordRangeHighlighter.resolvedHighlightRange(
+            for: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+            spokenText: spokenText,
+            displayedText: displayedText,
+            minimumSearchLocation: 26
+        )
+        XCTAssertNil(backwardMiss)
+    }
+
+    func testHighlighterSupportsCJKWithoutSpaceBoundaries() {
+        _ = NSApplication.shared
+        let displayedText = "【今日】こんにちは世界こんにちは"
+        let spokenText = "こんにちは世界こんにちは"
+        let total = (spokenText as NSString).length
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.string = displayedText
+
+        let highlighter = SpokenWordRangeHighlighter(textView: textView)
+        let firstGreeting = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        let world = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 5, utf16Length: 2, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+        let secondGreeting = highlighter.apply(
+            progress: SpeechSynthesisProgress(utf16Location: 7, utf16Length: 5, totalUTF16Length: total),
+            spokenText: spokenText
+        )
+
+        XCTAssertEqual(firstGreeting, NSRange(location: 4, length: 5))
+        XCTAssertEqual(world, NSRange(location: 9, length: 2))
+        XCTAssertEqual(secondGreeting, NSRange(location: 11, length: 5))
+    }
+
+    func testHighlighterResetsForwardCursorOnClearAttachAndRestart() {
+        _ = NSApplication.shared
+        let displayedText = "[Note] alpha beta alpha"
+        let spokenText = "alpha beta alpha"
+        let total = (spokenText as NSString).length
+
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        textView.isEditable = false
+        textView.string = displayedText
+
+        let highlighter = SpokenWordRangeHighlighter(textView: textView)
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 7, length: 5)
+        )
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 4, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 13, length: 4)
+        )
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 11, utf16Length: 5, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 18, length: 5)
+        )
+
+        // clear() resets cursor back to 0.
+        highlighter.clear()
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 7, length: 5)
+        )
+
+        // Restarting progress.utf16Location resets cursor without an explicit clear().
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 4, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 13, length: 4)
+        )
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 7, length: 5)
+        )
+
+        // Changing spokenText resets cursor.
+        let alternateSpoken = "alpha gamma"
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 4, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 13, length: 4)
+        )
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(
+                    utf16Location: 0,
+                    utf16Length: 5,
+                    totalUTF16Length: (alternateSpoken as NSString).length
+                ),
+                spokenText: alternateSpoken
+            ),
+            NSRange(location: 7, length: 5)
+        )
+
+        // attach(to:) resets cursor when switching text views.
+        let secondTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        secondTextView.isEditable = false
+        secondTextView.string = displayedText
+        highlighter.attach(to: secondTextView)
+        XCTAssertEqual(
+            highlighter.apply(
+                progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: total),
+                spokenText: spokenText
+            ),
+            NSRange(location: 7, length: 5)
+        )
+    }
+
     // MARK: - Surface 1: PalettePreviewPaneView
 
     func testPalettePreviewPaneShowsBarForTextHidesForSecretsAndImagesAndStopsOnRowChange() {

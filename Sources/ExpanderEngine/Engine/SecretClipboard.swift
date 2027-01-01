@@ -71,6 +71,8 @@ public final class SecretClipboard {
         /// User clipboard an expansion had parked, kept until this secret leaves the board.
         /// Nil when there was nothing adoptable. Never the secret itself.
         let userSnapshot: PasteboardBroker.PasteboardSnapshot?
+        /// Broker owning the pasteboard where `userSnapshot` was parked, notified when restored.
+        weak var broker: PasteboardBroker?
     }
 
     /// Serializes this class's pasteboard I/O as well as ownership publication. External writers
@@ -78,12 +80,15 @@ public final class SecretClipboard {
     /// and clear operations from interleaving their multi-write concealed payloads.
     private let operationLock = NSLock()
     private let lock = UnfairLock()
+    private let clock: () -> Date
     private var nextOwnershipTicket: UInt64 = 0
     private var activeOwnership: Ownership?
     private var clearWorkItem: DispatchWorkItem?
     private var observers: [UUID: (Event) -> Void] = [:]
 
-    public init() {}
+    public init(clock: @escaping () -> Date = Date.init) {
+        self.clock = clock
+    }
 
     /// Pure policy: may a scheduled clear actually wipe the pasteboard?
     ///
@@ -196,7 +201,7 @@ public final class SecretClipboard {
             // leaving the board empty. A concealed snapshot is not a user clipboard.
             if let userSnapshot {
                 switch Self.restoreParkedUserSnapshot(
-                    userSnapshot, ownedChangeCount: owned, writer: writer
+                    userSnapshot, ownedChangeCount: owned, writer: writer, broker: broker
                 ) {
                 case .restored, .ownershipLost:
                     break
@@ -221,7 +226,7 @@ public final class SecretClipboard {
             return .writeFailed
         }
 
-        let clearAt = Date().addingTimeInterval(clearAfter)
+        let clearAt = clock().addingTimeInterval(clearAfter)
         let clearAction = { [weak self] in
             guard let self else { return }
             self.clearIfStillOurs(
@@ -234,7 +239,11 @@ public final class SecretClipboard {
 
         lock.lock()
         activeOwnership = Ownership(
-            ticket: ticket, changeCount: ownedChangeCount, clearAt: clearAt, userSnapshot: userSnapshot
+            ticket: ticket,
+            changeCount: ownedChangeCount,
+            clearAt: clearAt,
+            userSnapshot: userSnapshot,
+            broker: broker
         )
         clearWorkItem = work
         lock.unlock()
@@ -245,7 +254,7 @@ public final class SecretClipboard {
             // callback harmless after a newer copy, manual clear, or explicit invalidation.
             schedule(clearAction, clearAfter)
         } else if let work {
-            DispatchQueue.main.asyncAfter(deadline: .now() + clearAfter, execute: work)
+            DispatchQueue.main.asyncAfter(wallDeadline: .now() + clearAfter, execute: work)
         }
 
         // Length only. The value never reaches a log line, here or anywhere.
@@ -263,6 +272,33 @@ public final class SecretClipboard {
     @discardableResult
     public func clearIfStillOurs(pasteboard: NSPasteboard = .general) -> ClearOutcome {
         clearIfStillOurs(pasteboardWriter: pasteboard, expectedTicket: nil, automatic: false)
+    }
+
+    /// Remove the secret if its wall-clock clear deadline has passed and the board still holds ours.
+    ///
+    /// Safe to invoke on system wake as a backstop when macOS slept past the clear window or skipped
+    /// pre-sleep notifications. Preserves `changeCount` ownership checks and avoids triggering an
+    /// automatic-clear toast (`automatic: false`).
+    @discardableResult
+    public func clearIfExpired(pasteboard: NSPasteboard = .general) -> ClearOutcome {
+        clearIfExpired(pasteboardWriter: pasteboard)
+    }
+
+    @discardableResult
+    func clearIfExpired(pasteboardWriter: SecretPasteboardWriting) -> ClearOutcome {
+        let now = clock()
+        lock.lock()
+        let ownership = activeOwnership
+        lock.unlock()
+
+        guard let ownership, now >= ownership.clearAt else {
+            return .nothingToClear
+        }
+        return clearIfStillOurs(
+            pasteboardWriter: pasteboardWriter,
+            expectedTicket: ownership.ticket,
+            automatic: false
+        )
     }
 
     /// Reconcile outstanding secret ownership after a deliberate non-secret clipboard write.
@@ -333,7 +369,8 @@ public final class SecretClipboard {
                 switch Self.restoreParkedUserSnapshot(
                     snapshot,
                     ownedChangeCount: ownership.changeCount,
-                    writer: pasteboardWriter
+                    writer: pasteboardWriter,
+                    broker: ownership.broker
                 ) {
                 case .restored:
                     outcome = .cleared
@@ -411,14 +448,23 @@ public final class SecretClipboard {
     private static func restoreParkedUserSnapshot(
         _ snapshot: PasteboardBroker.PasteboardSnapshot,
         ownedChangeCount: Int,
-        writer: SecretPasteboardWriting
+        writer: SecretPasteboardWriting,
+        broker: PasteboardBroker? = nil
     ) -> PasteboardBroker.UserClipboardRestoreOutcome {
         PasteboardBroker.restoreUserClipboardSnapshot(
             snapshot,
             ownedChangeCount: ownedChangeCount,
             prepareForNewContents: { writer.prepareForNewContents(with: $0) },
             currentChangeCount: { writer.changeCount },
-            writeObjects: { publishRestoredItems($0, to: writer) }
+            writeObjects: { publishRestoredItems($0, to: writer) },
+            onRestored: { restoredChangeCount in
+                guard let pasteboard = writer as? NSPasteboard else { return }
+                broker?.recordRestoredClipboard(
+                    snapshot: snapshot,
+                    changeCount: restoredChangeCount,
+                    on: pasteboard
+                )
+            }
         )
     }
 

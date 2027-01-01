@@ -193,6 +193,8 @@ local_llm_status local_llm_load_model(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(context_size);
+    // The whole prompt is decoded in one call, which fails past n_batch (2048 by default).
+    cparams.n_batch = cparams.n_ctx;
     const unsigned int hw_threads = std::max(1U, std::thread::hardware_concurrency());
     cparams.n_threads = static_cast<int32_t>(std::min(hw_threads, 8U));
     cparams.n_threads_batch = cparams.n_threads;
@@ -368,15 +370,23 @@ local_llm_status local_llm_generate(
     std::vector<char> piece_buf(256);
     const auto decode_started = std::chrono::steady_clock::now();
     int32_t generated_tokens = 0;
+    const int32_t max_tokens = std::min(params.max_tokens, handle->context_size - n_prompt);
 
-    for (int32_t generated = 0; generated < params.max_tokens; ++generated) {
+    while (true) {
         if (llama_decode(handle->context, batch) != 0) {
             status = LOCAL_LLM_STATUS_GENERATION_FAILED;
             break;
         }
 
         next_token = llama_sampler_sample(sampler, handle->context, -1);
-        if (llama_vocab_is_eog(vocab, next_token)) {
+        // Control tokens are never answer text; one outside the end-of-generation set still
+        // marks the end of the turn.
+        if (llama_vocab_is_eog(vocab, next_token) || llama_vocab_is_control(vocab, next_token)) {
+            break;
+        }
+        // Checked after sampling, so an answer that exactly fills the budget is still complete.
+        if (generated_tokens >= max_tokens) {
+            status = LOCAL_LLM_STATUS_TRUNCATED;
             break;
         }
         ++generated_tokens;
@@ -387,7 +397,7 @@ local_llm_status local_llm_generate(
             piece_buf.data(),
             static_cast<int32_t>(piece_buf.size()),
             0,
-            true
+            false
         );
         if (piece_len < 0) {
             piece_buf.resize(static_cast<size_t>(-piece_len));
@@ -397,7 +407,7 @@ local_llm_status local_llm_generate(
                 piece_buf.data(),
                 static_cast<int32_t>(piece_buf.size()),
                 0,
-                true
+                false
             );
         }
 

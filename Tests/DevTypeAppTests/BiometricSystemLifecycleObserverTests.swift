@@ -21,6 +21,23 @@ private final class LockedIntCounter: @unchecked Sendable {
     }
 }
 
+private final class LockedEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [BiometricSystemLifecycleObserver.Event] = []
+
+    func append(_ event: BiometricSystemLifecycleObserver.Event) {
+        lock.lock()
+        recorded.append(event)
+        lock.unlock()
+    }
+
+    var events: [BiometricSystemLifecycleObserver.Event] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
 final class BiometricSystemLifecycleObserverTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private static let testBundleIDKey = "testBundleIdentifier"
@@ -46,7 +63,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
         )
     }
 
-    func testLifecycleNotificationsInvalidateGateAndForceFreshPrompt() {
+    func testLifecycleNotificationsInvalidateGateAndRouteTypedEventsThroughCoordinator() {
         let (store, suite) = makeDefaults()
         defer { store.removePersistentDomain(forName: suite) }
 
@@ -56,8 +73,23 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             availability: .biometry("Touch ID"),
             outcomes: [.authorized]
         )
-        let gate = BiometricGate(authenticator: stub, clock: { self.now }, defaults: store)
+        var currentTime = now
+        let gate = BiometricGate(authenticator: stub, clock: { currentTime }, defaults: store)
+        let clipboard = SecretClipboard(clock: { currentTime })
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let ledger = RecentSecretFingerprintLedger(ttl: 900)
+        let vaultLocks = LockedIntCounter()
+        let coordinator = SecretSessionLockdownCoordinator(
+            biometricGate: gate,
+            secretClipboard: clipboard,
+            pasteboardBroker: PasteboardBroker(),
+            fingerprintLedger: ledger,
+            pasteboard: pasteboard,
+            lockSyncVault: { vaultLocks.increment() }
+        )
 
+        let recorder = LockedEventRecorder()
         let observer = BiometricSystemLifecycleObserver(
             workspaceCenter: workspaceCenter,
             distributedCenter: distributedCenter,
@@ -65,11 +97,21 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             isAuthorizationInFlight: { gate.isAuthorizationInFlight },
             initialFrontmostBundleIdentifier: { "com.apple.Safari" },
             activatedBundleIdentifier: { $0.userInfo?[Self.testBundleIDKey] as? String },
-            onInvalidate: { gate.invalidate() }
+            onEvent: { event in
+                recorder.append(event)
+                switch event {
+                case .appSwitch:
+                    coordinator.handle(.appSwitch)
+                case .systemSecurityBoundary:
+                    coordinator.handle(.systemSecurityBoundary)
+                case .systemWake:
+                    coordinator.handle(.systemWake)
+                }
+            }
         )
         defer { observer.invalidate() }
 
-        let triggers: [(String, () -> Void)] = [
+        let boundaryTriggers: [(String, () -> Void)] = [
             ("willSleep", {
                 workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
             }),
@@ -84,25 +126,26 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
                     name: BiometricSystemLifecycleObserver.screenIsLockedNotification,
                     object: nil
                 )
-            }),
-            ("appSwitch", {
-                self.postAppActivation(on: workspaceCenter, bundleIdentifier: "com.apple.Terminal")
             })
         ]
 
-        for (index, (label, trigger)) in triggers.enumerated() {
+        for (index, (label, trigger)) in boundaryTriggers.enumerated() {
             var outcome: BiometricGate.Outcome?
             gate.authorize(reason: "reveal \(label)") { outcome = $0 }
             XCTAssertEqual(outcome, .authorized, label)
             XCTAssertEqual(stub.evaluateCount, index + 1, label)
-            XCTAssertEqual(gate.lastSuccessForTesting, now, label)
+            XCTAssertEqual(gate.lastSuccessForTesting, currentTime, label)
             XCTAssertEqual(
                 gate.lockState(),
-                .unlocked(expiresAt: now.addingTimeInterval(BiometricGate.reuseWindow)),
+                .unlocked(expiresAt: currentTime.addingTimeInterval(BiometricGate.reuseWindow)),
                 label
             )
 
+            _ = clipboard.copy("secret-\(label)", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+            ledger.record(secret: "secret-\(label)")
             let generationBefore = gate.authorizationGenerationForTesting
+            let vaultLocksBefore = vaultLocks.value
+
             trigger()
 
             XCTAssertNil(gate.lastSuccessForTesting, "\(label) must clear lastSuccess")
@@ -112,14 +155,52 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
                 "\(label) must increment authorizationGeneration"
             )
             XCTAssertEqual(gate.lockState(), .locked, "\(label) must lock BiometricGate")
+            XCTAssertEqual(vaultLocks.value, vaultLocksBefore + 1, "\(label) must lock SecretSyncVault")
+            XCTAssertEqual(ledger.activeCount, 0, "\(label) must clear RecentSecretFingerprintLedger")
+            XCTAssertFalse(clipboard.hasOutstandingSecret, "\(label) must clear SecretClipboard")
+            XCTAssertNil(pasteboard.string(forType: .string), "\(label) must remove secret from pasteboard")
         }
+
+        // Switching apps invalidates BiometricGate while preserving SecretClipboard for cross-app paste.
+        var appSwitchAuth: BiometricGate.Outcome?
+        gate.authorize(reason: "reveal before appSwitch") { appSwitchAuth = $0 }
+        XCTAssertEqual(appSwitchAuth, .authorized)
+        _ = clipboard.copy("cross-app-secret", clearAfter: 90, pasteboard: pasteboard, broker: nil) { _, _ in }
+        let vaultLocksBeforeAppSwitch = vaultLocks.value
+        let generationBeforeAppSwitch = gate.authorizationGenerationForTesting
+
+        postAppActivation(on: workspaceCenter, bundleIdentifier: "com.apple.Terminal")
+
+        XCTAssertEqual(gate.lockState(), .locked, "appSwitch must lock BiometricGate")
+        XCTAssertEqual(gate.authorizationGenerationForTesting, generationBeforeAppSwitch + 1)
+        XCTAssertEqual(vaultLocks.value, vaultLocksBeforeAppSwitch, "appSwitch must not lock SecretSyncVault")
+        XCTAssertTrue(clipboard.hasOutstandingSecret, "appSwitch must preserve SecretClipboard")
+        XCTAssertEqual(pasteboard.string(forType: .string), "cross-app-secret")
+
+        // System wake clears an expired secret via wall-clock time.
+        currentTime = currentTime.addingTimeInterval(95)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertFalse(clipboard.hasOutstandingSecret, "systemWake must clear expired SecretClipboard")
+        XCTAssertNil(pasteboard.string(forType: .string))
+
+        XCTAssertEqual(
+            recorder.events,
+            [
+                .systemSecurityBoundary,
+                .systemSecurityBoundary,
+                .systemSecurityBoundary,
+                .systemSecurityBoundary,
+                .appSwitch,
+                .systemWake
+            ]
+        )
 
         var finalOutcome: BiometricGate.Outcome?
         gate.authorize(reason: "reveal after app switch") { finalOutcome = $0 }
         XCTAssertEqual(finalOutcome, .authorized)
         XCTAssertEqual(
             stub.evaluateCount,
-            triggers.count + 1,
+            boundaryTriggers.count + 2,
             "Next authorize after invalidation must force a fresh prompt."
         )
     }
@@ -144,7 +225,11 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             isAuthorizationInFlight: { gate.isAuthorizationInFlight },
             initialFrontmostBundleIdentifier: { "com.apple.Safari" },
             activatedBundleIdentifier: { $0.userInfo?[Self.testBundleIDKey] as? String },
-            onInvalidate: { gate.invalidate() }
+            onEvent: { event in
+                if event == .appSwitch || event == .systemSecurityBoundary {
+                    gate.invalidate()
+                }
+            }
         )
         defer { observer.invalidate() }
 
@@ -206,7 +291,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
     func testMissingBundleIdentifierOnAppActivationFailsClosed() {
         let workspaceCenter = NotificationCenter()
         let distributedCenter = NotificationCenter()
-        let invalidations = LockedIntCounter()
+        let recorder = LockedEventRecorder()
 
         let observer = BiometricSystemLifecycleObserver(
             workspaceCenter: workspaceCenter,
@@ -215,12 +300,12 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             isAuthorizationInFlight: { false },
             initialFrontmostBundleIdentifier: { "com.apple.Safari" },
             activatedBundleIdentifier: { $0.userInfo?[Self.testBundleIDKey] as? String },
-            onInvalidate: { invalidations.increment() }
+            onEvent: { recorder.append($0) }
         )
         defer { observer.invalidate() }
 
         postAppActivation(on: workspaceCenter, bundleIdentifier: nil)
-        XCTAssertEqual(invalidations.value, 1)
+        XCTAssertEqual(recorder.events, [.appSwitch])
     }
 
     func testObserverInvalidateAndDeinitStopNotificationDelivery() {
@@ -235,7 +320,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             isAuthorizationInFlight: { false },
             initialFrontmostBundleIdentifier: { "com.apple.Safari" },
             activatedBundleIdentifier: { $0.userInfo?[Self.testBundleIDKey] as? String },
-            onInvalidate: { invalidations.increment() }
+            onEvent: { _ in invalidations.increment() }
         )
 
         workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
@@ -247,6 +332,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
         workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
         workspaceCenter.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
         workspaceCenter.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         distributedCenter.post(
             name: BiometricSystemLifecycleObserver.screenIsLockedNotification,
             object: nil
@@ -265,7 +351,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
             isAuthorizationInFlight: { false },
             initialFrontmostBundleIdentifier: { "com.apple.Safari" },
             activatedBundleIdentifier: { $0.userInfo?[Self.testBundleIDKey] as? String },
-            onInvalidate: { invalidations.increment() }
+            onEvent: { _ in invalidations.increment() }
         )
 
         workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
@@ -275,6 +361,7 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
         _ = ephemeralObserver
 
         workspaceCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        workspaceCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         distributedCenter.post(
             name: BiometricSystemLifecycleObserver.screenIsLockedNotification,
             object: nil
@@ -292,12 +379,26 @@ final class BiometricSystemLifecycleObserverTests: XCTestCase {
 
         let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: delegate)
         XCTAssertTrue(launchBody.contains("BiometricSystemLifecycleObserver"))
-        XCTAssertTrue(launchBody.contains("BiometricGate.shared.invalidate()"))
+        XCTAssertTrue(launchBody.contains("resolvedSecretSessionLockdownCoordinator()"))
+        XCTAssertTrue(launchBody.contains("coordinator.handle(.appSwitch)"))
+        XCTAssertTrue(launchBody.contains("coordinator.handle(.systemSecurityBoundary)"))
+        XCTAssertTrue(launchBody.contains("coordinator.handle(.systemWake)"))
 
         let resignBody = try SourceTree.functionBody("func applicationDidResignActive(", in: delegate)
-        XCTAssertTrue(resignBody.contains("BiometricGate.shared.invalidate()"))
+        XCTAssertTrue(resignBody.contains("resolvedSecretSessionLockdownCoordinator().handle(.appSwitch)"))
 
         let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: delegate)
         XCTAssertTrue(terminateBody.contains("biometricLifecycleObserver?.invalidate()"))
+        let removeObserverRange = try XCTUnwrap(
+            terminateBody.range(of: "secretClipboard.removeObserver(secretClipboardObserverToken)")
+        )
+        let terminationHandleRange = try XCTUnwrap(
+            terminateBody.range(of: "resolvedSecretSessionLockdownCoordinator().handle(.termination)")
+        )
+        XCTAssertLessThan(
+            removeObserverRange.lowerBound,
+            terminationHandleRange.lowerBound,
+            "secretClipboardObserverToken must be removed before termination cleanup runs."
+        )
     }
 }

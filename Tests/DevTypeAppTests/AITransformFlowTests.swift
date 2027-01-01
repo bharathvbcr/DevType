@@ -43,6 +43,19 @@ final class AITransformFlowTests: XCTestCase {
         }
     }
 
+    /// ⌘C in many editors copies the current line when nothing is selected.
+    func testClipboardCapturesAreAlwaysPreviewed() {
+        let picked = AIActionSelection(kind: .proofread)
+        XCTAssertTrue(AITransformFlow.forcesPreview(picked: picked, source: .clipboard))
+        XCTAssertFalse(AITransformFlow.forcesPreview(picked: picked, source: .live))
+        XCTAssertTrue(
+            AITransformFlow.forcesPreview(
+                picked: AIActionSelection(kind: .custom, customInstructions: "Shorten"),
+                source: .live
+            )
+        )
+    }
+
     func testLocalizedAvailabilityMapsReasonsToLocalizedStrings() {
         let loc = LocalizationManager.shared
 

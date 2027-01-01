@@ -10,26 +10,54 @@ import Foundation
 /// This type does not install a signal handler.
 public enum UncleanExitSentinel {
     static let sentinelFileName = "unclean-exit.sentinel"
+    /// Legacy plain-text sentinel contents written by older DevType builds.
+    static let legacySentinelContents = "devtype-unclean-exit\n"
+    /// Bounded sentinel read limit (4 KiB is far above the JSON payload size).
+    static let maximumSentinelBytes = 4_096
     /// One mebibyte is enough for a DevType `.ips`. Anything larger is not read.
     static let maximumCrashReportBytes = 1 << 20
+
+    struct SentinelPayload: Codable, Equatable, Sendable {
+        let pid: Int32
+        let launchedAt: Date
+    }
+
+    public struct PreviousSentinel: Equatable, Sendable {
+        public let pid: Int32?
+        public let launchedAt: Date
+
+        public init(pid: Int32?, launchedAt: Date) {
+            self.pid = pid
+            self.launchedAt = launchedAt
+        }
+    }
 
     struct LaunchResult: Equatable {
         let previousRunUnclean: Bool
         let sentinelWritten: Bool
         let attachment: CrashFacts?
         let incident: CrashIncidentRecord?
+        let priorSentinel: PreviousSentinel?
     }
 
     struct CrashFacts: Equatable {
         let basename: String
+        let pid: Int32?
         let appVersion: String?
         let exceptionType: String?
         let faultingQueue: String?
     }
 
+    private struct ParsedCrashReport {
+        let facts: CrashFacts
+        let hasInvalidPID: Bool
+        let reportTimestamp: Date?
+    }
+
     private static let stateLock = NSLock()
     private static var storedLines: [String] = []
     private static var storedPendingIncident: CrashIncidentRecord?
+    private static var storedPriorSentinel: PreviousSentinel?
 
     /// Production launch. The file URL goes through `SupportDirectory.file`.
     /// A failed write is logged and does not fail launch.
@@ -37,12 +65,15 @@ public enum UncleanExitSentinel {
         let result = noteLaunch(
             sentinelFileURL: SupportDirectory.file(sentinelFileName),
             diagnosticReportsDirectory: defaultDiagnosticReportsDirectory,
-            crashHistoryStore: .shared
+            crashHistoryStore: .shared,
+            currentPID: getpid(),
+            now: Date()
         )
         let lines = diagnosticLines(for: result)
         stateLock.lock()
         storedLines = lines
         storedPendingIncident = result.incident
+        storedPriorSentinel = result.attachment == nil ? result.priorSentinel : nil
         stateLock.unlock()
     }
 
@@ -64,9 +95,37 @@ public enum UncleanExitSentinel {
         stateLock.lock()
         if storedPendingIncident?.id == id {
             storedPendingIncident = nil
+            storedPriorSentinel = nil
         }
         stateLock.unlock()
         _ = CrashHistoryStore.shared.markPrompted(id: id)
+    }
+
+    /// Starts a short-lived directory watcher for a late-arriving `.ips` file when launch
+    /// recorded an unclean exit without an attached crash report.
+    /// Returns `nil` when no unwatched pending incident exists or when `DiagnosticReports`
+    /// is missing or unreadable.
+    public static func startLateCrashReportWatcher(
+        timeout: TimeInterval = CrashReportDirectoryWatcher.defaultTimeout,
+        onComplete: @escaping (CrashIncidentRecord?) -> Void
+    ) -> CrashReportDirectoryWatcher? {
+        stateLock.lock()
+        let incident = storedPendingIncident
+        let priorSentinel = storedPriorSentinel
+        stateLock.unlock()
+
+        guard let incident, incident.ipsFilename == nil, let priorSentinel else {
+            return nil
+        }
+        return CrashReportDirectoryWatcher(
+            incident: incident,
+            priorSentinel: priorSentinel,
+            diagnosticReportsDirectory: defaultDiagnosticReportsDirectory,
+            crashHistoryStore: .shared,
+            timeout: timeout,
+            updateGlobalState: true,
+            onComplete: onComplete
+        )
     }
 
     static func lastDiagnosticLines() -> [String] {
@@ -78,7 +137,9 @@ public enum UncleanExitSentinel {
     static func noteLaunch(
         supportDirectory: URL,
         diagnosticReportsDirectory: URL,
-        crashHistoryStore: CrashHistoryStore? = nil
+        crashHistoryStore: CrashHistoryStore? = nil,
+        currentPID: Int32 = getpid(),
+        now: Date = Date()
     ) -> LaunchResult {
         let store = crashHistoryStore ?? CrashHistoryStore(
             fileURL: supportDirectory.appendingPathComponent(CrashHistoryStore.fileName, isDirectory: false)
@@ -86,7 +147,9 @@ public enum UncleanExitSentinel {
         return noteLaunch(
             sentinelFileURL: supportDirectory.appendingPathComponent(sentinelFileName, isDirectory: false),
             diagnosticReportsDirectory: diagnosticReportsDirectory,
-            crashHistoryStore: store
+            crashHistoryStore: store,
+            currentPID: currentPID,
+            now: now
         )
     }
 
@@ -121,15 +184,74 @@ public enum UncleanExitSentinel {
             .appendingPathComponent("DiagnosticReports", isDirectory: true)
     }
 
+    static func attachLateCrashReport(
+        for incident: CrashIncidentRecord,
+        priorSentinel: PreviousSentinel,
+        diagnosticReportsDirectory: URL,
+        crashHistoryStore: CrashHistoryStore,
+        updateGlobalState: Bool
+    ) -> CrashIncidentRecord? {
+        let recordedFilenames = Set(crashHistoryStore.records().compactMap(\.ipsFilename))
+        guard let attachment = newestMatchingCrashReport(
+            in: diagnosticReportsDirectory,
+            priorSentinel: priorSentinel,
+            excludedFilenames: recordedFilenames
+        ) else {
+            return nil
+        }
+        logUnclean(attachment)
+        let summaryResult = LaunchResult(
+            previousRunUnclean: true,
+            sentinelWritten: true,
+            attachment: attachment,
+            incident: nil,
+            priorSentinel: priorSentinel
+        )
+        let lines = diagnosticLines(for: summaryResult)
+        let updated = CrashIncidentRecord(
+            id: incident.id,
+            detectedAt: incident.detectedAt,
+            appVersion: attachment.appVersion ?? incident.appVersion,
+            macOSVersion: incident.macOSVersion,
+            ipsFilename: attachment.basename,
+            exceptionType: attachment.exceptionType ?? incident.exceptionType,
+            faultingQueue: attachment.faultingQueue ?? incident.faultingQueue,
+            summaryLines: lines,
+            dismissedAt: nil
+        )
+        _ = crashHistoryStore.record(updated)
+        if updateGlobalState {
+            stateLock.lock()
+            storedLines = lines
+            if storedPendingIncident?.id == incident.id || storedPendingIncident == nil {
+                storedPendingIncident = updated
+            }
+            storedPriorSentinel = nil
+            stateLock.unlock()
+        }
+        return updated
+    }
+
     private static func noteLaunch(
         sentinelFileURL: URL,
         diagnosticReportsDirectory: URL,
-        crashHistoryStore: CrashHistoryStore
+        crashHistoryStore: CrashHistoryStore,
+        currentPID: Int32,
+        now: Date
     ) -> LaunchResult {
-        let previousRunUnclean = regularFileExists(at: sentinelFileURL)
-        let attachment = previousRunUnclean
-            ? newestMatchingCrashReport(in: diagnosticReportsDirectory)
-            : nil
+        let priorSentinel = readPreviousSentinel(at: sentinelFileURL)
+        let previousRunUnclean = priorSentinel != nil
+        let attachment: CrashFacts?
+        if let priorSentinel {
+            let recordedFilenames = Set(crashHistoryStore.records().compactMap(\.ipsFilename))
+            attachment = newestMatchingCrashReport(
+                in: diagnosticReportsDirectory,
+                priorSentinel: priorSentinel,
+                excludedFilenames: recordedFilenames
+            )
+        } else {
+            attachment = nil
+        }
         var incident: CrashIncidentRecord?
         if previousRunUnclean {
             logUnclean(attachment)
@@ -137,10 +259,11 @@ public enum UncleanExitSentinel {
                 previousRunUnclean: true,
                 sentinelWritten: false,
                 attachment: attachment,
-                incident: nil
+                incident: nil,
+                priorSentinel: priorSentinel
             )
             let record = CrashIncidentRecord(
-                detectedAt: Date(),
+                detectedAt: now,
                 appVersion: attachment?.appVersion,
                 macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                 ipsFilename: attachment?.basename,
@@ -153,7 +276,7 @@ public enum UncleanExitSentinel {
         } else {
             _ = crashHistoryStore.prune()
         }
-        let sentinelWritten = writeSentinel(at: sentinelFileURL)
+        let sentinelWritten = writeSentinel(at: sentinelFileURL, pid: currentPID, launchedAt: now)
         if sentinelWritten {
             DevTypeLog.app.info("[Diagnostics] unclean-exit sentinel armed")
         }
@@ -161,11 +284,12 @@ public enum UncleanExitSentinel {
             previousRunUnclean: previousRunUnclean,
             sentinelWritten: sentinelWritten,
             attachment: attachment,
-            incident: incident
+            incident: incident,
+            priorSentinel: priorSentinel
         )
     }
 
-    private static func writeSentinel(at url: URL) -> Bool {
+    private static func writeSentinel(at url: URL, pid: Int32, launchedAt: Date) -> Bool {
         let parent = url.deletingLastPathComponent()
         var isDirectory: ObjCBool = false
         let parentExists = FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDirectory)
@@ -181,12 +305,94 @@ public enum UncleanExitSentinel {
                     attributes: [.posixPermissions: 0o700]
                 )
             }
-            try FilePermissions.atomicWrite(Data("devtype-unclean-exit\n".utf8), to: url)
+            // Floor to milliseconds so ISO-8601 serialization never rounds `launchedAt`
+            // ahead of the filesystem timestamp of a report written immediately after launch.
+            let flooredLaunchedAt = Date(
+                timeIntervalSince1970: floor(launchedAt.timeIntervalSince1970 * 1_000) / 1_000
+            )
+            let payload = SentinelPayload(pid: pid, launchedAt: flooredLaunchedAt)
+            let data = try encodeSentinelPayload(payload)
+            try FilePermissions.atomicWrite(data, to: url)
             return true
         } catch {
             logIOFailure("write", error)
             return false
         }
+    }
+
+    private static func encodeSentinelPayload(_ payload: SentinelPayload) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            let formatted = makeISO8601Formatter(fractionalSeconds: true).string(from: date)
+            try container.encode(formatted)
+        }
+        var data = try encoder.encode(payload)
+        data.append(UInt8(ascii: "\n"))
+        return data
+    }
+
+    static func decodeSentinelPayload(from data: Data) -> SentinelPayload? {
+        guard !data.isEmpty, data.count <= maximumSentinelBytes else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            if let date = parseISO8601Date(raw) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 launchedAt timestamp"
+            )
+        }
+        guard let payload = try? decoder.decode(SentinelPayload.self, from: data),
+              payload.pid > 0
+        else {
+            return nil
+        }
+        return payload
+    }
+
+    private static func readPreviousSentinel(at url: URL) -> PreviousSentinel? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+
+        let fallbackDate = modificationDate(from: info)
+        guard info.st_size >= 0, info.st_size <= off_t(maximumSentinelBytes) else {
+            return PreviousSentinel(pid: nil, launchedAt: fallbackDate)
+        }
+
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            return PreviousSentinel(pid: nil, launchedAt: fallbackDate)
+        }
+        defer { close(fd) }
+
+        var confirmed = stat()
+        guard fstat(fd, &confirmed) == 0,
+              (confirmed.st_mode & S_IFMT) == S_IFREG
+        else {
+            return nil
+        }
+        let confirmedFallback = modificationDate(from: confirmed)
+        guard confirmed.st_size >= 0,
+              confirmed.st_size <= off_t(maximumSentinelBytes),
+              let data = readEntirely(fd: fd, byteCount: Int(confirmed.st_size)),
+              let payload = decodeSentinelPayload(from: data)
+        else {
+            return PreviousSentinel(pid: nil, launchedAt: confirmedFallback)
+        }
+        return PreviousSentinel(pid: payload.pid, launchedAt: payload.launchedAt)
+    }
+
+    private static func modificationDate(from info: stat) -> Date {
+        Date(
+            timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
+                + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
+        )
     }
 
     private static func clearSentinel(at url: URL) -> Bool {
@@ -204,13 +410,11 @@ public enum UncleanExitSentinel {
         return true
     }
 
-    private static func regularFileExists(at url: URL) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return false }
-        return (info.st_mode & S_IFMT) == S_IFREG
-    }
-
-    private static func newestMatchingCrashReport(in directory: URL) -> CrashFacts? {
+    private static func newestMatchingCrashReport(
+        in directory: URL,
+        priorSentinel: PreviousSentinel,
+        excludedFilenames: Set<String>
+    ) -> CrashFacts? {
         var directoryInfo = stat()
         guard lstat(directory.path, &directoryInfo) == 0,
               (directoryInfo.st_mode & S_IFMT) == S_IFDIR
@@ -225,9 +429,9 @@ public enum UncleanExitSentinel {
 
         var best: (rank: Rank, facts: CrashFacts)?
         for name in names {
-            guard isCandidateName(name) else { continue }
+            guard isCandidateName(name), !excludedFilenames.contains(name) else { continue }
             let url = directory.appendingPathComponent(name, isDirectory: false)
-            guard let parsed = readMatch(at: url, basename: name) else { continue }
+            guard let parsed = readMatch(at: url, basename: name, priorSentinel: priorSentinel) else { continue }
             if best == nil || best!.rank < parsed.rank {
                 best = parsed
             }
@@ -251,7 +455,11 @@ public enum UncleanExitSentinel {
         }
     }
 
-    private static func readMatch(at url: URL, basename: String) -> (rank: Rank, facts: CrashFacts)? {
+    private static func readMatch(
+        at url: URL,
+        basename: String,
+        priorSentinel: PreviousSentinel
+    ) -> (rank: Rank, facts: CrashFacts)? {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return nil }
         guard (info.st_mode & S_IFMT) == S_IFREG else { return nil }
@@ -264,8 +472,23 @@ public enum UncleanExitSentinel {
         var confirmed = stat()
         guard fstat(fd, &confirmed) == 0, (confirmed.st_mode & S_IFMT) == S_IFREG else { return nil }
         guard confirmed.st_size >= 0, confirmed.st_size <= off_t(maximumCrashReportBytes) else { return nil }
+
+        let fileModifiedAt = modificationDate(from: confirmed)
+        guard fileModifiedAt >= priorSentinel.launchedAt else { return nil }
+
         guard let data = readEntirely(fd: fd, byteCount: Int(confirmed.st_size)) else { return nil }
-        guard let facts = parseCrashReport(data, basename: basename) else { return nil }
+        guard let parsed = parseCrashReport(data, basename: basename) else { return nil }
+
+        if let reportTimestamp = parsed.reportTimestamp, reportTimestamp < priorSentinel.launchedAt {
+            return nil
+        }
+        if let expectedPID = priorSentinel.pid {
+            if let reportPID = parsed.facts.pid {
+                guard reportPID == expectedPID else { return nil }
+            } else if parsed.hasInvalidPID {
+                return nil
+            }
+        }
 
         let rank = Rank(
             birthSec: Int64(info.st_birthtimespec.tv_sec),
@@ -274,7 +497,7 @@ public enum UncleanExitSentinel {
             modifyNsec: Int64(info.st_mtimespec.tv_nsec),
             name: basename
         )
-        return (rank, facts)
+        return (rank, parsed.facts)
     }
 
     private static func readEntirely(fd: Int32, byteCount: Int) -> Data? {
@@ -297,7 +520,7 @@ public enum UncleanExitSentinel {
         return complete ? data : nil
     }
 
-    private static func parseCrashReport(_ data: Data, basename: String) -> CrashFacts? {
+    private static func parseCrashReport(_ data: Data, basename: String) -> ParsedCrashReport? {
         guard let objects = decodeJSONObjects(data), isDevType(objects) else { return nil }
         guard let safeBasename = sanitizedFact(basename, allowingPunctuation: false) else { return nil }
         var merged: [String: Any] = [:]
@@ -311,12 +534,60 @@ public enum UncleanExitSentinel {
             ?? sanitizedFact(string(bundleInfo?["CFBundleShortVersionString"]))
         let exception = sanitizedFact(string((merged["exception"] as? [String: Any])?["type"]))
         let queue = sanitizedFact(faultingQueue(in: merged))
-        return CrashFacts(
+        let pidValue = int(merged["pid"]).flatMap { value in
+            value > 0 && value <= Int(Int32.max) ? Int32(value) : nil
+        }
+        let hasInvalidPID = merged["pid"] != nil && pidValue == nil
+        let reportTimestamp = parseIPSDate(string(merged["captureTime"]))
+            ?? parseIPSDate(string(merged["timestamp"]))
+        let facts = CrashFacts(
             basename: safeBasename,
+            pid: pidValue,
             appVersion: version,
             exceptionType: exception,
             faultingQueue: queue
         )
+        return ParsedCrashReport(
+            facts: facts,
+            hasInvalidPID: hasInvalidPID,
+            reportTimestamp: reportTimestamp
+        )
+    }
+
+    private static func makeISO8601Formatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = fractionalSeconds
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
+        return formatter
+    }
+
+    private static func parseISO8601Date(_ raw: String) -> Date? {
+        makeISO8601Formatter(fractionalSeconds: true).date(from: raw)
+            ?? makeISO8601Formatter(fractionalSeconds: false).date(from: raw)
+    }
+
+    private static func parseIPSDate(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 64 else { return nil }
+        if let iso = parseISO8601Date(trimmed) {
+            return iso
+        }
+        let formats = [
+            "yyyy-MM-dd HH:mm:ss.SSSS Z",
+            "yyyy-MM-dd HH:mm:ss.SS Z",
+            "yyyy-MM-dd HH:mm:ss Z"
+        ]
+        for format in formats {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                return date
+            }
+        }
+        return nil
     }
 
     private static func isDevType(_ objects: [[String: Any]]) -> Bool {

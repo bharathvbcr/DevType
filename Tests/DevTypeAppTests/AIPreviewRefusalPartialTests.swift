@@ -3,7 +3,8 @@ import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
-/// A streamed refusal must not stay insertable when generation fails as `.refusal`.
+/// Streamed text must not stay insertable when generation fails because a guard rejected
+/// the output (`.refusal`, `.promptEcho`, `.languageDrift`, `.unexpectedRewrite`).
 /// Any other failure still keeps a useful partial and leaves Replace enabled.
 ///
 /// The panel's controller is private and `present` normally asks the on-device model,
@@ -60,6 +61,39 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         XCTAssertFalse(try button("replaceAndCopyTapped").isEnabled)
         XCTAssertFalse(try button("copyTapped").isEnabled)
         XCTAssertEqual(settled.error, LocalizationManager.shared.s("ai.error.refusal"))
+    }
+
+    /// The other output guards reject text just as a refusal does: clear it, disable the insert
+    /// actions, and ignore a partial that arrives late.
+    func testRejectedOutputClearsStreamedTextAndIgnoresLatePartial() throws {
+        let partial = "The quarterly revenue fell four percent after the merger closed last spring."
+        let rejections: [(error: AITransformError, message: String)] = [
+            (.promptEcho, "ai.error.promptEcho"),
+            (.languageDrift, "ai.error.languageDrift"),
+            (.unexpectedRewrite, "ai.error.unexpectedRewrite"),
+            (.responseTruncated, "ai.error.responseTruncated")
+        ]
+        for rejection in rejections {
+            AIPreviewPanel.close()
+            try presentRecording()
+            try showPartial(partial)
+            let settled = try finish(.failure(rejection.error))
+            XCTAssertEqual(settled.text, "", "\(rejection.error) must clear the rejected text")
+            XCTAssertFalse(settled.canReplace)
+            XCTAssertFalse(try button("replaceAndCopyTapped").isEnabled)
+            XCTAssertFalse(try button("copyTapped").isEnabled)
+            XCTAssertEqual(settled.error, LocalizationManager.shared.s(rejection.message))
+
+            try XCTUnwrap(deliverPartial)(partial)
+            let late = try waitUntil(timeout: 0.2) { !$0.text.isEmpty || $0.canReplace }
+            XCTAssertEqual(late.text, "", "\(rejection.error) must block a late partial")
+            XCTAssertFalse(late.canReplace)
+            try perform("replaceTapped")
+            try perform("replaceAndCopyTapped")
+            try perform("copyTapped")
+            XCTAssertEqual(inserted, [])
+            XCTAssertEqual(copied, [])
+        }
     }
 
     func testDecodingFailureKeepsUsefulPartialAndEnablesReplace() throws {
@@ -183,7 +217,7 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         try presentRecording()
         try showPartial(useful)
         let next = try finish(.failure(.decodingFailure))
-        XCTAssertEqual(next.text, useful, "The previous refusalGeneration must not block the next panel")
+        XCTAssertEqual(next.text, useful, "The previous completion must not block the next panel")
         XCTAssertTrue(next.canReplace)
         XCTAssertEqual(next.error, LocalizationManager.shared.s("ai.error.decoding"))
         try perform("replaceTapped")
@@ -209,6 +243,34 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
         try perform("replaceTapped")
         XCTAssertEqual(inserted, [success])
         XCTAssertNotEqual(inserted.first, refusal)
+    }
+
+    /// A partial that arrives after the completion must not cut the finished text short or return
+    /// the panel to streaming, where Replace stays off with nothing left to turn it back on.
+    func testLatePartialDoesNotReplaceAFinishedResult() throws {
+        let partial = "The quarterly revenue"
+        let finished = "The quarterly revenue fell four percent after the merger closed last spring."
+        let endings: [(result: Result<String, AITransformError>, text: String)] = [
+            (.success(finished), finished),
+            (.failure(.decodingFailure), partial)
+        ]
+        for ending in endings {
+            AIPreviewPanel.close()
+            inserted = []
+            try presentRecording()
+            try showPartial(partial)
+            let settled = try finish(ending.result)
+            XCTAssertEqual(settled.text, ending.text)
+
+            try XCTUnwrap(deliverPartial)("The")
+            spin(0.1)
+            let late = try presentation()
+            XCTAssertEqual(late.text, ending.text)
+            XCTAssertTrue(late.canReplace)
+            XCTAssertTrue(late.canRetry)
+            try perform("replaceTapped")
+            XCTAssertEqual(inserted, [ending.text])
+        }
     }
 
     /// Empty, whitespace, and a huge not-yet-refusal prefix must still end empty, quickly.
@@ -479,7 +541,7 @@ final class AIPreviewRefusalPartialTests: XCTestCase {
             "ai.error.guardrail", "ai.error.contextWindow", "ai.error.rateLimited",
             "ai.error.language", "ai.error.assets", "ai.error.decoding", "ai.error.refusal",
             "ai.error.unsupportedGuide", "ai.error.languageDrift", "ai.error.unexpectedRewrite",
-            "ai.error.promptEcho", "ai.error.discarded"
+            "ai.error.promptEcho", "ai.error.responseTruncated", "ai.error.discarded"
         ].map { loc.s($0) })
     }()
 

@@ -595,6 +595,14 @@
 "export.json" = "DevType JSON";
 "export.espansoDirectory" = "Espanso フォルダ（グループごとに1ファイル）";
 "export.espansoDirectory.file" = "devtype-espanso-match";
+"export.textExpander" = "TextExpander (.textexpander)";
+"export.textExpander.file" = "devtype-textexpander.textexpander";
+"export.raycastJSON" = "Raycast JSON (.json)";
+"export.raycastJSON.file" = "devtype-raycast.json";
+"export.alfred" = "Alfred (.alfredsnippets)";
+"export.alfred.file" = "devtype-alfred.alfredsnippets";
+"export.tsv" = "TSV（タブ区切り）";
+"export.tsv.file" = "devtype-snippets.tsv";
 "export.json.file" = "devtype-snippets.json";
 "export.message" = "書き出したスニペットライブラリの保存先を選んでください。";
 "export.inprogress.title" = "書き出しを実行中です";
@@ -616,7 +624,12 @@
 "export.notice.espansoYAML" = "Espanso YAML ではリッチテキストの書式、画像ファイル、AI 変換やグループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
 "export.notice.espansoDirectory" = "Espanso フォルダではリッチテキストの書式と、AI 変換やグループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
 "export.notice.csv" = "CSV ではリッチテキストの書式、画像ファイル、AI 変換・Markdown 書式・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.tsv" = "TSV ではリッチテキストの書式、画像ファイル、AI 変換・Markdown 書式・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.textExpander" = "TextExpander 書き出しではリッチテキストの書式、画像ファイル、Markdown 書式、AI 変換やグループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.raycastJSON" = "Raycast JSON ではリッチテキストの書式、画像ファイル、Markdown 書式、AI 変換・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
+"export.notice.alfred" = "Alfred 書き出しではリッチテキストの書式、画像ファイル、Markdown 書式、AI 変換・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。劣化なく書き出すには DevType アーカイブ (.devtypelib) を使用してください。";
 "export.notice.macOSTextReplacement" = "macOS テキスト置換では画像・リッチテキスト書式と、AI 変換・大文字小文字の引き継ぎ・グループポリシーなど DevType 独自の設定が省略されます。";
+"export.notice.untranslatableMacros" = "一部の動的マクロはこの形式に変換できないため、そのままのテキストとして書き出されます: %@。";
 "export.notice.encryptedSyncVault" = "このエクスポートには暗号化されたシークレットボールト (secrets.syncvault) が含まれます。同期パスフレーズがなければ開けませんが、ファイルを共有した相手には暗号化されたコピーが渡ります。意図しない場合は、共有する前にパッケージから secrets.syncvault を削除してください。";
 "manager.snippet.new" = "新しいスニペット";
 "manager.context.duplicate" = "複製";
