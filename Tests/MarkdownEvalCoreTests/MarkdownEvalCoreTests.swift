@@ -36,6 +36,52 @@ final class MarkdownEvalCoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(mermaid.cases.count, 5)
     }
 
+    func testBundledMermaidXSSFixturesPassSHA256ProvenanceVerification() throws {
+        let xss = try MarkdownEvalCorpus.loadBundledMermaidXSSFixtures()
+        XCTAssertEqual(xss.schemaVersion, 1)
+        XCTAssertEqual(xss.suite, "mermaid-xss")
+        XCTAssertGreaterThanOrEqual(xss.cases.count, 10)
+        XCTAssertTrue(xss.cases.contains { $0.id == "mermaid-xss.svg-image-external-and-data" })
+        XCTAssertTrue(xss.cases.contains { $0.id == "mermaid-xss.svg-feimage" })
+        XCTAssertTrue(xss.cases.contains { $0.id == "mermaid-xss.uri-control-char-obfuscation" })
+
+        // Verify provenance verification rejects a tampered digest.
+        let validFixtureJSON = Data("""
+        {
+          "schemaVersion": 1,
+          "corpusVersion": "1.0.0",
+          "suite": "mermaid-xss",
+          "cases": [
+            {
+              "id": "mermaid-xss.sample",
+              "title": "Sample",
+              "mode": "svg",
+              "rawSvg": "<svg></svg>",
+              "forbidTags": ["script"],
+              "forbidUnsafeUris": true
+            }
+          ]
+        }
+        """.utf8)
+        let tamperedProvenanceJSON = Data("""
+        {
+          "schemaVersion": "1.0.0",
+          "corpusVersion": "1.0.0",
+          "suite": "mermaid-xss",
+          "file": "mermaid-xss-fixtures.v1.json",
+          "caseCount": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sharedRepos": ["bharathvbcr/DevType", "bharathvbcr/Portfolio-VBCR"]
+        }
+        """.utf8)
+        XCTAssertThrowsError(
+            try MarkdownEvalCorpus.verifyMermaidXSSProvenance(
+                fixtureData: validFixtureJSON,
+                provenanceData: tamperedProvenanceJSON
+            )
+        )
+    }
+
     /// The bundled Mermaid fixtures describe the shipped compiler: every case compiles to its
     /// expected HTML, so a fixture naming a type or HTML shape the compiler no longer has fails here
     /// rather than silently lowering the committed conformance baseline.

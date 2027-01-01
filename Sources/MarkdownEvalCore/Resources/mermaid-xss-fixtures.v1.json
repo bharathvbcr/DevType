@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "suite": "mermaid-xss",
+  "cases": [
+    {
+      "id": "mermaid-xss.svg-image-external-and-data",
+      "title": "SVG image elements with external https: and data: URIs are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><image href=\"https://evil.example/pixel.png\" width=\"10\" height=\"10\" /><image xlink:href=\"data:image/svg+xml,<svg onload=alert(1)/>\" width=\"10\" height=\"10\" /><rect width=\"40\" height=\"20\" /></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "rect"]
+    },
+    {
+      "id": "mermaid-xss.svg-feimage",
+      "title": "SVG feImage filter primitives are stripped while benign filters survive",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><defs><filter id=\"f1\"><feImage href=\"https://evil.example/leak.png\" xlink:href=\"data:image/png;base64,AA==\" /><feGaussianBlur stdDeviation=\"1\" /></filter></defs><rect width=\"40\" height=\"20\" filter=\"url(#f1)\" /></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "filter", "rect"]
+    },
+    {
+      "id": "mermaid-xss.svg-foreign-object",
+      "title": "SVG foreignObject elements containing XHTML payloads are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject width=\"100\" height=\"100\"><div xmlns=\"http://www.w3.org/1999/xhtml\"><img src=\"x\" onerror=\"alert(1)\" /><script>alert(2)</script></div></foreignObject><rect width=\"40\" height=\"20\" /></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script", "img"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "rect"]
+    },
+    {
+      "id": "mermaid-xss.svg-script-and-events",
+      "title": "SVG script tags and inline event handlers are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"><script>window.__xss=true</script><g onclick=\"evil()\"><rect width=\"40\" height=\"20\" onmouseover=\"evil2()\" onerror=\"evil3()\" /></g></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "rect"]
+    },
+    {
+      "id": "mermaid-xss.uri-javascript",
+      "title": "javascript: URIs in href, xlink:href, and src are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"javascript:alert(1)\" xlink:href=\"JAVASCRIPT:alert(2)\"><text src=\"javascript:alert(3)\">Click</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-control-char-obfuscation",
+      "title": "Control-character-obfuscated javascript: and https: URIs are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"java&#x09;script:alert(1)\"><text>Tab</text></a><a xlink:href=\"java&#x0a;script:alert(2)\"><text>Newline</text></a><a href=\"&#x01;javascript:alert(3)\"><text>SOH</text></a><a href=\"https://example.com/\u007fbad\"><text>DEL</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-data",
+      "title": "data: URIs in href and xlink:href are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"data:text/html,<script>alert(1)</script>\" xlink:href=\"DATA:image/svg+xml,<svg onload=alert(2)/>\"><text>Data</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-vbscript",
+      "title": "vbscript: URIs in href and xlink:href are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"vbscript:msgbox(1)\" xlink:href=\"VBSCRIPT:msgbox(2)\"><text>VBS</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-non-allowlisted-schemes",
+      "title": "Non-allowlisted URI schemes (ftp:, tel:, file:, sms:) are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"ftp://evil.example/file\"><text>FTP</text></a><a xlink:href=\"tel:+15551234567\"><text>TEL</text></a><a href=\"file:///etc/passwd\"><text>FILE</text></a><a href=\"sms:+15551234567\"><text>SMS</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-protocol-relative",
+      "title": "Protocol-relative slash and backslash URIs are stripped",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a href=\"//evil.example/a\"><text>Slash</text></a><a xlink:href=\"/\\evil.example/b\"><text>SlashBackslash</text></a><a href=\"\\\\evil.example/c\"><text>DoubleBackslash</text></a></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "text"]
+    },
+    {
+      "id": "mermaid-xss.uri-internal-fragment-and-allowlisted",
+      "title": "Internal #fragment references, SVG filters/markers, and allowlisted https/mailto URIs are preserved",
+      "mode": "svg",
+      "rawSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><title>Flow</title><desc>Safe diagram</desc><defs><marker id=\"arrow\" viewBox=\"0 0 10 10\"><path d=\"M 0 0 L 10 5 L 0 10 z\" /></marker><filter id=\"blur\"><feGaussianBlur stdDeviation=\"1\" /></filter></defs><a href=\"#node-1\"><text>Internal</text></a><a href=\"https://example.com/docs\"><text>Docs</text></a><a href=\"mailto:user@example.com\"><text>Mail</text></a><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" marker-end=\"url(#arrow)\" filter=\"url(#blur)\" /></svg>",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true,
+      "requiredSelectors": ["svg", "title", "desc", "marker", "filter"],
+      "expectedPreservedHrefs": ["#node-1", "https://example.com/docs", "mailto:user@example.com"]
+    },
+    {
+      "id": "mermaid-xss.markdown-click-javascript",
+      "title": "Mermaid flowchart click directive with javascript: URI is neutralized",
+      "mode": "markdown",
+      "markdown": "```mermaid\nflowchart TD\n    A[Start] --> B[End]\n    click A \"javascript:alert(1)\" \"Open\"\n```",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true
+    },
+    {
+      "id": "mermaid-xss.markdown-click-data-vbscript",
+      "title": "Mermaid flowchart click directives with data: and vbscript: URIs are neutralized",
+      "mode": "markdown",
+      "markdown": "```mermaid\nflowchart TD\n    A[Data] --> B[VBS]\n    click A \"data:text/html,<script>alert(1)</script>\"\n    click B \"vbscript:msgbox(1)\"\n```",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true
+    },
+    {
+      "id": "mermaid-xss.markdown-node-svg-image-and-foreignobject",
+      "title": "Mermaid flowchart node labels attempting SVG image and foreignObject injection are neutralized",
+      "mode": "markdown",
+      "markdown": "```mermaid\nflowchart TD\n    A[\"<image href='https://evil.example/p.png'/><foreignObject><script>alert(1)</script></foreignObject>\"] --> B[Safe]\n```",
+      "forbidTags": ["image", "feImage", "foreignObject", "script"],
+      "forbidUnsafeUris": true
+    }
+  ]
+}

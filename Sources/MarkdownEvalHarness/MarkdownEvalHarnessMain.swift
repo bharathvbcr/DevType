@@ -26,6 +26,7 @@ struct MarkdownEvalHarnessMain {
         let commonMarkCases: [CommonMarkSpecCase]
         let gfmFixtures: MarkdownExtensionFixtureSet
         let mermaidFixtures: MarkdownExtensionFixtureSet
+        let mermaidXSSFixtures: MermaidXSSFixtureSet
         let docsFiles: [MarkdownDocsFile]?
         let baseline: MarkdownEvalBaseline
 
@@ -33,6 +34,7 @@ struct MarkdownEvalHarnessMain {
             commonMarkCases = try MarkdownEvalCorpus.loadBundledCommonMarkSpec()
             gfmFixtures = try MarkdownEvalCorpus.loadBundledGFMFixtures()
             mermaidFixtures = try MarkdownEvalCorpus.loadBundledMermaidFixtures()
+            mermaidXSSFixtures = try MarkdownEvalCorpus.loadBundledMermaidXSSFixtures()
             if !options.docsDirectoryPaths.isEmpty {
                 let urls = options.docsDirectoryPaths.map { URL(fileURLWithPath: $0) }
                 docsFiles = try MarkdownEvalCorpus.discoverDocsFiles(in: urls)
@@ -58,7 +60,10 @@ struct MarkdownEvalHarnessMain {
         if options.verifyMermaidWebView {
             let session = MermaidWebViewEvaluator.Session()
             webViewSession = session
-            mermaidWebViewSummary = session.evaluate(cases: mermaidFixtures.cases)
+            mermaidWebViewSummary = session.evaluate(
+                cases: mermaidFixtures.cases,
+                xssCases: mermaidXSSFixtures.cases
+            )
         } else {
             webViewSession = nil
             mermaidWebViewSummary = nil

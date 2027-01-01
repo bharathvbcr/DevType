@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A single test case from the official CommonMark spec JSON (`spec.json`).
@@ -87,6 +88,90 @@ public struct MarkdownExtensionFixtureSet: Codable, Equatable, Sendable {
     }
 }
 
+/// A single shared Mermaid SVG / Markdown XSS fixture case synchronized across DevType and Portfolio-VBCR.
+public struct MermaidXSSCase: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let mode: String
+    public let rawSvg: String?
+    public let markdown: String?
+    public let forbidTags: [String]
+    public let forbidUnsafeUris: Bool
+    public let requiredSelectors: [String]?
+    public let expectedPreservedHrefs: [String]?
+
+    public init(
+        id: String,
+        title: String,
+        mode: String,
+        rawSvg: String? = nil,
+        markdown: String? = nil,
+        forbidTags: [String],
+        forbidUnsafeUris: Bool = true,
+        requiredSelectors: [String]? = nil,
+        expectedPreservedHrefs: [String]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.mode = mode
+        self.rawSvg = rawSvg
+        self.markdown = markdown
+        self.forbidTags = forbidTags
+        self.forbidUnsafeUris = forbidUnsafeUris
+        self.requiredSelectors = requiredSelectors
+        self.expectedPreservedHrefs = expectedPreservedHrefs
+    }
+}
+
+/// Versioned Mermaid XSS fixture corpus shared across repositories.
+public struct MermaidXSSFixtureSet: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let corpusVersion: String
+    public let suite: String
+    public let cases: [MermaidXSSCase]
+
+    public init(
+        schemaVersion: Int,
+        corpusVersion: String,
+        suite: String,
+        cases: [MermaidXSSCase]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.corpusVersion = corpusVersion
+        self.suite = suite
+        self.cases = cases
+    }
+}
+
+/// SHA-256 provenance metadata for the shared Mermaid XSS fixture corpus.
+public struct MermaidXSSProvenance: Codable, Equatable, Sendable {
+    public let schemaVersion: String
+    public let corpusVersion: String
+    public let suite: String
+    public let file: String
+    public let caseCount: Int
+    public let sha256: String
+    public let sharedRepos: [String]
+
+    public init(
+        schemaVersion: String,
+        corpusVersion: String,
+        suite: String,
+        file: String,
+        caseCount: Int,
+        sha256: String,
+        sharedRepos: [String]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.corpusVersion = corpusVersion
+        self.suite = suite
+        self.file = file
+        self.caseCount = caseCount
+        self.sha256 = sha256
+        self.sharedRepos = sharedRepos
+    }
+}
+
 /// A repository documentation Markdown file discovered under `docs/`.
 public struct MarkdownDocsFile: Equatable, Sendable {
     public let relativePath: String
@@ -106,6 +191,8 @@ public enum MarkdownEvalCorpusError: Error, LocalizedError, Equatable, Sendable 
     case emptyCorpus(String)
     case docsDirectoryNotFound(String)
     case noMarkdownDocsFound(String)
+    case provenanceDigestMismatch(expected: String, actual: String)
+    case provenanceCaseCountMismatch(expected: Int, actual: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -119,6 +206,10 @@ public enum MarkdownEvalCorpusError: Error, LocalizedError, Equatable, Sendable 
             return "Docs directory not found at '\(path)'."
         case .noMarkdownDocsFound(let path):
             return "No .md files found under '\(path)'."
+        case .provenanceDigestMismatch(let expected, let actual):
+            return "Mermaid XSS corpus SHA-256 mismatch: expected '\(expected)', got '\(actual)'."
+        case .provenanceCaseCountMismatch(let expected, let actual):
+            return "Mermaid XSS corpus caseCount mismatch: provenance expects \(expected), corpus has \(actual)."
         }
     }
 }
@@ -144,6 +235,46 @@ public enum MarkdownEvalCorpus {
 
     public static func loadBundledMermaidFixtures() throws -> MarkdownExtensionFixtureSet {
         try loadExtensionFixtureSet(resourceName: "mermaid-fixtures.v1")
+    }
+
+    public static func loadBundledMermaidXSSFixtures() throws -> MermaidXSSFixtureSet {
+        let fixtureURL = try bundledResourceURL(name: "mermaid-xss-fixtures.v1", ext: "json")
+        let provenanceURL = try bundledResourceURL(name: "mermaid-xss-provenance.v1", ext: "json")
+        let fixtureData = try Data(contentsOf: fixtureURL)
+        let provenanceData = try Data(contentsOf: provenanceURL)
+        return try verifyMermaidXSSProvenance(fixtureData: fixtureData, provenanceData: provenanceData)
+    }
+
+    public static func verifyMermaidXSSProvenance(
+        fixtureData: Data,
+        provenanceData: Data
+    ) throws -> MermaidXSSFixtureSet {
+        let provenance = try JSONDecoder().decode(MermaidXSSProvenance.self, from: provenanceData)
+        let actualDigest = SHA256.hash(data: fixtureData)
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let expectedDigest = provenance.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard actualDigest == expectedDigest else {
+            throw MarkdownEvalCorpusError.provenanceDigestMismatch(
+                expected: expectedDigest,
+                actual: actualDigest
+            )
+        }
+
+        let fixtureSet = try JSONDecoder().decode(MermaidXSSFixtureSet.self, from: fixtureData)
+        guard fixtureSet.schemaVersion == 1 else {
+            throw MarkdownEvalCorpusError.unsupportedSchemaVersion(fixtureSet.schemaVersion)
+        }
+        guard !fixtureSet.cases.isEmpty else {
+            throw MarkdownEvalCorpusError.emptyCorpus("mermaid-xss-fixtures.v1")
+        }
+        guard fixtureSet.cases.count == provenance.caseCount else {
+            throw MarkdownEvalCorpusError.provenanceCaseCountMismatch(
+                expected: provenance.caseCount,
+                actual: fixtureSet.cases.count
+            )
+        }
+        return fixtureSet
     }
 
     public static func discoverDocsFiles(in directory: URL) throws -> [MarkdownDocsFile] {
