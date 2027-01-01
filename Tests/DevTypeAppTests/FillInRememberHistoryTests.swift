@@ -62,6 +62,64 @@ final class FillInRememberHistoryTests: XCTestCase {
         XCTAssertEqual(reader.restore(for: key, fields: fields), [0: "Initech"])
     }
 
+    func testHistoryStoreReplacesAReadableFileWithAnOwnerOnlyOne() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-fillin-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("history.json")
+        try Data("[]".utf8).write(to: fileURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: fileURL.path)
+        // Held open across the save: the values must never be written into the readable file.
+        let readableFile = try FileHandle(forReadingFrom: fileURL)
+        defer { try? readableFile.close() }
+
+        let fields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "", rememberLastValue: true)
+        ]
+        let key = FillInHistoryStore.Key(title: "Private", fields: fields)
+        FillInHistoryStore(storageURL: fileURL).save([0: "Initech"], for: key, fields: fields)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try readableFile.readToEnd(), Data("[]".utf8))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: tempDir.path),
+            ["history.json"],
+            "no staging file may be left behind"
+        )
+        XCTAssertEqual(
+            FillInHistoryStore(storageURL: fileURL).restore(for: key, fields: fields),
+            [0: "Initech"]
+        )
+    }
+
+    func testHistoryStoreKeepsSessionValuesWhenTheFileCannotBeWritten() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-fillin-history-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        // A non-empty directory at the destination makes the final rename fail.
+        let fileURL = tempDir.appendingPathComponent("history.json", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: fileURL.appendingPathComponent("occupied", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let fields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "", rememberLastValue: true)
+        ]
+        let key = FillInHistoryStore.Key(title: "Private", fields: fields)
+        let store = FillInHistoryStore(storageURL: fileURL)
+        store.save([0: "Initech"], for: key, fields: fields)
+
+        XCTAssertEqual(store.restore(for: key, fields: fields), [0: "Initech"])
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: tempDir.path),
+            ["history.json"],
+            "a failed write must not leave the values in a staging file"
+        )
+    }
+
     func testSharedHistoryStoreResolvesIsolatedSupportDirectoryPath() throws {
         let storageURL = try XCTUnwrap(FillInHistoryStore.shared.storageURL)
         let expectedURL = FillInHistoryStore.defaultStorageURL

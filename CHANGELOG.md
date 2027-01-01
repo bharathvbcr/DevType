@@ -4,27 +4,34 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+## [1.6.0]
+
+**DevType 1.6.0 — AI results that stay on your text, guided permission and secrets setup, and accessibility controls**
+
+Full notes: `docs/releases/v1.6.0.md`.
+
 ### AI tools and proofreading
 
-- **Earlier text no longer turns up in new results.** Sentences from past AI results are no longer quoted in later prompts, and neither is the text around the cursor or the page address.
+- **Earlier text no longer turns up in new results.** Prompts no longer quote sentences from past AI results, the text around the cursor or the page address.
 - **Nothing selected means nothing changed.** The AI shortcut now asks you to select text. Before, it rewrote the text around the cursor and pasted a second copy beside it.
-- **Rejected results leave the screen.** If a result fails DevType's checks, the preview clears and Replace is off. The check now also runs while the result is still arriving.
-- **Model notes stay out of your text.** Reasoning blocks and chat control tokens are removed, and an answer that was cut off is reported as a failure instead of being inserted.
-- **The right text is picked up.** DevType no longer falls back to an earlier selection when nothing is selected now, or to old clipboard contents when it copies a selection for you.
+- **Rejected results leave the screen.** If a result fails DevType's checks, the preview clears and Replace is off. The check now also runs while the result is still arriving. If a connection drops partway, the text so far stays with an error message.
+- **Model notes stay out of your text.** Reasoning blocks, chat control tokens and common opening lines such as "Here is the corrected text:" are removed. An answer that the model reports as cut off is a failure and is not inserted.
+- **The right text is picked up.** DevType no longer uses an earlier selection when the app reports that nothing is selected, or old clipboard contents when it copies a selection for you.
 - **Embedded models** keep emoji and non-Latin letters intact, and accept longer text.
 - **Voice commands** work when dictation adds a full stop, as in "Dev, rewrite this." "Proofread final insertion" now works on the last inserted text.
 - **Suggestions** no longer repeat what you typed, and they keep the space before the next word.
 - **Long selections with Ollama** are no longer cut short without notice. DevType asks for a larger context when it needs one, and says so when the text is too long.
-- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly.
+- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly. The preview shows them with a warning; without a preview you get an error.
 - **Anthropic works again.** The default model, Claude 3.5 Haiku, was retired by Anthropic. The default is now Claude Haiku 5.5, and requests no longer include a setting that current Claude models refuse.
-- **Dictation cleanup** no longer answers what you said, removes real words after "sorry", or types text when nothing was said.
+- **Dictation cleanup** now catches most cases where the model answers what you said, or where text appears after a silent recording. It is less likely to drop a word before "sorry" when you are apologizing.
 - **"Proofread final insertion"** stops when it can tell that you moved to a different field.
 - **Typed AI triggers** no longer use text you had selected but have since sent or typed over.
 - Results from a copied line are always previewed first, because some editors copy the whole line when nothing is selected.
+- The compact AI preview uses its full width for the title, fits its content, and opens in full when VoiceOver needs it.
 
 ### Permissions and setup
 
-- **Reset stale permissions from inside DevType.** When a switch looks on in System Settings but macOS still blocks DevType, Permission Recovery and Setup now offer **Reset Permissions…**. It clears only DevType's own missing permissions, relaunches, and lets you grant them again. No Terminal needed.
+- **Reset stale permissions from inside DevType.** When a switch looks on in System Settings but macOS still blocks DevType, Permission Recovery and Setup now offer **Reset Permissions…**. It clears DevType's own entries for the text expansion permissions that are not working, relaunches, and lets you allow them again. No Terminal needed.
 - **Open at Login in Setup.** The last step has an opt-in switch that shows the real state, including when macOS is waiting for your approval.
 - **Set Up Voice… in Setup.** The last step shows your dictation shortcut and leads straight to the voice options.
 - **Updated permissions guide** covering the Permissions pane, Open at Login, Post Events, the reset button, and what to do after denying the microphone.
@@ -71,7 +78,7 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - Snippets settings can change the sync passphrase after Touch ID or your login password. If the change fails, the old passphrase keeps working.
 - Entering a wrong sync passphrase now explains what to do if you forgot it.
 - Turning off secret sync warns you when the sync vault may hold the only copy of a value, and offers to unlock and sync first.
-- DevType shows when your secrets were last backed up and reminds you once if they never were.
+- DevType shows when your secrets were last backed up. It reminds you about secrets that exist only on this Mac until you export them or choose Not Now.
 - Vault Recovery offers only the actions that can fix the current problem: unlock the keychain, authorize access, or restore and reset.
 - A locked login keychain is now shown as locked, with a button to unlock it, instead of as a healthy vault.
 - **Secret protection explains what is missing.** If your Mac has no login password, no enrolled fingerprint, or a sensor that is locked out or disconnected, Preferences and the protection popover say so. When the fix is in System Settings, they offer a button to open it.
@@ -81,10 +88,12 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **More ways to reach your secrets**: Manage Secrets in Preferences, Manage Secrets and Add Secret in the Command Palette, an add button in an empty Search Secrets panel, and Add Secrets in the import summary when secrets were skipped.
 - **Clearer cloud API key set-up** in AI preferences: open the provider's key page, test a saved key, reuse your Gemini key from Voice, and confirm before deleting. A key that could not be checked because you were offline or rate limited is now kept.
 - Secret protection settings now name what your Mac actually uses instead of always saying Touch ID.
+- Sleep, the display turning off, screen lock and switching users now lock the sync vault and remove a copied secret from the clipboard. **Lock Secrets Now** clears the copied secret too.
+- The timer that clears a copied secret keeps counting while the Mac sleeps.
 
 ### Voice
 
-- When dictation or Read Aloud is stopped by a permission, a missing key, a missing model or cloud consent, the voice HUD now shows an Open Settings or Voice Preferences button that goes straight to the fix.
+- When a missing permission, key or model stops dictation, the voice HUD now shows a button that goes straight to the fix. Read Aloud does the same for the Accessibility permission and its local voice engine.
 - On Macs where an organization or Screen Time blocks the microphone or speech recognition, dictation now says so instead of pointing to a setting you cannot change.
 - Push-to-talk no longer goes silent the first time you use it. If you let go of the key to answer the macOS permission prompt, DevType tells you when the microphone is ready and never starts recording on its own.
 - Choosing Local Whisper without its model downloaded now stops before recording and says whether the model is missing or still downloading.
@@ -98,6 +107,8 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - If Google cannot be reached or is rate-limiting, you can choose Save Anyway to keep a Gemini API key unverified. Keys that Google rejects are still never saved. A new button opens the page where you can get a key.
 - Voice preferences explains why the dictation shortcut does nothing when none is set, keyboard shortcuts are turned off, or keyboard monitoring is not running.
 - The voice documentation now says that Local Whisper runs inside DevType and that the dictation shortcut is in Preferences > Voice.
+- Read Aloud no longer stops a new reading when an earlier one ends late, and its highlight follows whole words in order.
+- The voice HUD says when your chosen voice is not installed on this Mac and another one is used.
 
 ### Accessibility
 
@@ -112,15 +123,31 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - Escape cancels the inline rewrite bar without clicking into it, and VoiceOver announces when a result is ready or has failed.
 - The inline rewrite bar grows with the text size and wraps its buttons instead of clipping them.
 - Scrolling no longer dismisses warnings and errors, and a click dismisses them only once they have been up long enough to read.
-- **Show Last Message** in the menu bar menu brings back the latest warning or error.
+- **Show Last Message** in the menu bar menu brings back the latest warning or error that DevType showed as a pop-up message since you opened it.
 - Messages and the voice HUD follow the new message duration setting.
-- DevType's spoken messages can be limited to warnings and errors, and spoken shortcut hints can be turned off. The speech choices sync with your library; display choices stay on each Mac.
+- DevType's spoken messages can be limited to warnings and errors, and spoken shortcut hints can be turned off. Expansion announcements and spoken messages sync with your library; text size, contrast, motion, transparency and message duration stay on each Mac.
 - Dictation has distinct sounds for start, finish, and failure. An option restores the macOS alert sound, which can also flash the screen.
 - Keyboard focus returns to the Request button (or another control that was only briefly disabled) when a permission request ends, instead of staying on an unrelated control. After a grant it moves to the next control.
 - Requesting Microphone or Speech Recognition from the keyboard in Setup no longer moves focus to Finish.
 - VoiceOver now says when Microphone or Speech Recognition access changes in System Settings, once DevType is active again.
 - With VoiceOver on, Test Microphone tells you to speak before it starts listening, and the button explains that it listens for 10 seconds.
 - Home keeps keyboard focus on Getting Started rows, starter triggers and snippet rows when you return to DevType or a status changes.
+
+### Snippets, import and export
+
+- **Expansion sound and confirmation.** Preferences > General can play a sound or show a short message when DevType confirms that a snippet expanded. Some apps, such as Chrome, do not let DevType confirm it. Both are off by default, and a secret snippet is never named.
+- **Export to TextExpander, Raycast JSON, Alfred and TSV.** Espanso exports now use Espanso's own variables. DevType names the macros that the chosen format cannot keep, and exports them as plain text. Secret snippets are never exported to these formats.
+- **Typinator and aText imports** turn counters, case changes, nested snippets and inline scripts into DevType macros. A condition becomes a choice you make when the snippet expands. Imported scripts need your approval before they run.
+- DevType can import tab-separated (`.tsv`) files.
+- Fill-in fields marked to remember their last value keep it after DevType quits. The values stay on this Mac, unencrypted in a file only your account can read.
+- Holding Option, Shift, Control or Command while a snippet expands no longer deletes whole words or breaks the paste.
+- Typing while a snippet is being inserted is held until the insertion finishes, for up to 1.6 seconds, and no longer arrives out of order.
+- New Snippet from Clipboard and the search preview no longer ignore your clipboard after DevType restores it.
+- The per-app rule that keeps or discards the character you type to trigger an expansion now also applies to snippets that use the clipboard.
+
+### Diagnostics
+
+- Crash reports are matched to the DevType process that crashed, so an old report no longer appears after a Force Quit. A report that macOS writes late is picked up.
 
 ## [1.5.0]
 

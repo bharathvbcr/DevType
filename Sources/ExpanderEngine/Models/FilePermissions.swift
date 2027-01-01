@@ -39,7 +39,7 @@ public enum FilePermissions {
     /// Publish a complete owner-only file with one rename. Unique staging names permit
     /// independent store instances to write without sharing or removing each other's temp file.
     /// The prior destination survives every failure before publication.
-    static func atomicWrite(
+    public static func atomicWrite(
         _ data: Data,
         to destination: URL,
         beforePublish: (() throws -> Void)? = nil
