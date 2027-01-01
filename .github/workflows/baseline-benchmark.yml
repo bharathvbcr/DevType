@@ -43,6 +43,10 @@ jobs:
     name: macOS Built-in Text Replacement Baseline (ABBA HID)
     runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]
     timeout-minutes: 30
+    env:
+      # The release gate covers these three surfaces. Terminal and the IDE surface need extra
+      # apps on the runner and are checked by live-compatibility.yml.
+      BENCH_SURFACES: appkit,safari-webkit,chromium
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +70,7 @@ jobs:
           mkdir -p artifacts
           args=(
             --rounds "${BENCH_ROUNDS}"
+            --surfaces "${BENCH_SURFACES}"
             --output artifacts/macos-text-replacement-baseline.json
             --markdown-output artifacts/BENCHMARKS.md
           )
@@ -84,6 +89,7 @@ jobs:
           python3 ./Scripts/check-benchmark-baseline.py
           --baseline docs/benchmarks/live-expansion-baseline.json
           --current artifacts/macos-text-replacement-baseline.json
+          --surfaces "${BENCH_SURFACES}"
           --strict-new
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
