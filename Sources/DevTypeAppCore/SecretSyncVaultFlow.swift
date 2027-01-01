@@ -118,9 +118,9 @@ enum SecretSyncVaultFlow {
         ) { outcome in
             withExtendedLifetime(coordinator) {
                 switch outcome {
-                case .success:
+                case .success(let result):
                     presentToast(
-                        loc.s("secrets.syncVault.syncNow.toast"),
+                        syncToast(loc.s("secrets.syncVault.syncNow.toast"), result: result, loc: loc),
                         "arrow.triangle.2.circlepath"
                     )
                 case .failure(let error):
@@ -536,7 +536,10 @@ enum SecretSyncVaultFlow {
                     let message = isExistingVault
                         ? loc.s("secrets.syncVault.unlocked.toast", "\(result.totalRecords)")
                         : loc.s("secrets.syncVault.enabled.toast", "\(result.totalRecords)")
-                    ToastPanel.show(message, symbol: "lock.shield.fill")
+                    ToastPanel.show(
+                        syncToast(message, result: result, loc: loc),
+                        symbol: "lock.shield.fill"
+                    )
                 }
             }
         }
@@ -580,6 +583,16 @@ enum SecretSyncVaultFlow {
                 }
             }
         }
+    }
+
+    /// Adds the number of unreadable local secrets, so a partial sync is not shown as complete.
+    static func syncToast(
+        _ message: String,
+        result: SecretSyncVault.ReconciliationResult,
+        loc: LocalizationManager
+    ) -> String {
+        guard result.unreadable > 0 else { return message }
+        return message + " · " + loc.s("secrets.syncVault.unreadable.note", "\(result.unreadable)")
     }
 
     static func errorMessage(for error: Error, loc: LocalizationManager) -> String {

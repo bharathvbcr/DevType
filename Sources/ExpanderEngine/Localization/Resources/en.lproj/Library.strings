@@ -233,6 +233,7 @@
 "editor.macro.fillarea" = "Fill-in: Multi-line";
 "editor.macro.fillpopup" = "Fill-in: Popup";
 "editor.macro.fillpart" = "Optional Section";
+"editor.macro.filldate" = "Fill-in: Date Picker";
 "editor.macro.nested" = "Nested Snippet";
 "editor.macro.keyEnter" = "Key: Return";
 "editor.macro.keyTab" = "Key: Tab";
@@ -601,9 +602,16 @@
 "library.diff.choice.accessibility" = "Resolution for %@";
 "library.diff.conflict.applyResolution" = "Apply Resolution";
 "library.diff.conflict.summary" = "%d conflict(s) · %d auto-merged";
-"library.diff.conflict.twoWayNotice" = "No prior sync snapshot found; choose Local, Remote, or Keep Both for each item.";
+"library.diff.conflict.twoWayNotice" = "No earlier version shared by both sides is available; choose Local, Remote, or Keep Both for each item.";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
+"library.banner.resolve" = "Resolve…";
+"library.mountConflict.banner.single" = "Sync conflict in “%@” — %d unresolved version(s).";
+"library.mountConflict.banner.multiple" = "Sync conflicts in “%@” and %d other mounted folder(s).";
+"library.mountConflict.title" = "Sync Conflict — %@";
+"library.mountConflict.body" = "“%@” has %d unresolved sync conflict version(s). Choose which copy wins.";
+"library.diff.conflict.title.mount" = "Review Sync Conflict — %@";
+"library.diff.restore.title.mount" = "Review Backup Restore — %@";
 
 /* §0.4: export. */
 "export.title" = "Export Snippets";
@@ -1109,6 +1117,15 @@
 "groupeditor.parent" = "Parent Group";
 "ax.groupeditor.parent" = "Parent group";
 "groupeditor.error.invalidParent" = "This group cannot be placed under the selected parent.";
+"groupeditor.scopeInheritance" = "Parent Scope Inheritance";
+"groupeditor.scopeInheritance.inherit" = "Inherit & Restrict";
+"groupeditor.scopeInheritance.override" = "Override Parent Scope";
+"ax.groupeditor.scopeInheritance" = "Parent scope inheritance mode";
+"groupeditor.scopeInheritance.preview.inherit" = "Effective scope (inherited): %@";
+"groupeditor.scopeInheritance.preview.override" = "Effective scope (overrides parent): %@";
+"groupeditor.scopeInheritance.preview.conflict" = "No apps (parent and subgroup rules conflict)";
+"groupeditor.scopeInheritance.preview.ancestorDisabled" = "%@ — Disabled by an ancestor group";
+"manager.group.overrideScope.tooltip" = "Overrides parent group scope rules";
 "ax.action.moveUp" = "Move Up";
 "ax.action.moveDown" = "Move Down";
 "ax.action.promoteToTopLevel" = "Promote to Top Level";
@@ -1141,6 +1158,7 @@
 /* MARK: - Mounted Shared & Subscribed Folders */
 "manager.sidebar.section.mountedFolders" = "Shared & Subscribed";
 "mount.action.publishGroup" = "Publish Group to Shared Folder…";
+"mount.action.openPreferences" = "Manage Mounted Folders in Preferences…";
 "mount.action.unmount" = "Unmount Folder";
 "mount.badge.readOnly.tooltip" = "Read-only subscribed folder: %@";
 "mount.error.readOnly" = "\"%@\" is mounted read-only. Switch it to Read-Write in Preferences to make changes.";
@@ -1157,6 +1175,12 @@
 "mount.publish.secretsOmitted.title" = "Secrets Omitted";
 "mount.publish.title" = "Publish Group to Shared Folder";
 "mount.readOnly.title" = "Read-Only Subscribed Folder";
+"mount.readOnly.resolvePrompt.title" = "Write Access Required";
+"mount.readOnly.resolvePrompt.message" = "“%@” is mounted read-only. Switch it to Read-Write mode to resolve sync conflicts and write the resolved files to disk.";
+"mount.readOnly.resolvePrompt.action" = "Switch to Read-Write & Resolve";
+"mount.readOnly.restorePrompt.title" = "Write Access Required";
+"mount.readOnly.restorePrompt.message" = "“%@” is mounted read-only. Switch it to Read-Write mode to restore this backup to disk.";
+"mount.readOnly.restorePrompt.action" = "Switch to Read-Write & Restore";
 "mount.status.conflicted" = "%d unresolved sync conflict(s)";
 "mount.status.disabled" = "Disabled";
 "mount.status.error" = "Error";

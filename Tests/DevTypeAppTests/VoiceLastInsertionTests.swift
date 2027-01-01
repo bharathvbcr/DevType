@@ -32,7 +32,7 @@ final class VoiceLastInsertionTests: XCTestCase {
     /// Typing the result needs a live app, so the order of the check and the write is pinned here.
     func testTheFieldIsCheckedAgainRightBeforeTheResultIsTyped() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/VoiceDictationController.swift")
-        let body = try SourceTree.functionBody("private func deliverAIText(", in: source)
+        let body = try SourceTree.functionBody("func deliverAIText(", in: source)
         let check = try XCTUnwrap(body.range(of: "VoiceInsertionField.wasLeft(insertionField)"))
         let write = try XCTUnwrap(body.range(of: "TextInjectionPipeline.shared.inject("))
         XCTAssertLessThan(check.lowerBound, write.lowerBound)

@@ -24,6 +24,7 @@ PR_TIER_SUITES: frozenset[str] = frozenset(
         "AppRulePacingBenchmarkTests",
         "AuditBenchmarkTests",
         "BrowserAXURLBenchmarkTests",
+        "CloudAITransformBenchmarkTests",
         "DeadKeyTapBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FillInMacroBenchmarkTests",
@@ -95,6 +96,12 @@ def _compute_allowed_ms(
     return allowed_ms
 
 
+def _live_surface(metric_id: str) -> str | None:
+    """The `<surface>` of a `live.<surface>.…` metric, or None for every other metric."""
+    parts = metric_id.split(".")
+    return parts[1] if len(parts) > 2 and parts[0] == "live" else None
+
+
 def evaluate_report(
     baseline_doc: dict,
     current_doc: dict,
@@ -103,6 +110,7 @@ def evaluate_report(
     noise_floor_override: float | None = None,
     strict_new: bool = False,
     suites_filter: set[str] | frozenset[str] | None = None,
+    surfaces_filter: set[str] | frozenset[str] | None = None,
     forbid_provisional: bool = False,
     forbid_provisional_suites: set[str] | frozenset[str] | None = None,
 ) -> list[MetricEvaluation]:
@@ -135,6 +143,15 @@ def evaluate_report(
         }
     else:
         baseline_metrics = all_baseline_metrics
+    if surfaces_filter is not None:
+        baseline_metrics = {
+            metric_id: entry
+            for metric_id, entry in baseline_metrics.items()
+            if _live_surface(metric_id) in surfaces_filter
+        }
+        absent = surfaces_filter - {_live_surface(metric_id) for metric_id in baseline_metrics}
+        if absent:
+            raise ValueError(f"no baseline rows for surface(s): {', '.join(sorted(absent))}")
     current_metrics: dict = current_doc["metrics"]
 
     evaluations: list[MetricEvaluation] = []
@@ -394,6 +411,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Optional comma-separated list of suites to evaluate from the baseline.",
     )
     parser.add_argument(
+        "--surfaces",
+        default=None,
+        help=(
+            "Optional comma-separated list of live surfaces the current run covered. "
+            "Baseline rows for any other surface are not required."
+        ),
+    )
+    parser.add_argument(
         "--markdown-summary",
         type=pathlib.Path,
         default=None,
@@ -413,6 +438,15 @@ def resolve_suites_filter(tier: str, suites_csv: str | None) -> frozenset[str] |
     if tier == "markdown":
         return MARKDOWN_TIER_SUITES
     return None
+
+
+def resolve_surfaces_filter(surfaces_csv: str | None) -> frozenset[str] | None:
+    if surfaces_csv is None:
+        return None
+    parsed = {part.strip() for part in surfaces_csv.split(",") if part.strip()}
+    if not parsed:
+        raise ValueError("--surfaces must contain at least one surface")
+    return frozenset(parsed)
 
 
 def resolve_forbid_provisional_suites(suites_csv: str | None) -> frozenset[str] | None:
@@ -440,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
             noise_floor_override=args.noise_floor_ms,
             strict_new=args.strict_new,
             suites_filter=suites_filter,
+            surfaces_filter=resolve_surfaces_filter(args.surfaces),
             forbid_provisional=args.forbid_provisional,
             forbid_provisional_suites=forbid_provisional_suites,
         )

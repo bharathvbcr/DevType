@@ -1,5 +1,36 @@
 import Foundation
 
+/// Mode-aware effective rules resolved for one `SnippetGroup` across its ancestor chain in
+/// `SnippetGroupTree`.
+public struct ResolvedGroupRules: Equatable {
+    public let group: SnippetGroup
+    /// Logical AND of `enabled` across the group and all of its ancestors.
+    public let effectiveEnabled: Bool
+    /// Logical AND of `includeInQuickSearch` across the group and all of its ancestors.
+    public let effectiveIncludeInQuickSearch: Bool
+    /// Root-to-leaf slice of groups whose scope rules apply to this group, starting at the
+    /// deepest group marked `.overrideParentScope` (or the root if none override).
+    public let activeScopeGroups: [SnippetGroup]
+    /// Nearest ancestor (or self) `ExpansionPolicy`, or `nil` if none in the chain define one.
+    public let effectiveExpansionPolicy: ExpansionPolicy?
+    /// Nearest ancestor (or self) `CaseMatchingMode`, or `nil` if none in the chain define one.
+    public let effectiveCaseMode: CaseMatchingMode?
+    /// True when this group is a non-root subgroup explicitly set to `.overrideParentScope`.
+    public let isOverridingParentScope: Bool
+
+    public var hasAnyScope: Bool {
+        activeScopeGroups.contains(where: \.hasAnyScope)
+    }
+
+    public func appliesTo(bundleID: String?) -> Bool {
+        activeScopeGroups.allSatisfy { $0.appliesTo(bundleID: bundleID) }
+    }
+
+    public func appliesTo(context: ScopeMatchContext) -> Bool {
+        activeScopeGroups.allSatisfy { $0.appliesTo(context: context) }
+    }
+}
+
 /// Pure parent-child hierarchy projection over the flat `SnippetDocument.groups` array.
 ///
 /// The on-disk schema stays flat at `schemaVersion = 3` (`SnippetGroup.parentID: UUID?`).
@@ -161,6 +192,47 @@ public struct SnippetGroupTree: Equatable {
             }
         }
         return (prefix: prefix, suffix: suffix)
+    }
+
+    /// Resolves effective enabled state, Quick Search visibility, mode-aware active scope chain,
+    /// expansion policy, and case mode by walking root-to-leaf (bounded by `maxNestingDepth`).
+    ///
+    /// - `effectiveEnabled` and `effectiveIncludeInQuickSearch` always AND across every ancestor
+    ///   (a disabled or Quick-Search-hidden ancestor suppresses all descendants even when a
+    ///   descendant sets `.overrideParentScope`).
+    /// - `activeScopeGroups` stops inheriting ancestor scopes above the nearest group marked
+    ///   `.overrideParentScope`.
+    /// - `effectiveExpansionPolicy` and `effectiveCaseMode` resolve from the nearest ancestor
+    ///   (including `groupID` itself) that defines them.
+    public func resolvedRules(for groupID: UUID) -> ResolvedGroupRules? {
+        guard let group = groupByID[groupID] else { return nil }
+        let fullChain = (ancestorIDs(of: groupID).reversed() + [groupID]).compactMap { groupByID[$0] }
+        let boundedChain = fullChain.count > Self.maxNestingDepth
+            ? Array(fullChain.suffix(Self.maxNestingDepth))
+            : fullChain
+
+        let effectiveEnabled = fullChain.allSatisfy(\.enabled)
+        let effectiveIncludeInQuickSearch = fullChain.allSatisfy(\.includeInQuickSearch)
+        let scopeStartIndex = boundedChain.lastIndex(where: { $0.scopeInheritanceMode == .overrideParentScope }) ?? 0
+        let activeScopeGroups = Array(boundedChain[scopeStartIndex...])
+        let effectiveExpansionPolicy = boundedChain.reversed().compactMap(\.expansionPolicy).first
+        let effectiveCaseMode = boundedChain.reversed().compactMap(\.caseMode).first
+        let isOverridingParentScope = fullChain.count > 1 && group.scopeInheritanceMode == .overrideParentScope
+
+        return ResolvedGroupRules(
+            group: group,
+            effectiveEnabled: effectiveEnabled,
+            effectiveIncludeInQuickSearch: effectiveIncludeInQuickSearch,
+            activeScopeGroups: activeScopeGroups,
+            effectiveExpansionPolicy: effectiveExpansionPolicy,
+            effectiveCaseMode: effectiveCaseMode,
+            isOverridingParentScope: isOverridingParentScope
+        )
+    }
+
+    /// `group.enabled` ANDed with every ancestor, so exports and the CLI agree with the matcher.
+    public func isEffectivelyEnabled(_ group: SnippetGroup) -> Bool {
+        resolvedRules(for: group.id)?.effectiveEnabled ?? group.enabled
     }
 
     /// Resolves affixes inherited strictly from `groupID`'s ancestors (excluding `groupID` itself).

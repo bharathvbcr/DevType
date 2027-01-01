@@ -22,6 +22,13 @@
 "fillin.builder.type.popup" = "ポップアップ";
 "fillin.builder.type.part" = "セクション";
 "fillin.builder.type.conditional" = "条件分岐";
+"fillin.builder.type.date" = "日付";
+"fillin.builder.dateFormat" = "日付形式";
+"fillin.builder.dateFormat.custom" = "カスタム形式";
+"fillin.builder.dateFormat.placeholder" = "プリセット（例: iso, long）または形式（例: yyyy-MM-dd HH:mm）";
+"fillin.builder.dateDefault" = "デフォルトの日付またはオフセット";
+"fillin.builder.dateDefault.placeholder" = "任意（例: +7d, -1M, 2026-06-15）";
+"fillin.builder.dateDefault.unreadable" = "このデフォルトは日付でもオフセットでもないため、ピッカーは今日の日付で開きます。";
 "fillin.builder.name" = "フィールド名";
 "fillin.builder.name.placeholder" = "例: 宛先名";
 "fillin.builder.default" = "デフォルト値";
@@ -211,6 +218,7 @@
 "macro.fillarea.detail" = "展開前に複数行のテキストを入力させます。";
 "macro.fillpopup.detail" = "選択メニューを表示し、既定の項目をあらかじめ選びます。";
 "macro.fillpart.detail" = "入力パネルでオフにできる任意セクションを囲みます。";
+"macro.filldate.detail" = "日付ピッカーを表示し、選択した日付を指定形式で展開します。";
 "macro.case.upper" = "大文字";
 "macro.case.lower" = "小文字";
 "macro.case.title" = "タイトルケース";
@@ -348,6 +356,8 @@
 "fillin.inspector.area" = "複数行エリア";
 "fillin.inspector.popup" = "ポップアップメニュー";
 "fillin.inspector.part" = "オプションセクション";
+"fillin.inspector.date" = "日付ピッカー";
+"fillin.inspector.dateFormat" = "日付形式";
 "fillin.inspector.name" = "フィールド名";
 "fillin.inspector.default" = "デフォルト値";
 "fillin.inspector.options" = "選択肢（1行に1つ）";
@@ -374,3 +384,7 @@
 "palette.nav.secrets.detail" = "保存したパスワード、トークン、キーを開く";
 "palette.command.createSecret" = "シークレットを追加";
 "palette.command.createSecret.detail" = "パスワード、トークン、キーを保管庫に保存";
+
+/* Inline Trigger Autocomplete */
+"autocomplete.panel.a11y" = "トリガー自動補完の候補";
+"autocomplete.panel.hint" = "↑↓ 移動 · %@ 確定 · Esc 閉じる";

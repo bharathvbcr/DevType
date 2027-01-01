@@ -6,6 +6,30 @@ import Foundation
 
 /// Deferred expand, AI transform and inject.
 extension EventTapEngine {
+    /// Page and title of `context`, looked up when a rule or URL-scoped snippet needs them. Blocks
+    /// for a bounded time, so it runs on `processingQueue`, never on the tap thread.
+    func resolveSourceContext(for context: FrontmostContext) -> AppSourceContext {
+        var source = context.sourceContext
+        if source.windowTitle == nil, context.isMuteUndetermined, let processID = context.processID, processID > 0 {
+            source.windowTitle = windowTitleReader(processID)
+        }
+        guard source.browserURL == nil,
+              BrowserURLBridge.resolutionStrategy(for: context.bundleID) != .unsupported else {
+            return source
+        }
+        var result = browserURLBridge.resolveBlocking(key: context.urlCacheKey, bundleID: context.bundleID)
+        if result == .permissionDenied, context.hasPendingURLAppRules {
+            // Automation was refused. An app rule can still be checked through Accessibility.
+            result = browserURLBridge.resolveBlocking(
+                key: context.urlCacheKey,
+                bundleID: context.bundleID,
+                mode: .nonPromptingAI
+            )
+        }
+        source.browserURL = result.resolvedURL
+        return source
+    }
+
     /// Off-callback expand: AX gates, macro resolve / fill-in, inject plan, then inject-owned lifetime.
     /// On refuse after swallow, reinjects the trigger key (InjectionPlanner contract).
     func performDeferredExpand(
@@ -45,26 +69,57 @@ extension EventTapEngine {
             ? [snippet]
             : [snippet] + additionalCandidates
 
+        var effectivePolicyOverride = expansionPolicyOverride
         if let pendingURLContext {
             trace.beginURLVerify()
-            let result = browserURLBridge.resolveBlocking(
-                key: pendingURLContext.urlCacheKey,
-                bundleID: pendingURLContext.bundleID
-            )
+            let source = resolveSourceContext(for: pendingURLContext)
             trace.endURLVerify()
-            let resolvedURL = result.resolvedURL
-            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+            let resolvedURL = source.browserURL
+            let pendingBundleID = pendingURLContext.bundleID
+            let pendingTitle = source.windowTitle
+            let rules = AppRuleState(bundleID: pendingBundleID, context: source, ruleStore: appRuleStore)
+            let resolvedMuted = rules.isMuted
+            effectivePolicyOverride = rules.expansionPolicyOverride
+            // A title read just now is not cached: nothing would tell us when it goes stale.
+            if let cacheKey = pendingURLContext.urlCacheKey,
+               source.windowTitle == pendingURLContext.sourceContext.windowTitle {
+                var muteChanged = false
                 contextLock.lock()
                 if _frontmostContext.urlCacheKey == cacheKey {
-                    _frontmostContext.browserURL = resolvedURL
+                    let previousMuted = _frontmostContext.isMuted
+                    if let resolvedURL {
+                        _frontmostContext.browserURL = resolvedURL
+                    }
+                    _frontmostContext.apply(rules)
+                    muteChanged = resolvedMuted != previousMuted
                 }
                 contextLock.unlock()
+                if muteChanged {
+                    notifyMutedContextChanged(resolvedMuted)
+                    if resolvedMuted {
+                        clearProactiveContextBuffer(reason: .muted)
+                    }
+                }
+            }
+            // Without the page or title, a rule that mutes this site or window may well apply.
+            if resolvedMuted || rules.isMuteUndetermined {
+                refuseAfterSwallow(
+                    reason: resolvedMuted
+                        ? "App rule mutes this site or window — expand aborted"
+                        : "Page or window title unknown, so an app rule could not be checked — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed,
+                    trace: trace
+                )
+                return
             }
             survivingCandidates = survivingCandidates.filter { candidate in
                 candidate.appliesTo(
-                    bundleID: pendingURLContext.bundleID,
-                    windowTitle: pendingURLContext.windowTitle,
+                    bundleID: pendingBundleID,
+                    windowTitle: pendingTitle,
                     browserURL: resolvedURL,
+                    executablePath: pendingURLContext.executablePath,
                     allowPendingURL: false
                 )
             }
@@ -79,6 +134,8 @@ extension EventTapEngine {
                 return
             }
         }
+
+        let expansionPolicyOverride = effectivePolicyOverride
 
         // AX / AppKit / Secure Input must run on main (avoid off-main IPC flake + nested main.sync).
         // §8.3: this caller is off main, so it owns the focus-query retry — each attempt hops to
@@ -281,13 +338,9 @@ extension EventTapEngine {
         }
 
         let lookup = matchSnapshot.nestedResolver.lookup
+        let richLookup = pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver)
 
-        let nestedBudget = MacroParser.NestedSnippetBudget()
-        let nestedResolved = MacroRenderer.resolveMustacheNested(
-            MacroParser.resolveNested(snippet.replacementText, lookup: lookup, budget: nestedBudget),
-            lookup: lookup,
-            budget: nestedBudget
-        )
+        let nestedResolved = NestedSnippetResolver.resolve(snippet.replacementText, lookup: lookup)
         let selectedText: String
         if MacroRenderer.referencesSelection(inResolvedContent: nestedResolved, captures: captures),
            env.isSelectionCachingEnabled(),
@@ -297,33 +350,23 @@ extension EventTapEngine {
         } else {
             selectedText = ""
         }
-        let scriptCommands: [ScriptCommandDescriptor]
-        switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
-        case .none:
-            scriptCommands = []
-        case .run(let commands):
-            scriptCommands = commands
-        case .refusedNestedExecutable:
+        let scriptPlan: ScriptMacroExecutionCoordinator.PreparedPlan
+        switch scriptExecutionCoordinator.prepare(
+            snippet: snippet,
+            nestedResolved: nestedResolved
+        ) {
+        case .success(let plan):
+            scriptPlan = plan
+        case .failure(let failure):
             refuseAfterSwallow(
-                reason: "Shell/script macro comes from a nested snippet",
+                reason: failure.diagnosticReason,
                 drop: .renderFailed,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 trace: trace
             )
-            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.nested")
+            notifyScriptMacroHint(titleKey: failure.toastTitleKey, messageKey: failure.messageKey)
             return
-        }
-        if !scriptCommands.isEmpty {
-            guard validateScriptExecutionAllowed(
-                snippet: snippet,
-                commands: scriptCommands,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            ) else {
-                return
-            }
         }
 
         let needsClipboard = MacroRenderer.referencesClipboard(inResolvedContent: nestedResolved, captures: captures)
@@ -340,7 +383,7 @@ extension EventTapEngine {
         // Defer clipboard macro rendering until after `BoardHoldOff.untilFree` completes inside
         // `TextInjectionPipeline.injectOnMain`, so back-to-back expansions never read DevType's
         // own in-flight paste payload.
-        if needsClipboard, !hasFillIn, scriptCommands.isEmpty {
+        if needsClipboard, !hasFillIn, !scriptPlan.hasExecutableCommands {
             finishDeferredClipboardInject(
                 snippet: snippet,
                 triggerUTF16Length: triggerUTF16Length,
@@ -461,19 +504,18 @@ extension EventTapEngine {
                                 }
                                 // Double-arm quiescence on panel close (panel Return must not abort).
                                 let postPanel = self.inputClock.arm()
-                                if !scriptCommands.isEmpty {
-                                    let activeExecution = Self.activeScriptExecution(
-                                        for: nestedResolved,
-                                        approvedCommands: scriptCommands,
+                                if scriptPlan.hasExecutableCommands {
+                                    let activeExecution = self.scriptExecutionCoordinator.activeExecution(
+                                        for: scriptPlan,
                                         fillValues: values
                                     )
-                                    if !activeExecution.commands.isEmpty {
+                                    if !activeExecution.isEmpty {
                                         self.executeScriptMacrosAndInject(
                                             snippet: snippet,
-                                            commands: activeExecution.commands,
+                                            plan: scriptPlan,
                                             fillValues: values,
-                                            fillInputs: activeExecution.fillInputs,
                                             lookup: lookup,
+                                            richLookup: richLookup,
                                             clipboardSnapshot: clipboardSnapshot,
                                             renderContext: renderContext,
                                             caseShape: caseShape,
@@ -526,12 +568,13 @@ extension EventTapEngine {
             return
         }
 
-        if !scriptCommands.isEmpty {
+        if scriptPlan.hasExecutableCommands {
             executeScriptMacrosAndInject(
                 snippet: snippet,
-                commands: scriptCommands,
+                plan: scriptPlan,
                 fillValues: [:],
                 lookup: lookup,
+                richLookup: richLookup,
                 clipboardSnapshot: clipboardSnapshot,
                 renderContext: renderContext,
                 caseShape: caseShape,
@@ -932,6 +975,140 @@ extension EventTapEngine {
         }
     }
 
+    /// Expands a snippet chosen from the non-activating caret-anchored trigger autocomplete popup,
+    /// looking up the `SnippetModel` in the current `SnippetMatchSnapshot` by `snippetID`.
+    ///
+    /// Erases only `typedPrefix` (the partial prefix sitting left of the caret) and routes through
+    /// `performDeferredExpand` + `TextInjectionPipeline` so macros, fill-ins, and undo-expansion
+    /// behave identically to normal typed trigger expansion.
+    ///
+    /// `acceptedInput` is armed when the accept key is swallowed. Input that reached the field after
+    /// it, before this claims the pipeline, sits between the prefix and the caret, so it aborts.
+    @discardableResult
+    public func expandFromTriggerAutocomplete(
+        snippetID: UUID,
+        typedPrefix: String,
+        focusPID: pid_t? = nil,
+        context: FrontmostContext? = nil,
+        acceptedInput: InputQuiescenceGuard? = nil
+    ) -> Bool {
+        guard let snippet = matchSnapshot.snippets.first(where: { $0.id == snippetID }) else {
+            return false
+        }
+        return expandFromTriggerAutocomplete(
+            snippet: snippet,
+            typedPrefix: typedPrefix,
+            focusPID: focusPID,
+            context: context,
+            acceptedInput: acceptedInput
+        )
+    }
+
+    /// Expands `snippet` in place by erasing `typedPrefix` from the active field and injecting
+    /// through `performDeferredExpand` + `TextInjectionPipeline`, preserving macros, fill-ins,
+    /// and undo-expansion.
+    @discardableResult
+    public func expandFromTriggerAutocomplete(
+        snippet: SnippetModel,
+        typedPrefix: String,
+        focusPID: pid_t? = nil,
+        context: FrontmostContext? = nil,
+        acceptedInput: InputQuiescenceGuard? = nil
+    ) -> Bool {
+        guard snippet.enabled, snippet.isTypedTriggerExpandable, !snippet.isSecret else {
+            return false
+        }
+        guard !typedPrefix.isEmpty else {
+            return false
+        }
+        guard !liveSecureInputProbe() else {
+            notifyExpansionRefused(.secureInputLive)
+            return false
+        }
+
+        // `context` is the app the list was built for. The rules are judged against the live one:
+        // its window title or address may have changed while the popup was open.
+        let effectiveContext = frontmostContext
+        if let context, context.processID != effectiveContext.processID {
+            return false
+        }
+        guard !effectiveContext.isMuted else {
+            return false
+        }
+
+        // The same app, site and scope rules as a typed trigger, including the check of an address or
+        // title that is not cached yet, which `performDeferredExpand` makes before it erases anything.
+        let matchState = matchSnapshot
+        let scopeContext = scopeMatchContext(for: effectiveContext, snapshot: matchState)
+        guard snippet.appliesTo(
+            context: scopeContext,
+            compiledScope: matchState.compiledScopeRules[snippet.id]
+        ) else {
+            return false
+        }
+        let needsVerification = snippet.requiresDeferredURLVerification(for: scopeContext)
+            || effectiveContext.needsAppRuleVerification
+        let pendingURLContext = needsVerification ? effectiveContext : nil
+
+        let snapshot = expansionEnvironment.permissionSnapshot()
+        let plan = InjectionPlanner().plan(
+            snapshot: snapshot,
+            isTerminal: effectiveContext.isTerminal
+        )
+        guard EventTapEngine.shouldSwallowTrigger(plan: plan) else {
+            notifyExpansionRefused(.plannerRefused)
+            return false
+        }
+
+        // Cancel any held ambiguous short trigger before claiming the inject pipeline.
+        _ = heldCoordinator.cancelAll(reason: .longerTriggerWon)
+
+        guard tryBeginExpansion() else {
+            return false
+        }
+
+        // Checked after the claim: from here on, new keys are held as type-ahead instead of
+        // reaching the field.
+        if let acceptedInput, case .abort = inputClock.decide(acceptedInput) {
+            endExpansion()
+            return false
+        }
+
+        resetBuffer()
+
+        // The acceptance key (Tab / Return / ⌘1–⌘9) was swallowed on the tap thread, so only
+        // `typedPrefix` sits left of the caret in the active field.
+        let erasePlan = ErasePlan(
+            text: typedPrefix,
+            caseInsensitive: !snippet.isCaseSensitive
+        )
+        let resolvedPID = focusPID ?? effectiveContext.processID
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
+        let expansionPolicyOverride = effectiveContext.expansionPolicyOverride
+
+        processingQueue.async { [weak self] in
+            self?.performDeferredExpand(
+                snippet: snippet,
+                additionalCandidates: [],
+                typedTrigger: typedPrefix,
+                triggerUTF16Length: typedPrefix.utf16.count,
+                lastEventUTF16Count: 0,
+                swallowed: .notSwallowed,
+                terminator: "",
+                eraseCountOverride: nil,
+                erasePlan: erasePlan,
+                armedFocusPID: resolvedPID,
+                textSuffix: "",
+                caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: typedPrefix),
+                captures: [:],
+                pendingURLContext: pendingURLContext,
+                expansionPolicyOverride: expansionPolicyOverride,
+                tapMatchedAt: tapMatchedAt
+            )
+        }
+        return true
+    }
+
     /// Whether text meant for the app `sourcePID` may go to whatever has focus now. A caller that
     /// named no app asked for the focused one.
     public static func isInsertTargetFrontmost(sourcePID: pid_t?, frontmostPID: pid_t?) -> Bool {
@@ -1003,6 +1180,7 @@ extension EventTapEngine {
                     triggerKeyword: "",
                     replacementText: text
                 )
+                let currentContext = self.externalFrontmostContext
                 let suspension = EventTapEngine.shared.suspendMatching(reason: "aiTransformInject")
                 self.pipeline.inject(
                     snippet: carrier,
@@ -1012,6 +1190,8 @@ extension EventTapEngine {
                     erasePlan: .empty,
                     preResolvedText: text,
                     secureClipboardPaste: true,
+                    windowTitle: currentContext.windowTitle,
+                    browserURL: currentContext.browserURL,
                     completion: { _ in
                         suspension.release()
                         completion?()
@@ -1199,6 +1379,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1215,6 +1396,7 @@ extension EventTapEngine {
             preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
+            richSnippetLookup: pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver),
             fillValues: fillValues,
             renderContext: renderContext,
             caseShape: caseShape,
@@ -1225,6 +1407,8 @@ extension EventTapEngine {
             onDeliveryBudgetCommitted: { [weak self] budget in
                 self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
             },
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL,
             completion: { [weak self] outcome in
                 self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
                 self?.endExpansion()
@@ -1417,6 +1601,7 @@ extension EventTapEngine {
             )
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1426,6 +1611,7 @@ extension EventTapEngine {
             eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan,
             snippetLookup: lookup,
+            richSnippetLookup: pipeline.richSnippetLookup(using: matchSnapshot.nestedResolver),
             caseShape: triggerCaseShape,
             captures: captures,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
@@ -1435,6 +1621,8 @@ extension EventTapEngine {
             onDeliveryBudgetCommitted: { [weak self] budget in
                 self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
             },
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL,
             completion: { [weak self] outcome in
                 self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
                 self?.endExpansion()
@@ -1453,51 +1641,6 @@ extension EventTapEngine {
         } else if let refusalReason = outcome.expansionRefusalReason {
             notifyExpansionRefused(refusalReason)
         }
-    }
-
-    /// Validates policy and per-snippet SHA-256 trust before any subprocess is spawned.
-    private func validateScriptExecutionAllowed(
-        snippet: SnippetModel,
-        commands: [ScriptCommandDescriptor],
-        erasePlan: ErasePlan,
-        swallowed: SwallowedKey,
-        trace: ExpansionTraceRecorder? = nil
-    ) -> Bool {
-        if snippet.isSecret {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are blocked in secret snippets",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
-            return false
-        }
-        guard ScriptMacroPreferences.isEnabled() else {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are disabled in Preferences",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
-            return false
-        }
-        guard let hash = ScriptMacroExtractor.contentHash(for: commands),
-              ScriptTrustLedger.shared.isApproved(snippetID: snippet.id, contentHash: hash) else {
-            refuseAfterSwallow(
-                reason: "Shell/script macro requires approval",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed,
-                trace: trace
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
-            return false
-        }
-        return true
     }
 
     /// Records refuse and reinjects the swallowed key while `isExpanding` still suppresses rematch.
@@ -1686,14 +1829,12 @@ extension EventTapEngine {
         approvedCommands: [ScriptCommandDescriptor],
         fillValues: [Int: String]
     ) -> (commands: [ScriptCommandDescriptor], fillInputs: [String: String]) {
-        guard !approvedCommands.isEmpty else { return ([], [:]) }
-        let approvedSet = Set(approvedCommands)
-        let tokens = MacroParser.parse(content)
-        let activeCommands = MacroParser.activeScriptCommands(in: tokens, fillValues: fillValues)
-            .filter { approvedSet.contains($0) }
-        guard !activeCommands.isEmpty else { return ([], [:]) }
-        let activeInputs = MacroParser.activeFillInputs(in: tokens, fillValues: fillValues)
-        return (activeCommands, activeInputs)
+        let active = ScriptMacroExecutionCoordinator.activeExecution(
+            for: content,
+            approvedCommands: approvedCommands,
+            fillValues: fillValues
+        )
+        return (active.commands, active.fillInputs)
     }
 
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
@@ -1701,10 +1842,10 @@ extension EventTapEngine {
     /// injecting the final literal-provenance result.
     private func executeScriptMacrosAndInject(
         snippet: SnippetModel,
-        commands: [ScriptCommandDescriptor],
+        plan: ScriptMacroExecutionCoordinator.PreparedPlan,
         fillValues: [Int: String],
-        fillInputs: [String: String] = [:],
         lookup: @escaping (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)? = nil,
         clipboardSnapshot: String?,
         renderContext: MacroRenderContext,
         caseShape: TriggerCaseShape,
@@ -1723,12 +1864,12 @@ extension EventTapEngine {
         // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
         endExpansion()
 
-        let timeout = ScriptMacroPreferences.timeout()
         trace?.beginScriptMacro()
-        ScriptMacroRunner.resolveAllAsync(
-            commands: commands,
-            timeout: timeout,
-            fillInputs: fillInputs
+        scriptExecutionCoordinator.execute(
+            plan: plan,
+            fillValues: fillValues,
+            baseEnvironment: renderContext.environment,
+            checkSecureInput: false
         ) { [weak self] result in
             trace?.endScriptMacro()
             guard let self else {
@@ -1740,7 +1881,7 @@ extension EventTapEngine {
                 trace?.cancel()
                 self.processingQueue.async {
                     self.refuseScriptMacroAfterRelease(
-                        reason: failure.localizationKey,
+                        reason: failure.diagnosticReason,
                         erasePlan: erasePlan,
                         swallowed: swallowed,
                         quiescence: quiescence,
@@ -1748,17 +1889,18 @@ extension EventTapEngine {
                     )
                 }
                 self.notifyScriptMacroHint(
-                    titleKey: "script.toast.failed.title",
-                    messageKey: failure.localizationKey
+                    titleKey: failure.toastTitleKey,
+                    messageKey: failure.messageKey
                 )
 
-            case .success(let outputs):
+            case .success(let scriptEnvironment):
                 self.processingQueue.async {
                     self.completeScriptMacroInject(
                         snippet: snippet,
-                        outputs: outputs,
+                        scriptEnvironment: scriptEnvironment,
                         fillValues: fillValues,
                         lookup: lookup,
+                        richLookup: richLookup,
                         clipboardSnapshot: clipboardSnapshot,
                         renderContext: renderContext,
                         caseShape: caseShape,
@@ -1781,9 +1923,10 @@ extension EventTapEngine {
 
     private func completeScriptMacroInject(
         snippet: SnippetModel,
-        outputs: [ScriptCommandDescriptor: String],
+        scriptEnvironment: MacroEnvironment,
         fillValues: [Int: String],
         lookup: @escaping (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)? = nil,
         clipboardSnapshot: String?,
         renderContext: MacroRenderContext,
         caseShape: TriggerCaseShape,
@@ -1875,25 +2018,7 @@ extension EventTapEngine {
             return
         }
 
-        var outputByKey: [String: String] = [:]
-        for (descriptor, value) in outputs {
-            outputByKey["\(descriptor.kind.rawValue)\u{0}\(descriptor.command)"] = value
-        }
-
-        var scriptEnv = renderContext.environment
-        scriptEnv.scriptResolver = { kind, command in
-            let key = "\(kind.rawValue)\u{0}\(command)"
-            guard let output = outputByKey[key] else {
-                return .failure(.unapproved)
-            }
-            return .success(output)
-        }
-        let scriptContext = MacroRenderContext(
-            clipboardText: clipboardSnapshot ?? "",
-            selectedText: renderContext.selectedText,
-            now: renderContext.now,
-            environment: scriptEnv
-        )
+        let scriptContext = renderContext.withEnvironment(scriptEnvironment)
 
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
@@ -1901,7 +2026,7 @@ extension EventTapEngine {
             lookup: lookup,
             clipboardText: clipboardSnapshot,
             now: renderContext.now,
-            environment: scriptEnv,
+            environment: scriptEnvironment,
             context: scriptContext,
             caseShape: caseShape
         )
@@ -1978,6 +2103,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         let suspension = suspendMatching(reason: "scriptMacroInject")
         pipeline.inject(
             snippet: snippet,
@@ -1995,9 +2121,12 @@ extension EventTapEngine {
             preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
+            richSnippetLookup: richLookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
-            trace: trace
+            trace: trace,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL
         ) { [weak self] outcome in
             suspension.release()
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)

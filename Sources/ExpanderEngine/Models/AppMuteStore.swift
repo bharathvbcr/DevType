@@ -72,6 +72,9 @@ public final class AppMuteStore {
     /// True when this facade delegates all reads and writes to an `AppRuleStore`.
     var isBackedByRuleStore: Bool { backingRuleStore != nil }
 
+    /// The rule store holding site and window rules, when this facade is backed by one.
+    var contextRuleStore: AppRuleStore? { backingRuleStore }
+
     /// Creates a compatibility facade backed by `ruleStore`.
     public init(ruleStore: AppRuleStore) {
         self.backingRuleStore = ruleStore
@@ -383,24 +386,20 @@ public final class AppMuteStore {
     }
 
     public func isMuted(_ bundleID: String?) -> Bool {
-        isMuted(bundleID ?? "")
-    }
-
-    public func isMuted(_ bundleID: String) -> Bool {
         if let backingRuleStore {
-            if bundleID.isEmpty {
-                return backingRuleStore.filterMode() == .onlyListed
-            }
             return backingRuleStore.isBlocked(bundleID)
         }
-        guard !isSelfBundleIdentifier(bundleID) else { return false }
+        let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty, isSelfBundleIdentifier(trimmed) {
+            return false
+        }
         lock.lock()
         defer { lock.unlock() }
-        if bundleID.isEmpty {
+        if trimmed.isEmpty {
             return filterMode == .allowlist
         }
-        let listed = mutedBundleIDs.contains(bundleID)
-            || mutedBundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+        let listed = mutedBundleIDs.contains(trimmed)
+            || mutedBundleIDs.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
         switch filterMode {
         case .denylist:
             return listed

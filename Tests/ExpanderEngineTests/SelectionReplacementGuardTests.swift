@@ -1712,4 +1712,54 @@ final class SelectionReplacementGuardTests: XCTestCase {
             XCTAssertEqual(live.pid(climbed), live.pid(element))
         }
     }
+
+    /// Even when `requiresEvidence` is false (clipboard fallback or widened AX read), `Confirmer`
+    /// must verify `replacement.sourcePID` against the live frontmost PID and refuse with
+    /// `.focusMoved` if the user switched apps before delivery.
+    func testConfirmerRefusesWithFocusMovedOnSourcePIDMismatchEvenWhenRequiresEvidenceIsFalse() throws {
+        let clipboardReplacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                requiresEvidence: false,
+                provenance: .focused,
+                sourcePID: 4_242
+            )
+        )
+        let widenedReplacement = try XCTUnwrap(
+            SelectionReplacement(
+                original: original,
+                requiresEvidence: false,
+                provenance: .ancestor(1),
+                sourcePID: 4_242
+            )
+        )
+
+        func run(
+            _ replacement: SelectionReplacement,
+            frontmostPID: pid_t?
+        ) -> SelectionReplacementGuard.Confirmer.Verdict? {
+            let access = SelectionReplacementGuard.Confirmer.Access(
+                observe: { _ in self.observation(value: nil) },
+                select: { _, _ in false },
+                schedule: { _, action in action() },
+                frontmostPID: { frontmostPID }
+            )
+            var verdict: SelectionReplacementGuard.Confirmer.Verdict?
+            SelectionReplacementGuard.Confirmer(access: access).confirm(replacement, element: nil) {
+                verdict = $0
+            }
+            return verdict
+        }
+
+        // Matching frontmost PID permits `.unverified` delivery.
+        XCTAssertEqual(run(clipboardReplacement, frontmostPID: 4_242), .unverified)
+        XCTAssertEqual(run(widenedReplacement, frontmostPID: 4_242), .unverified)
+
+        // Foreign frontmost PID refuses with `.focusMoved`.
+        XCTAssertEqual(run(clipboardReplacement, frontmostPID: 9_999), .refused(.focusMoved))
+        XCTAssertEqual(run(widenedReplacement, frontmostPID: 9_999), .refused(.focusMoved))
+
+        // Nil frontmost PID also fails closed with `.focusMoved`.
+        XCTAssertEqual(run(clipboardReplacement, frontmostPID: nil), .refused(.focusMoved))
+    }
 }

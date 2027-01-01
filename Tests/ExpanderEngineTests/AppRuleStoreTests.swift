@@ -193,6 +193,35 @@ final class AppRuleStoreTests: XCTestCase {
         XCTAssertEqual(context.expansionPolicyOverride, policy)
     }
 
+    func testEventTapEngineBundlelessProcessFailClosedInAllowlistAndOpenInDenylist() throws {
+        let dir = try makeTempDir(prefix: "DevTypeEventTapBundleless")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let engine = EventTapEngine()
+
+        // Denylist mode: bundleless process is unmuted on both update and refresh.
+        ruleStore.setFilterMode(.allExcept)
+        engine.updateFrontmostContext(bundleID: nil, processID: 4_242, ruleStore: ruleStore)
+        XCTAssertFalse(engine.frontmostContext.isMuted)
+
+        // Switching to Allowlist mode and refreshing must mute the cached bundleless context.
+        ruleStore.setFilterMode(.onlyListed)
+        engine.refreshAppRuleContext(from: ruleStore)
+        XCTAssertTrue(engine.frontmostContext.isMuted)
+
+        // Direct updateFrontmostContext with nil, empty, and whitespace bundle IDs in Allowlist mode.
+        for bundleID in [nil, "", "   "] as [String?] {
+            engine.updateFrontmostContext(bundleID: bundleID, processID: 4_243, ruleStore: ruleStore)
+            XCTAssertTrue(engine.frontmostContext.isMuted)
+        }
+
+        // Switching back to Denylist mode and refreshing unmutes the cached bundleless context.
+        ruleStore.setFilterMode(.allExcept)
+        engine.refreshAppRuleContext(from: ruleStore)
+        XCTAssertFalse(engine.frontmostContext.isMuted)
+    }
+
     // MARK: - Per-App ExpansionPolicy Overrides in AbbreviationMatcher
 
     func testAbbreviationMatcherAppliesPerAppExpansionPolicyOverrides() {

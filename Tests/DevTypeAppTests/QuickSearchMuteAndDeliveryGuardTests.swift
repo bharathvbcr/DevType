@@ -97,6 +97,33 @@ final class QuickSearchMuteAndDeliveryGuardTests: XCTestCase {
         )
     }
 
+    func testDeliveryGuardRefusesMutedSiteAndUnknownPage() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-site-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        XCTAssertTrue(ruleStore.upsertContextRule(
+            AppContextRule(urlPattern: "github.com", rule: AppRule(enabled: false))
+        ))
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+        let snippet = SnippetModel(title: "Hello", triggerKeyword: ";hi", replacementText: "Hello")
+        func decision(_ url: String?) -> SearchExpansionDeliveryDecision {
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: nil,
+                scopeContext: ScopeMatchContext(
+                    bundleID: "com.google.Chrome", windowTitle: "Tab", browserURL: url
+                ),
+                muteStore: muteStore
+            )
+        }
+        XCTAssertEqual(decision("https://github.com/org"), .refuseMutedApp(bundleID: "com.google.Chrome"))
+        XCTAssertEqual(decision(nil), .refuseMutedApp(bundleID: "com.google.Chrome"))
+        XCTAssertEqual(decision("https://example.com"), .allow)
+    }
+
     func testDeliveryGuardRefusesOutOfScopeGroupAndSnippetAndAllowsInScope() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-scope-guard-\(UUID().uuidString)", isDirectory: true)
@@ -147,6 +174,68 @@ final class QuickSearchMuteAndDeliveryGuardTests: XCTestCase {
                 muteStore: muteStore
             ),
             .refuseOutOfScope(bundleID: "com.tinyspeck.slackmacgap")
+        )
+    }
+
+    func testBundlelessProcessDowngradesResolvedModeAndRefusesDeliveryInAllowlistMode() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-bundleless-guard-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ruleStore = AppRuleStore(fileURL: tempDir.appendingPathComponent("app-rules.json"))
+        let muteStore = AppMuteStore(ruleStore: ruleStore)
+        let snippet = SnippetModel(title: "Hello", triggerKeyword: ";hi", replacementText: "Hello")
+        let group = SnippetGroup(name: "General", snippets: [snippet])
+
+        // Allowlist mode: nil sourceApp / nil or blank scopeContext fails closed.
+        ruleStore.setFilterMode(.onlyListed)
+        XCTAssertEqual(
+            InlineSearchPanel.resolvedMode(requested: .insert, sourceApp: nil, muteStore: muteStore),
+            .copy
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: nil,
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: nil)
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: ScopeMatchContext(bundleID: ""),
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: "")
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: ScopeMatchContext(bundleID: "   "),
+                muteStore: muteStore
+            ),
+            .refuseMutedApp(bundleID: "   ")
+        )
+
+        // Denylist mode: bundleless process remains allowed.
+        ruleStore.setFilterMode(.allExcept)
+        XCTAssertEqual(
+            InlineSearchPanel.resolvedMode(requested: .insert, sourceApp: nil, muteStore: muteStore),
+            .insert
+        )
+        XCTAssertEqual(
+            SearchExpansionDeliveryGuard.evaluate(
+                snippet: snippet,
+                group: group,
+                scopeContext: nil,
+                muteStore: muteStore
+            ),
+            .allow
         )
     }
 

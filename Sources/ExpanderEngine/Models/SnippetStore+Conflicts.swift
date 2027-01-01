@@ -94,7 +94,7 @@ extension SnippetStore {
     public func previewConflictDiff() -> LibraryDiff? {
         let conflicts = unresolvedConflicts()
         guard !conflicts.isEmpty else { return nil }
-        let localGroups = loadGroups()
+        let localGroups = loadPrimaryGroups()
         guard let remoteDocument = try? foldConflictVersions(
             conflicts,
             initial: nil,
@@ -105,7 +105,7 @@ extension SnippetStore {
         return LibraryDiff.compute(from: localGroups, to: remoteDocument.transactionGroups)
     }
 
-    /// Computes a three-way merge preview against the device-local base snapshot (when present),
+    /// Computes a three-way merge preview against the device-local base snapshot (when usable),
     /// or falls back to a two-way conflict review (`hasBaseSnapshot == false`) so every differing
     /// snippet can still be resolved per item with Local, Remote, or Keep Both.
     ///
@@ -114,7 +114,7 @@ extension SnippetStore {
     public func previewThreeWayConflictMerge() -> LibraryDiff.ThreeWayMergeResult? {
         let conflicts = unresolvedConflicts()
         guard !conflicts.isEmpty else { return nil }
-        let localGroups = Self.sanitizeGroups(loadGroups())
+        let localGroups = Self.sanitizeGroups(loadPrimaryGroups())
         let localDoc = SnippetDocument(groups: localGroups)
         guard let remoteDoc = try? foldConflictVersions(
             conflicts,
@@ -123,10 +123,21 @@ extension SnippetStore {
         ) else {
             return nil
         }
-        if let baseDoc = baseSnapshots.load(for: fileURL) {
+        if let baseDoc = commonAncestor(local: localDoc, remote: remoteDoc) {
             return LibraryDiff.mergeThreeWay(base: baseDoc, local: localDoc, remote: remoteDoc)
         }
         return LibraryDiff.twoWayConflictReview(local: localDoc, remote: remoteDoc)
+    }
+
+    /// The base snapshot, or `nil` when it is absent or cannot be the ancestor of both sides.
+    /// Every load and save on this Mac refreshes the snapshot, so it often holds just the latest
+    /// local version. Merging against that would take every remote edit over the local one.
+    private func commonAncestor(local: SnippetDocument, remote: SnippetDocument) -> SnippetDocument? {
+        guard let base = baseSnapshots.load(for: fileURL),
+              LibraryDiff.bothSidesDiverged(from: base, local: local, remote: remote) else {
+            return nil
+        }
+        return base
     }
 
     /// Capture, recovery copies, verified adoption, and version cleanup share the same mutation
@@ -170,7 +181,7 @@ extension SnippetStore {
             return resolveExtendedConflictsSerialized(detected, keeping: choice)
         }
 
-        let localDocument = SnippetDocument(groups: Self.sanitizeGroups(loadGroups()))
+        let localDocument = SnippetDocument(groups: Self.sanitizeGroups(loadPrimaryGroups()))
         var result: LibraryConflictRecovery.Outcome?
         var coordinationError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -206,12 +217,11 @@ extension SnippetStore {
                 case .merge:
                     if conflictVersions.isEmpty {
                         localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
-                    } else if let baseDoc = baseSnapshots.load(for: fileURL),
-                              let remoteDoc = try foldConflictVersions(
-                                  conflictVersions,
-                                  initial: nil,
-                                  baseline: localDocument.transactionGroups
-                              ) {
+                    } else if let remoteDoc = try foldConflictVersions(
+                        conflictVersions,
+                        initial: nil,
+                        baseline: localDocument.transactionGroups
+                    ), let baseDoc = commonAncestor(local: localDocument, remote: remoteDoc) {
                         let merged = LibraryDiff.mergeThreeWay(
                             base: baseDoc,
                             local: localDocument,
@@ -236,7 +246,7 @@ extension SnippetStore {
                         baseline: localDocument.transactionGroups
                     ) {
                         let resolved: SnippetDocument
-                        if let baseDoc = baseSnapshots.load(for: fileURL) {
+                        if let baseDoc = commonAncestor(local: localDocument, remote: remoteDoc) {
                             resolved = LibraryDiff.mergeThreeWay(
                                 base: baseDoc,
                                 local: localDocument,
@@ -313,7 +323,7 @@ extension SnippetStore {
         keeping choice: ConflictChoice
     ) -> ConflictResolutionOutcome {
         let fm = FileManager.default
-        let localGroups = Self.sanitizeGroups(loadGroups())
+        let localGroups = Self.sanitizeGroups(loadPrimaryGroups())
         let localDoc = SnippetDocument(groups: localGroups)
 
         // Build target document based on user's choice with strict decode validation.
@@ -336,12 +346,11 @@ extension SnippetStore {
             }
         case .merge:
             do {
-                if let baseDoc = baseSnapshots.load(for: fileURL),
-                   let remoteDoc = try foldConflictVersions(
-                       conflicts,
-                       initial: nil,
-                       baseline: localDoc.transactionGroups
-                   ) {
+                if let remoteDoc = try foldConflictVersions(
+                    conflicts,
+                    initial: nil,
+                    baseline: localDoc.transactionGroups
+                ), let baseDoc = commonAncestor(local: localDoc, remote: remoteDoc) {
                     targetDoc = LibraryDiff.mergeThreeWay(
                         base: baseDoc,
                         local: localDoc,
@@ -364,7 +373,7 @@ extension SnippetStore {
                     initial: nil,
                     baseline: localDoc.transactionGroups
                 ) {
-                    if let baseDoc = baseSnapshots.load(for: fileURL) {
+                    if let baseDoc = commonAncestor(local: localDoc, remote: remoteDoc) {
                         targetDoc = LibraryDiff.mergeThreeWay(
                             base: baseDoc,
                             local: localDoc,

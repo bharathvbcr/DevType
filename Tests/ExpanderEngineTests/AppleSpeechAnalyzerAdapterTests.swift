@@ -816,9 +816,10 @@ final class AppleSpeechAnalyzerAdapterTests: XCTestCase {
         XCTAssertNil(first, "Explicit cancellation is cooperative, not a provider failure")
         let second = try await secondTask.value
         XCTAssertEqual(second?.rawTranscript.text, secondID.description)
-        let firstWasCancelled = await gate.wasCancelled(firstID)
+        // The stream ends as soon as the session is cancelled; the runtime work it cancels notices
+        // on its own task, which can be later.
+        await eventually { await gate.wasCancelled(firstID) }
         let secondWasCancelled = await gate.wasCancelled(secondID)
-        XCTAssertTrue(firstWasCancelled)
         XCTAssertFalse(secondWasCancelled)
     }
 

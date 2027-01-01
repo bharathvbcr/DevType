@@ -1035,4 +1035,130 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             expectedPrefixBeforeCursor: "let x = 1\n"
         )
     }
+
+    // MARK: - PreviewHTMLRenderer & Pipeline Contract Tests
+
+    /// The preview has to show the lines the paste will produce. The spec's bare newline, which a
+    /// web view collapses to a space, is available to the conformance runner on request.
+    func testPreviewLinkPolicyJudgesTheDestinationAsWritten() {
+        XCTAssertEqual(
+            PreviewHTMLRenderer.render("<https://foo.bar.`baz>`"),
+            "<p><a href=\"https://foo.bar.%60baz\">https://foo.bar.`baz</a>`</p>\n"
+        )
+        for source in ["[a](<java script:x>)", "[a](\u{1}javascript:x)", "[a](//evil.example)", "[a](%6Aavascript:x)"] {
+            XCTAssertFalse(PreviewHTMLRenderer.render(source).contains("<a "), source)
+        }
+    }
+
+    func testPreviewHTMLKeepsSingleLineBreaksLikePasteboard() throws {
+        for source in ["Best regards,\nAlex\nDevType", "- one\n  two", "> a\n> **b**\nc", "foo  \nbar\\\nbaz"] {
+            let compiled = MarkdownRichTextCompiler.compile(source)
+            let pasteboardHTML = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+            let previewHTML = MarkdownRichTextCompiler.compilePreviewHTML(source).html
+            let pastedBreaks = pasteboardHTML.components(separatedBy: "<br />").count - 1
+
+            XCTAssertGreaterThan(pastedBreaks, 0, source)
+            XCTAssertEqual(previewHTML.components(separatedBy: "<br />").count - 1, pastedBreaks, previewHTML)
+        }
+    }
+
+    func testPreviewHTMLRendererOffersCommonMarkSoftBreaksForConformanceChecks() throws {
+        let source = "foo\nbaz"
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source, softBreaks: .commonMark)
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let pasteboardHTML = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertEqual(preview.html.trimmingCharacters(in: .whitespacesAndNewlines), "<p>foo\nbaz</p>")
+        XCTAssertEqual(pasteboardHTML, "<p>foo<br />\nbaz</p>")
+        XCTAssertEqual(preview.plainText, compiled.plainText)
+    }
+
+    func testPreviewHTMLRendererSupportsNativeGFMAutolinksNestedTaskListsAndTables() {
+        let source = """
+        Visit https://devtype.app or www.example.org or team@example.com.
+
+        - [x] Parent task
+          - [ ] Child task
+        """
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source)
+
+        XCTAssertTrue(preview.html.contains("<a href=\"https://devtype.app\">https://devtype.app</a>"), preview.html)
+        XCTAssertTrue(preview.html.contains("<a href=\"http://www.example.org\">www.example.org</a>"), preview.html)
+        XCTAssertTrue(preview.html.contains("<a href=\"mailto:team@example.com\">team@example.com</a>"), preview.html)
+        XCTAssertTrue(preview.html.contains("<input checked=\"\" disabled=\"\" type=\"checkbox\"> Parent task"), preview.html)
+        XCTAssertTrue(preview.html.contains("<input disabled=\"\" type=\"checkbox\"> Child task"), preview.html)
+    }
+
+    func testPreviewHTMLAndPasteboardEnforceIdenticalSecurityAndMermaidContracts() throws {
+        let source = """
+        <script>alert(1)</script>
+
+        Inline <iframe src="evil.html"></iframe> and ![Offline Logo](https://example.com/logo.png).
+
+        Links: [OK](https://devtype.app), [JS](javascript:alert(1)), [File](file:///etc/passwd), [FTP](ftp://files.example.com), [Rel](/relative), [Proto](//evil.example.com).
+
+        ```mermaid
+        flowchart TD
+            A[Start] --> B[End]
+        ```
+        """
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source)
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let pasteboardHTML = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertEqual(preview.plainText, compiled.plainText)
+
+        for (label, html) in [("preview", preview.html), ("pasteboard", pasteboardHTML)] {
+            XCTAssertFalse(html.contains("<script>"), "\(label) must escape raw <script>")
+            XCTAssertFalse(html.contains("<iframe"), "\(label) must escape raw <iframe>")
+            XCTAssertFalse(html.contains("<img"), "\(label) must never emit <img> tags")
+            XCTAssertTrue(html.contains("Offline Logo"), "\(label) must preserve image alt text")
+            XCTAssertTrue(html.contains("<a href=\"https://devtype.app\">OK</a>"), "\(label) must keep allowlisted https link")
+            XCTAssertFalse(html.contains("javascript:"), "\(label) must strip javascript: scheme")
+            XCTAssertFalse(html.contains("file://"), "\(label) must strip file:// scheme")
+            XCTAssertFalse(html.contains("ftp://"), "\(label) must strip ftp:// scheme")
+            XCTAssertFalse(html.contains("href=\"/relative\""), "\(label) must strip relative links")
+            XCTAssertFalse(html.contains("href=\"//evil.example.com\""), "\(label) must strip scheme-relative links")
+            XCTAssertTrue(
+                html.contains("<pre><code class=\"language-mermaid\">flowchart TD\n    A[Start] --&gt; B[End]\n</code></pre>"),
+                "\(label) must preserve Mermaid fenced code block"
+            )
+        }
+    }
+
+    func testCompilePreviewHTMLLiteralRangesPreventAutolinkingSubstitutedURLs() {
+        let substituted = "https://untrusted.example.com"
+        let source = "Clipboard: \(substituted)"
+        let range = NSRange(location: ("Clipboard: " as NSString).length, length: (substituted as NSString).length)
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source, literalRanges: [range])
+
+        XCTAssertFalse(preview.html.contains("<a "), preview.html)
+        XCTAssertTrue(preview.html.contains("https://untrusted.example.com"), preview.html)
+        XCTAssertEqual(preview.plainText, "Clipboard: https://untrusted.example.com")
+    }
+
+    func testPreviewHTMLRendererIsThreadSafeOffMainThread() {
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "devtype.preview.renderer.concurrent", attributes: .concurrent)
+        let lock = NSLock()
+        var failures: [String] = []
+
+        for index in 0..<24 {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                let markdown = "Item \(index): https://devtype.app/\(index)\nLine 2\n\n- [x] Done \(index)"
+                let preview = MarkdownRichTextCompiler.compilePreviewHTML(markdown)
+                if !preview.html.contains("<a href=\"https://devtype.app/\(index)\">https://devtype.app/\(index)</a>")
+                    || !preview.html.contains("</a><br />\nLine 2</p>") {
+                    lock.lock()
+                    failures.append("Unexpected HTML for index \(index): \(preview.html)")
+                    lock.unlock()
+                }
+            }
+        }
+
+        XCTAssertEqual(group.wait(timeout: .now() + 10.0), .success)
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
+    }
 }

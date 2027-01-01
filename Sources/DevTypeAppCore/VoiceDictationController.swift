@@ -291,6 +291,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
     private let audioArbitrator: VoiceAudioArbitrator
+    private let muteStore: AppMuteStore
     private var closeRecoveryPopoverForTesting: (@Sendable () -> Void)?
     private var continuePostConsentForTesting: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode, TranscriptionEngine) -> Void)?
     private var preflight = VoiceDictationPreflightEnvironment()
@@ -298,6 +299,18 @@ public final class VoiceDictationController: @unchecked Sendable {
     private var showErrorForTesting: (@Sendable (String, VoiceHUDActionKind?) -> Void)?
     private var showReadyNoticeForTesting: (@Sendable (String) -> Void)?
     private var preflightTerminalForTesting: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
+    private var targetBundleIdentifierOverrideForTesting: (@Sendable (NSRunningApplication?) -> String?)?
+    private var showMutedAppNoticeForTesting: (@Sendable (String?) -> Void)?
+    private var performAITextDeliveryForTesting: (@MainActor (String, NSRunningApplication?, SelectionReplacement?) -> Void)?
+    private var aiTransformRouterForTesting: AITransformRouter?
+    private var sourceBundleIDOverrideForTesting: String?
+    private var insertionServiceForTesting: VoiceInsertionService?
+    private var updateVoiceAIHUDForTesting: (@Sendable (VoiceHUDState) -> Void)?
+    private var deliverAITextGateForTesting: ((
+        @escaping (SelectionReader.SourceUnavailability) -> Void,
+        @escaping (@escaping @Sendable () -> Bool) -> Void
+    ) -> Void)?
+    private var injectAITextForTesting: ((String, SelectionReplacement?) -> Void)?
     private let speechHandoff: @Sendable () async -> Void
 
     private var synthesisTask: Task<Void, Never>?
@@ -309,6 +322,7 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     init(
         audioArbitrator: VoiceAudioArbitrator = .shared,
+        muteStore: AppMuteStore = .shared,
         speechOutputCoordinator: SpeechOutputCoordinator? = nil,
         speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
@@ -318,6 +332,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         onSynthesisCancelled: (@Sendable () -> Void)? = nil
     ) {
         self.audioArbitrator = audioArbitrator
+        self.muteStore = muteStore
         if let speechOutputCoordinator {
             self.speechOutputCoordinator = speechOutputCoordinator
         } else if audioArbitrator === VoiceAudioArbitrator.shared {
@@ -358,6 +373,7 @@ public final class VoiceDictationController: @unchecked Sendable {
     // MARK: - Testing
 
     static func makeForTesting(
+        muteStore: AppMuteStore = .shared,
         onCancelCoordinatorSession: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)? = nil,
         onHideHUD: (@Sendable () -> Void)? = nil,
         onCloseRecoveryPopover: (@Sendable () -> Void)? = nil,
@@ -366,9 +382,21 @@ public final class VoiceDictationController: @unchecked Sendable {
         onBeginSession: (@Sendable (VoiceDictationLifecycle.Attempt, DictationMode) -> Void)? = nil,
         onShowError: (@Sendable (String, VoiceHUDActionKind?) -> Void)? = nil,
         onShowReadyNotice: (@Sendable (String) -> Void)? = nil,
-        onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil
+        onPreflightTerminal: (@Sendable (VoiceTerminalDiagnostic) -> Void)? = nil,
+        targetBundleIdentifierOverride: (@Sendable (NSRunningApplication?) -> String?)? = nil,
+        onShowMutedAppNotice: (@Sendable (String?) -> Void)? = nil,
+        onPerformAITextDelivery: (@MainActor (String, NSRunningApplication?, SelectionReplacement?) -> Void)? = nil,
+        aiTransformRouter: AITransformRouter? = nil,
+        sourceBundleIDOverride: String? = nil,
+        insertionService: VoiceInsertionService? = nil,
+        onUpdateVoiceAIHUD: (@Sendable (VoiceHUDState) -> Void)? = nil,
+        onDeliverAITextGate: ((
+            @escaping (SelectionReader.SourceUnavailability) -> Void,
+            @escaping (@escaping @Sendable () -> Bool) -> Void
+        ) -> Void)? = nil,
+        onInjectAIText: ((String, SelectionReplacement?) -> Void)? = nil
     ) -> VoiceDictationController {
-        let controller = VoiceDictationController()
+        let controller = VoiceDictationController(muteStore: muteStore)
         controller.cancelCoordinatorSessionForTesting = onCancelCoordinatorSession
         controller.hideHUDForTesting = onHideHUD
         controller.closeRecoveryPopoverForTesting = onCloseRecoveryPopover
@@ -378,6 +406,15 @@ public final class VoiceDictationController: @unchecked Sendable {
         controller.showErrorForTesting = onShowError
         controller.showReadyNoticeForTesting = onShowReadyNotice
         controller.preflightTerminalForTesting = onPreflightTerminal
+        controller.targetBundleIdentifierOverrideForTesting = targetBundleIdentifierOverride
+        controller.showMutedAppNoticeForTesting = onShowMutedAppNotice
+        controller.performAITextDeliveryForTesting = onPerformAITextDelivery
+        controller.aiTransformRouterForTesting = aiTransformRouter
+        controller.sourceBundleIDOverrideForTesting = sourceBundleIDOverride
+        controller.insertionServiceForTesting = insertionService
+        controller.updateVoiceAIHUDForTesting = onUpdateVoiceAIHUD
+        controller.deliverAITextGateForTesting = onDeliverAITextGate
+        controller.injectAITextForTesting = onInjectAIText
         return controller
     }
 
@@ -449,6 +486,30 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     func mutateAITransformLifecycleForTesting(_ body: (inout VoiceAITransformLifecycle) -> Void) {
         lock.withLock { body(&aiTransformLifecycle) }
+    }
+
+    @MainActor
+    func runAITransformForTesting(
+        _ command: VoiceAICommand,
+        input: String,
+        replacing: SelectionReplacement? = nil,
+        restoringOnFailure fallback: String? = nil
+    ) {
+        runAITransform(
+            command,
+            input: input,
+            replacing: replacing,
+            restoringOnFailure: fallback
+        )
+    }
+
+    func interceptVoiceCommandForTesting(_ transcript: String) async -> Bool {
+        await interceptVoiceCommand(transcript)
+    }
+
+    @MainActor
+    func restoreForTesting(_ text: String?, to destination: NSRunningApplication? = nil) {
+        restore(text, to: destination)
     }
 
     // MARK: - Launch
@@ -586,6 +647,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         mode: DictationMode,
         sourceApp: NSRunningApplication?
     ) {
+        let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
+        guard !refuseDictationIfMuted(attempt: attempt, app: app) else { return }
+
         EventTapEngine.shared.setVoiceSessionActive(true)
         discardActiveAITransform()
         lock.withLock {
@@ -601,7 +665,6 @@ public final class VoiceDictationController: @unchecked Sendable {
             DictationHistoryWindowController.stopActivePlayback()
             NotificationCenter.default.post(name: .devTypeVoiceLiveDictationWillStart, object: nil)
         }
-        let app = sourceApp ?? NSWorkspace.shared.frontmostApplication
         let engine = VoicePreferences.effectiveEngine
         let liveRecognitionRequested = VoicePreferences.liveDeliveryMode.usesLiveRecognition
         // Speech output must be fully handed off before preflight can open the microphone.
@@ -979,6 +1042,7 @@ public final class VoiceDictationController: @unchecked Sendable {
         liveRecognitionRequested: Bool
     ) {
         guard lock.withLock({ lifecycle.isPreparing(attempt: attempt) }) else { return }
+        guard !refuseDictationIfMuted(attempt: attempt, app: app) else { return }
         lock.withLock { sessionSourceApp = app }
 
         // Fail before recording rather than after, so the user is not left speaking into
@@ -1645,20 +1709,28 @@ public final class VoiceDictationController: @unchecked Sendable {
             return false
         }
 
-        let isSupported: Bool = await MainActor.run {
-            // Whatever progressive typing put on screen was the spoken command, not content
-            // the user wants kept.
-            VoiceInsertionService.shared.rollback()
-
-            guard AITextTransformSupport.isRunningOnCompatibleOS else {
-                VoiceHUDPanel.shared.updateState(
-                    .error(message: LocalizationManager.shared.s("ai.availability.unsupportedOS"))
+        let erasedFromDocument: String? = await MainActor.run {
+            // Checked before the rollback: a command that cannot run must leave everything
+            // already typed where it is.
+            guard AIPreferences.isEnabled else {
+                self.updateVoiceAIHUD(
+                    .error(message: LocalizationManager.shared.s("ai.alert.disabled.message"))
                 )
-                return false
+                return nil
             }
-            return true
+
+            // Whatever progressive typing put on screen was the spoken command, not content
+            // the user wants kept. What a failed transform must put back is only what rollback
+            // actually *removed from the document*: in the modes that do not type while speaking
+            // that is empty, and restoring the transcript would insert text the user never had
+            // on screen.
+            let insertion = self.insertionServiceForTesting ?? VoiceInsertionService.shared
+            let ownedText = insertion.ownedText
+            // Rollback can decline to erase (the app changed, or a write is still pending).
+            // Nothing left the document then, so there is nothing to put back.
+            return insertion.rollback() > 0 ? ownedText : ""
         }
-        guard isSupported else { return true }
+        guard let erasedFromDocument else { return true }
 
         let input: String
         // Selection and last-insertion results overwrite their source; spoken text inserts at the
@@ -1671,7 +1743,9 @@ public final class VoiceDictationController: @unchecked Sendable {
         case .lastInsertion:
             // "proofread final insertion" — what the previous dictation typed. This session's
             // own transcript is the command itself, so with no record there is nothing to act on.
-            let record = await MainActor.run { VoiceInsertionService.shared.lastInsertion }
+            let record = await MainActor.run {
+                (self.insertionServiceForTesting ?? VoiceInsertionService.shared).lastInsertion
+            }
             replacing = Self.lastInsertionReplacement(
                 record: record,
                 destinationPID: lock.withLock { sessionSourceApp?.processIdentifier }
@@ -1712,7 +1786,20 @@ public final class VoiceDictationController: @unchecked Sendable {
                 return true
             }
 
-            self.runAITransform(command, input: input, replacing: replacing)
+            // A spoken payload was rolled back off screen with its command, so a failed transform
+            // would destroy it. Hand it over as the thing to put back — an AI that declines must
+            // cost the user nothing. The other targets erased only the command phrase: the text
+            // they work on is still in the document.
+            var fallback: String?
+            if case .spoken = command.target, !erasedFromDocument.isEmpty {
+                fallback = erasedFromDocument
+            }
+            self.runAITransform(
+                command,
+                input: input,
+                replacing: replacing,
+                restoringOnFailure: fallback
+            )
             return true
         }
     }
@@ -1756,78 +1843,78 @@ public final class VoiceDictationController: @unchecked Sendable {
     private func runAITransform(
         _ command: VoiceAICommand,
         input: String,
-        replacing: SelectionReplacement? = nil
+        replacing: SelectionReplacement? = nil,
+        restoringOnFailure fallback: String? = nil
     ) {
         let action = LocalizationManager.shared.s(command.kind.localizationKey)
-        VoiceHUDPanel.shared.updateState(.transcribing(
+        updateVoiceAIHUD(.transcribing(
             modelName: LocalizationManager.shared.s("voice.ai.working", action)
         ))
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            // Read before the transform is started, not after it answers: by then focus may have
-            // moved, and the app that is frontmost then is not the one the user spoke to.
-            let destination = lock.withLock { sessionSourceApp }
-            let operation = beginAITransform()
-            let handle = AITextTransformer.shared.transform(
-                kind: command.kind,
-                input: input,
-                completionQueue: .main
-            ) { result in
-                DispatchQueue.main.async {
-                    guard self.claimAITransformCompletion(operation) else { return }
-                    switch result {
-                    case .success(let output) where !output.isEmpty:
-                        self.lock.withLock { self.lastRetryableAICommand = nil }
-                        VoiceHUDPanel.shared.updateState(.success(text: output))
-                        self.deliverAIText(
-                            output,
-                            to: destination,
-                            replacing: replacing,
-                            insertionField: command.target == .lastInsertion
-                                ? replacing?.capturedElement.map(AXElementHandle.init)
-                                : nil
-                        )
-                    case .success:
-                        self.lock.withLock { self.lastRetryableAICommand = nil }
-                        VoiceHUDPanel.shared.updateState(.error(
-                            message: LocalizationManager.shared.s("voice.ai.emptyOutput")
-                        ))
-                    case .failure(let error):
-                        if case .discarded = error { return }
-                        let loc = LocalizationManager.shared
-                        let message = Self.aiFailureMessage(error, loc: loc)
-                        let canRetry = Self.isRetryableAIError(error)
-                        self.lock.withLock {
-                            self.lastRetryableAICommand = canRetry
-                                ? RetryableVoiceAICommand(
-                                    command: command,
-                                    input: input,
-                                    replacing: replacing,
-                                    destination: destination
-                                )
-                                : nil
-                        }
-                        VoiceHUDPanel.shared.updateState(
-                            .error(
+        // Read before the transform is started, not after it answers: by then focus may have
+        // moved, and the app that is frontmost then is not the one the user spoke to.
+        let destination = lock.withLock { sessionSourceApp }
+        let targetBundleID = destination?.bundleIdentifier ?? sourceBundleIDOverrideForTesting
+        let operation = beginAITransform()
+        let handle = (aiTransformRouterForTesting ?? AITransformRouter.shared).transformStreaming(
+            kind: command.kind,
+            input: input,
+            bundleID: targetBundleID,
+            sourceAppBundleID: targetBundleID,
+            priority: .explicit,
+            onPartial: nil,
+            completionQueue: .main
+        ) { result in
+            DispatchQueue.main.async {
+                guard self.claimAITransformCompletion(operation) else { return }
+                switch result {
+                case .success(let output) where !output.isEmpty:
+                    self.lock.withLock { self.lastRetryableAICommand = nil }
+                    self.updateVoiceAIHUD(.success(text: output))
+                    self.deliverAIText(
+                        output,
+                        to: destination,
+                        replacing: replacing,
+                        undoOriginal: input,
+                        insertionField: command.target == .lastInsertion
+                            ? replacing?.capturedElement.map(AXElementHandle.init)
+                            : nil
+                    )
+                case .success:
+                    self.lock.withLock { self.lastRetryableAICommand = nil }
+                    self.updateVoiceAIHUD(.error(
+                        message: LocalizationManager.shared.s("voice.ai.emptyOutput")
+                    ))
+                    self.restore(fallback, to: destination)
+                case .failure(let error):
+                    if case .discarded = error { return }
+                    let loc = LocalizationManager.shared
+                    let message = Self.aiFailureMessage(error, loc: loc)
+                    let canRetry = Self.isRetryableAIError(error)
+                    self.lock.withLock {
+                        self.lastRetryableAICommand = canRetry
+                            ? RetryableVoiceAICommand(
+                                command: command,
+                                input: input,
+                                replacing: replacing,
+                                destination: destination
+                            )
+                            : nil
+                    }
+                    self.updateVoiceAIHUD(
+                        .error(
+                            message: message,
+                            action: .aiErrorDetails(
+                                title: loc.s("ai.alert.failed.title"),
                                 message: message,
-                                action: .aiErrorDetails(
-                                    title: loc.s("ai.alert.failed.title"),
-                                    message: message,
-                                    canRetry: canRetry
-                                )
+                                canRetry: canRetry
                             )
                         )
-                    }
+                    )
+                    self.restore(fallback, to: destination)
                 }
             }
-            retainAITransformHandle(handle, operation: operation)
-            return
         }
-        #endif
-
-        VoiceHUDPanel.shared.updateState(
-            .error(message: LocalizationManager.shared.s("ai.availability.unsupportedOS"))
-        )
+        retainAITransformHandle(handle, operation: operation)
     }
 
     /// Maps all actionable `AITransformError` cases through `AITransformFlow.localizedError(_:loc:)`
@@ -1927,6 +2014,22 @@ public final class VoiceDictationController: @unchecked Sendable {
         return invalidated || handle != nil
     }
 
+    @MainActor
+    private func updateVoiceAIHUD(_ state: VoiceHUDState) {
+        if let updateVoiceAIHUDForTesting {
+            updateVoiceAIHUDForTesting(state)
+            return
+        }
+        VoiceHUDPanel.shared.updateState(state)
+    }
+
+    /// Puts back text that was rolled back for a transform that then failed.
+    @MainActor
+    private func restore(_ text: String?, to destination: NSRunningApplication?) {
+        guard let text else { return }
+        deliverAIText(text, to: destination)
+    }
+
     /// Hands AI output back to the app the dictation was aimed at, and to no other.
     ///
     /// The pipeline's legacy entry point captures whatever is frontmost when the work is
@@ -1943,20 +2046,45 @@ public final class VoiceDictationController: @unchecked Sendable {
     /// `insertionField` is where a `.lastInsertion` text was typed. The user can change documents
     /// while the model works, and the text check alone would accept the same words there.
     @MainActor
-    private func deliverAIText(
+    func deliverAIText(
         _ text: String,
         to destination: NSRunningApplication?,
         replacing: SelectionReplacement? = nil,
+        undoOriginal: String? = nil,
         insertionField: AXElementHandle? = nil
     ) {
         guard !text.isEmpty else { return }
-        SourceAppDelivery.perform(sourceApp: destination, onUnavailable: { _ in
-            VoiceHUDPanel.shared.updateState(.error(
+        let destinationBundleID = resolvedBundleIdentifier(for: destination)
+        if muteStore.isMutedInCurrentContext(destinationBundleID) {
+            DevTypeLog.voice.notice(
+                "[Voice] AI delivery refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(destinationBundleID, label: "bundleID"), privacy: .public))"
+            )
+            showMutedAppNotice(bundleID: destinationBundleID)
+            return
+        }
+        if let performAITextDeliveryForTesting {
+            performAITextDeliveryForTesting(text, destination, replacing)
+            return
+        }
+        let onUnavailable: (SelectionReader.SourceUnavailability) -> Void = { _ in
+            self.updateVoiceAIHUD(.error(
                 message: LocalizationManager.shared.s("voice.ai.targetUnavailable")
             ))
-        }) { shouldContinue in
+        }
+        let operation: (@escaping @Sendable () -> Bool) -> Void = { shouldContinue in
             if let insertionField, VoiceInsertionField.wasLeft(insertionField) {
                 self.showLastInsertionFieldLeft()
+                return
+            }
+            if let undoOriginal {
+                AIUndoStore.stash(
+                    undoOriginal,
+                    transformedText: text,
+                    sourcePID: destination?.processIdentifier
+                )
+            }
+            if let injectAITextForTesting = self.injectAITextForTesting {
+                injectAITextForTesting(text, replacing)
                 return
             }
             let processIdentifier = destination?.processIdentifier ?? 0
@@ -1983,6 +2111,47 @@ public final class VoiceDictationController: @unchecked Sendable {
                 }
             )
         }
+        if let deliverAITextGateForTesting {
+            deliverAITextGateForTesting(onUnavailable, operation)
+            return
+        }
+        SourceAppDelivery.perform(sourceApp: destination, onUnavailable: onUnavailable, operation: operation)
+    }
+
+    private func resolvedBundleIdentifier(for app: NSRunningApplication?) -> String? {
+        if let targetBundleIdentifierOverrideForTesting {
+            return targetBundleIdentifierOverrideForTesting(app)
+        }
+        return app?.bundleIdentifier
+    }
+
+    private func refuseDictationIfMuted(
+        attempt: VoiceDictationLifecycle.Attempt,
+        app: NSRunningApplication?
+    ) -> Bool {
+        let bundleID = resolvedBundleIdentifier(for: app)
+        guard muteStore.isMutedInCurrentContext(bundleID) else { return false }
+        _ = finishAttempt(attempt)
+        EventTapEngine.shared.setVoiceSessionActive(false)
+        DevTypeLog.voice.notice(
+            "[Voice] dictation start refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public))"
+        )
+        showMutedAppNotice(bundleID: bundleID)
+        return true
+    }
+
+    private func showMutedAppNotice(bundleID: String?) {
+        let message = LocalizationManager.shared.s("palette.delivery.mutedRefused")
+        if let showMutedAppNoticeForTesting {
+            showMutedAppNoticeForTesting(bundleID)
+            return
+        }
+        ToastPanel.show(
+            message,
+            symbol: "speaker.slash.fill",
+            tone: .warning,
+            preempt: true
+        )
     }
 
     // MARK: - Messaging

@@ -314,4 +314,254 @@ final class ScriptMacroTests: XCTestCase {
         XCTAssertTrue(preview.text.contains("%shell:echo nope%"), preview.text)
         XCTAssertTrue(preview.text.contains("{{shell:echo nope}}"), preview.text)
     }
+
+    // MARK: - ScriptMacroExecutionCoordinator
+
+    private final class CoordinatorTestBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Value
+
+        init(_ value: Value) {
+            storage = value
+        }
+
+        var value: Value {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+            set {
+                lock.lock()
+                defer { lock.unlock() }
+                storage = newValue
+            }
+        }
+    }
+
+    func testCoordinatorEnforcesPolicyTrustNestedAndSecureInputGuardrails() throws {
+        let dir = try makeTempDir("script-coordinator-policy")
+        let ledger = ScriptTrustLedger(fileURL: dir.appendingPathComponent("ledger.json"))
+        let suiteName = "com.devtype.tests.scriptcoord.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let snippet = SnippetModel(
+            title: "Git Info",
+            triggerKeyword: "",
+            replacementText: "TE: %shell:printf te% / M: {{script:printf mu}}"
+        )
+
+        let secureInput = CoordinatorTestBox(false)
+        let coordinator = ScriptMacroExecutionCoordinator(
+            trustLedger: ledger,
+            defaults: defaults,
+            isSecureInputActive: { secureInput.value }
+        )
+
+        // 1. Globally disabled refuses before approval or execution.
+        XCTAssertEqual(
+            coordinator.prepare(snippet: snippet, lookup: { _ in nil }, checkSecureInput: true),
+            .failure(.disabledGlobally)
+        )
+
+        // 2. Enabled globally but unapproved refuses.
+        ScriptMacroPreferences.setEnabled(true, defaults: defaults)
+        XCTAssertEqual(
+            coordinator.prepare(snippet: snippet, lookup: { _ in nil }, checkSecureInput: true),
+            .failure(.unapproved)
+        )
+
+        // 3. Secret snippet with script macros is blocked even if enabled.
+        // The model blanks a secret's text on creation, so there is normally nothing to run.
+        // Putting a script back afterwards exercises the coordinator's own block.
+        var secretWithScript = SnippetModel(
+            title: "Secret Script",
+            triggerKeyword: ";sec",
+            replacementText: "{{shell:echo nope}}",
+            isSecret: true
+        )
+        XCTAssertEqual(
+            coordinator.prepare(snippet: secretWithScript, lookup: { _ in nil }, checkSecureInput: true),
+            .success(.init(nestedResolved: "", approvedCommands: []))
+        )
+        secretWithScript.replacementText = "{{shell:echo nope}}"
+        XCTAssertEqual(
+            coordinator.prepare(snippet: secretWithScript, lookup: { _ in nil }, checkSecureInput: true),
+            .failure(.blockedInSecretSnippet)
+        )
+
+        // 4. Nested snippet introducing an executable command fails closed.
+        let outer = SnippetModel(
+            title: "Outer",
+            triggerKeyword: ";outer",
+            replacementText: "Prefix {{snippet:evil}}"
+        )
+        XCTAssertEqual(
+            coordinator.prepare(snippet: outer, lookup: { $0 == "evil" ? "{{shell:echo bad}}" : nil }, checkSecureInput: true),
+            .failure(.refusedNestedExecutable)
+        )
+
+        // 5. Approve snippet, then verify Secure Input blocks preflight when requested.
+        try ledger.approve(snippetID: snippet.id, content: snippet.replacementText)
+        secureInput.value = true
+        XCTAssertEqual(
+            coordinator.prepare(snippet: snippet, lookup: { _ in nil }, checkSecureInput: true),
+            .failure(.blockedBySecureInput)
+        )
+
+        // 6. With Secure Input off, preflight succeeds with both TextExpander and Mustache commands.
+        secureInput.value = false
+        let prepared = coordinator.prepare(snippet: snippet, lookup: { _ in nil }, checkSecureInput: true)
+        guard case .success(let plan) = prepared else {
+            return XCTFail("Expected .success, got \(prepared)")
+        }
+        XCTAssertTrue(plan.hasExecutableCommands)
+        XCTAssertEqual(plan.approvedCommands.count, 2)
+    }
+
+    func testCoordinatorExecutesActiveBranchOffMainAndBuildsFailClosedEnvironment() throws {
+        let dir = try makeTempDir("script-coordinator-exec")
+        let ledger = ScriptTrustLedger(fileURL: dir.appendingPathComponent("ledger.json"))
+        let suiteName = "com.devtype.tests.scriptcoord.exec.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        ScriptMacroPreferences.setEnabled(true, defaults: defaults)
+
+        let template = "%filltext:name=Name:default=Ada% "
+            + "%fillcond:name=Mode:default=Run%"
+            + "%fillbranch:Run%Out: {{shell:printf 'hi-%s' \"$DEVTYPE_FILL_NAME\"}}"
+            + "%fillbranch:Skip%Plain: {{shell:printf 'should-not-run'}}"
+            + "%fillbranch:None%No script"
+            + "%fillcondend%"
+        let snippet = SnippetModel(title: "Conditional Script", triggerKeyword: "", replacementText: template)
+        try ledger.approve(snippetID: snippet.id, content: template)
+
+        let coordinator = ScriptMacroExecutionCoordinator(
+            trustLedger: ledger,
+            defaults: defaults,
+            isSecureInputActive: { false }
+        )
+        let plan = try coordinator.prepare(snippet: snippet, lookup: { _ in nil }, checkSecureInput: true).get()
+
+        // Active Run branch executes only its command off the main thread with DEVTYPE_FILL_NAME.
+        let runExp = expectation(description: "execute Run branch")
+        var ranOffMain = false
+        var resolvedEnv: MacroEnvironment?
+        coordinator.execute(
+            plan: plan,
+            fillValues: [0: "Grace", 1: "Run"],
+            baseEnvironment: .default,
+            checkSecureInput: true
+        ) { result in
+            ranOffMain = !Thread.isMainThread
+            if case .success(let env) = result {
+                resolvedEnv = env
+            }
+            runExp.fulfill()
+        }
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(ranOffMain, "ScriptMacroExecutionCoordinator must execute subprocesses off the main thread")
+
+        let env = try XCTUnwrap(resolvedEnv)
+        let baseContext = MacroRenderContext(clipboardText: "")
+        let scriptContext = baseContext.withEnvironment(env)
+        let expanded = MacroRenderer.expand(
+            content: snippet.replacementText,
+            fillValues: [0: "Grace", 1: "Run"],
+            environment: env,
+            context: scriptContext
+        )
+        XCTAssertNil(expanded.failure)
+        XCTAssertEqual(expanded.text, "Grace Out: hi-Grace")
+
+        // Unexecuted branch command must fail closed with .unapproved if queried on the resolver.
+        let unexpected = env.scriptResolver?(.shell, "printf 'should-not-run'")
+        XCTAssertEqual(unexpected, .failure(.unapproved))
+
+        // None branch short-circuits without spawning any subprocess.
+        let noneExp = expectation(description: "execute None branch")
+        let spawned = CoordinatorTestBox(false)
+        let spyCoordinator = ScriptMacroExecutionCoordinator(
+            trustLedger: ledger,
+            defaults: defaults,
+            isSecureInputActive: { false },
+            commandExecutor: { _, _, _, completion in
+                spawned.value = true
+                completion(.success([:]))
+            }
+        )
+        spyCoordinator.execute(
+            plan: plan,
+            fillValues: [0: "Grace", 1: "None"],
+            baseEnvironment: .default,
+            checkSecureInput: true
+        ) { result in
+            if case .failure(let error) = result {
+                XCTFail("Unexpected failure for script-free branch: \(error)")
+            }
+            noneExp.fulfill()
+        }
+        waitForExpectations(timeout: 2)
+        XCTAssertFalse(spawned.value, "Script-free conditional branch must not spawn any subprocess")
+    }
+
+    func testCoordinatorPropagatesNonZeroExitAndPostExecutionSecureInputFailure() throws {
+        let dir = try makeTempDir("script-coordinator-fail")
+        let ledger = ScriptTrustLedger(fileURL: dir.appendingPathComponent("ledger.json"))
+        let suiteName = "com.devtype.tests.scriptcoord.fail.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        ScriptMacroPreferences.setEnabled(true, defaults: defaults)
+
+        let failingSnippet = SnippetModel(
+            title: "Failing Script",
+            triggerKeyword: "",
+            replacementText: "Out: {{shell:printf partial; exit 5}}"
+        )
+        try ledger.approve(snippetID: failingSnippet.id, content: failingSnippet.replacementText)
+
+        let coordinator = ScriptMacroExecutionCoordinator(
+            trustLedger: ledger,
+            defaults: defaults,
+            isSecureInputActive: { false }
+        )
+        let plan = try coordinator.prepare(snippet: failingSnippet, lookup: { _ in nil }).get()
+
+        let failExp = expectation(description: "non-zero exit fails closed")
+        var observedFailure: ScriptMacroExecutionCoordinator.Failure?
+        coordinator.execute(plan: plan) { result in
+            if case .failure(let failure) = result {
+                observedFailure = failure
+            }
+            failExp.fulfill()
+        }
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(observedFailure, .executionFailed(.nonZeroExit(5)))
+
+        // Secure Input toggling on while the script runs blocks delivery after completion.
+        let secureInput = CoordinatorTestBox(false)
+        let secureCoordinator = ScriptMacroExecutionCoordinator(
+            trustLedger: ledger,
+            defaults: defaults,
+            isSecureInputActive: { secureInput.value },
+            commandExecutor: { commands, _, _, completion in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    secureInput.value = true
+                    let outputs = Dictionary(uniqueKeysWithValues: commands.map { ($0, "ok") })
+                    completion(.success(outputs))
+                }
+            }
+        )
+        let secureExp = expectation(description: "secure input after completion fails closed")
+        var secureFailure: ScriptMacroExecutionCoordinator.Failure?
+        secureCoordinator.execute(plan: plan, checkSecureInput: true) { result in
+            if case .failure(let failure) = result {
+                secureFailure = failure
+            }
+            secureExp.fulfill()
+        }
+        waitForExpectations(timeout: 5)
+        XCTAssertEqual(secureFailure, .blockedBySecureInput)
+    }
 }

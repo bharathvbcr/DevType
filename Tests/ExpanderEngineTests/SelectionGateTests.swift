@@ -60,7 +60,7 @@ final class SelectionGateTests: XCTestCase {
             candidates: candidates,
             cached: cached,
             now: now,
-            isMuted: { muted.contains($0) },
+            isMuted: { $0.map { muted.contains($0) } ?? false },
             isWeakAX: { weakAX.contains($0) }
         )
     }
@@ -155,13 +155,33 @@ final class SelectionGateTests: XCTestCase {
     }
 
     /// An unknown/empty bundle ID must not accidentally match a muted entry.
-    func testEmptyFrontmostBundleIDIsNotTreatedAsMuted() {
-        let outcome = evaluate(
-            frontmostBundleID: "",
-            candidates: [candidate("text")],
-            muted: [""]
-        )
-        XCTAssertEqual(outcome.result?.text, "text")
+    /// The gate asks the store about blank IDs, so this runs against the real denylist rules.
+    func testEmptyFrontmostBundleIDIsNotTreatedAsMuted() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeSelectionGate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AppMuteStore(fileURL: dir.appendingPathComponent("muted-apps.json"))
+        store.setMode(.denylist)
+        store.addListed("")
+        store.addListed("com.example.muted")
+
+        func outcome(frontmost: String) -> SelectionReader.Outcome {
+            SelectionReader.evaluate(
+                axTrusted: true,
+                secureInputActive: false,
+                frontmostBundleID: frontmost,
+                frontmostIsOwnProcess: false,
+                focusAvailable: true,
+                candidates: [candidate("text")],
+                cached: nil,
+                now: now,
+                isMuted: { store.isMuted($0) },
+                isWeakAX: { _ in false }
+            )
+        }
+        XCTAssertEqual(outcome(frontmost: "").result?.text, "text")
+        XCTAssertEqual(outcome(frontmost: "com.example.muted").failure, .appMuted("com.example.muted"))
     }
 
     // MARK: - Blank selections are not selections
@@ -635,6 +655,69 @@ final class SelectionGateTests: XCTestCase {
             "com.apple.Safari"
         )
         XCTAssertTrue(rendered.contains("com.apple.Safari"))
+
+        for emptyBundle in ["", "   "] {
+            let message = SelectionReader.Failure.appMuted(emptyBundle).message(loc: .shared)
+            XCTAssertTrue(message.contains("this app"))
+            XCTAssertFalse(message.contains("in ."))
+        }
+    }
+
+    func testBundlelessFrontmostAndCandidateRespectOptionalIsMuted() {
+        let allowlistMute: (String?) -> Bool = { bundleID in
+            let trimmed = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed != "com.apple.Safari"
+        }
+
+        for frontmost in [nil, "", "   "] as [String?] {
+            let outcome = SelectionReader.evaluate(
+                axTrusted: true,
+                secureInputActive: false,
+                frontmostBundleID: frontmost,
+                frontmostIsOwnProcess: false,
+                focusAvailable: true,
+                candidates: [candidate("selected text", bundleID: nil)],
+                cached: nil,
+                now: now,
+                isMuted: allowlistMute,
+                isWeakAX: { _ in false }
+            )
+            XCTAssertEqual(outcome.failure, .appMuted(frontmost ?? ""))
+        }
+
+        // DevType's own process is exempt from frontmost muting even if bundleID is nil.
+        let ownFrontmost = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: nil,
+            frontmostIsOwnProcess: true,
+            focusAvailable: true,
+            candidates: [candidate("own text", own: true, bundleID: nil)],
+            cached: nil,
+            now: now,
+            isMuted: allowlistMute,
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(ownFrontmost.result?.text, "own text")
+
+        // A bundleless live candidate is filtered out when isMuted(nil) is true, allowing a later allowed candidate.
+        let filtered = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.apple.Safari",
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                candidate("from bundleless helper", bundleID: nil),
+                candidate("from safari", bundleID: "com.apple.Safari")
+            ],
+            cached: nil,
+            now: now,
+            isMuted: allowlistMute,
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(filtered.result?.text, "from safari")
+        XCTAssertEqual(filtered.result?.bundleID, "com.apple.Safari")
     }
 
     // MARK: - Monitor accessor
@@ -802,5 +885,86 @@ final class SelectionGateTests: XCTestCase {
             store.recentSelectionReads(), iso: ISO8601DateFormatter()
         )
         XCTAssertFalse(lines.contains { $0.hasPrefix("Last selection AX probes:") })
+    }
+
+    /// `sourcePID` must flow unchanged from live AX candidates, widened AX candidates, cached
+    /// selections, and clipboard captures into `SelectionReader.Result` and `SelectionReplacement`.
+    func testEvaluateAndClipboardCapturePropagateSourcePIDIntoResultAndReplacement() {
+        let liveOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.apple.Safari",
+            frontmostPID: 2_000,
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                .init(
+                    text: "live text",
+                    isOwnProcess: false,
+                    bundleID: "com.apple.Safari",
+                    sourcePID: 1_234,
+                    via: .selectedText
+                )
+            ],
+            cached: nil,
+            isMuted: { _ in false },
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(liveOutcome.result?.sourcePID, 1_234)
+        XCTAssertEqual(liveOutcome.result?.replacement?.sourcePID, 1_234)
+
+        let widenedOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.microsoft.VSCode",
+            frontmostPID: 2_222,
+            frontmostIsOwnProcess: false,
+            focusAvailable: true,
+            candidates: [
+                .init(
+                    text: "widened text",
+                    isOwnProcess: false,
+                    bundleID: "com.microsoft.VSCode",
+                    sourcePID: 2_222,
+                    via: .ancestor(2)
+                )
+            ],
+            cached: nil,
+            isMuted: { _ in false },
+            isWeakAX: { _ in true }
+        )
+        XCTAssertEqual(widenedOutcome.result?.sourcePID, 2_222)
+        XCTAssertEqual(widenedOutcome.result?.replacement?.sourcePID, 2_222)
+        XCTAssertEqual(widenedOutcome.result?.replacement?.requiresEvidence, false)
+
+        let cachedOutcome = SelectionReader.evaluate(
+            axTrusted: true,
+            secureInputActive: false,
+            frontmostBundleID: "com.devtype.app",
+            frontmostPID: 9_000,
+            frontmostIsOwnProcess: true,
+            focusAvailable: false,
+            candidates: [],
+            cached: SelectionMonitor.CachedSelection(
+                text: "cached text",
+                bundleID: "com.apple.TextEdit",
+                changeToken: 1,
+                timestamp: Date(),
+                sourcePID: 3_333
+            ),
+            isMuted: { _ in false },
+            isWeakAX: { _ in false }
+        )
+        XCTAssertEqual(cachedOutcome.result?.sourcePID, 3_333)
+        XCTAssertEqual(cachedOutcome.result?.replacement?.sourcePID, 3_333)
+
+        let clipboardOutcome = SelectionReader.outcomeForClipboardCapture(
+            text: "copied text",
+            bundleID: "com.example.App",
+            sourcePID: 4_444
+        )
+        XCTAssertEqual(clipboardOutcome?.result?.sourcePID, 4_444)
+        XCTAssertEqual(clipboardOutcome?.result?.replacement?.sourcePID, 4_444)
+        XCTAssertEqual(clipboardOutcome?.result?.replacement?.requiresEvidence, false)
     }
 }

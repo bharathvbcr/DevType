@@ -53,16 +53,215 @@ public enum RTFDRichTextCompiler {
         return raw.replacingOccurrences(of: attachmentCharacter, with: "")
     }
 
-    /// Extracts all fill-in fields across text segments of `attributedString` with
-    /// canonical deduplicated IDs matching `MacroParser.fillFieldPlan` and `compile(attributedString:...)`.
-    public static func fillFields(in attributedString: NSAttributedString) -> [FillField] {
-        var registry = CanonicalFillFieldRegistry()
-        for segment in splitSegments(attributedString) {
-            guard case .text(let chunk) = segment else { continue }
-            let parsed = MacroParser.fillFields(in: MacroParser.parse(chunk.string))
-            _ = registry.register(parsed)
+    /// Extracts all fill-in fields across `attributedString` using `MacroParser.parseLocated` and
+    /// `MacroParser.fillFields(in:)`, producing canonical deduplicated IDs identical to plain-text
+    /// `MacroParser.fillFieldPlan` across all blocks and inline attachments.
+    public static func fillFields(
+        in attributedString: NSAttributedString,
+        lookup: ((String) -> String?)? = nil,
+        richLookup: ((String) -> NSAttributedString?)? = nil
+    ) -> [FillField] {
+        let resolved: NSAttributedString
+        if lookup != nil || richLookup != nil {
+            resolved = resolveNestedAttributed(
+                attributedString,
+                lookup: lookup ?? { _ in nil },
+                richLookup: richLookup
+            )
+        } else {
+            resolved = attributedString
         }
-        return registry.fields
+        let tokens = MacroParser.parseLocated(resolved.string).map(\.token)
+        return MacroParser.fillFields(in: tokens)
+    }
+
+    /// Resolves `%snippet:...%` and `{{snippet:...}}` references inside `attributedString` into
+    /// styled `NSAttributedString` fragments under `MacroParser.NestedSnippetBudget`, recursion
+    /// depth limit (10), and `RichTextDocumentStore.maximumAttachmentCount`.
+    public static func resolveNestedAttributed(
+        _ attributedString: NSAttributedString,
+        lookup: (String) -> String? = { _ in nil },
+        richLookup: ((String) -> NSAttributedString?)? = nil,
+        depth: Int = 0,
+        budget: MacroParser.NestedSnippetBudget = MacroParser.NestedSnippetBudget(),
+        maxAttachments: Int = RichTextDocumentStore.maximumAttachmentCount
+    ) -> NSAttributedString {
+        let initialAttachments = countAttachments(in: attributedString)
+        var remainingAttachments = max(0, maxAttachments - initialAttachments)
+        return resolveNestedAttributed(
+            attributedString,
+            lookup: lookup,
+            richLookup: richLookup,
+            depth: depth,
+            budget: budget,
+            remainingAttachments: &remainingAttachments
+        )
+    }
+
+    private static func resolveNestedAttributed(
+        _ attributedString: NSAttributedString,
+        lookup: (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)?,
+        depth: Int,
+        budget: MacroParser.NestedSnippetBudget,
+        remainingAttachments: inout Int
+    ) -> NSAttributedString {
+        guard depth < 10, budget.canResolveMore else { return attributedString }
+
+        var current = attributedString
+
+        // Pass 1: TextExpander `%snippet:...%` tokens via shared located token stream.
+        if current.string.contains("%snippet:") {
+            let locatedTokens = MacroParser.parseLocated(current.string)
+            let rebuilt = NSMutableAttributedString()
+            var copyStart: Int?
+            var copyEnd = 0
+            var didSubstitute = false
+
+            func flushCopiedRange() {
+                if let start = copyStart, copyEnd > start {
+                    rebuilt.append(current.attributedSubstring(from: NSRange(location: start, length: copyEnd - start)))
+                }
+                copyStart = nil
+            }
+
+            for located in locatedTokens {
+                if case .snippet(let abbrev) = located.token {
+                    flushCopiedRange()
+                    let enclosingAttrs = safeTextAttributes(at: located.range.location, in: current)
+                    if let expanded = resolveSingleNestedFragment(
+                        trigger: abbrev,
+                        enclosingAttrs: enclosingAttrs,
+                        lookup: lookup,
+                        richLookup: richLookup,
+                        depth: depth,
+                        budget: budget,
+                        remainingAttachments: &remainingAttachments
+                    ) {
+                        rebuilt.append(expanded)
+                        didSubstitute = true
+                    } else {
+                        rebuilt.append(current.attributedSubstring(from: located.range))
+                    }
+                } else {
+                    if copyStart == nil {
+                        copyStart = located.range.location
+                    }
+                    copyEnd = located.range.location + located.range.length
+                }
+            }
+            flushCopiedRange()
+            if didSubstitute {
+                current = rebuilt
+            }
+        }
+
+        // Pass 2: Mustache `{{snippet:...}}` references under the same shared budget.
+        if current.string.contains("{{snippet:"),
+           budget.canResolveMore,
+           let regex = MacroRenderer.mustacheSnippetRegex {
+            let ns = current.string as NSString
+            let matches = regex.matches(in: current.string, options: [], range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let rebuilt = NSMutableAttributedString()
+                var cursor = 0
+                var didSubstitute = false
+                for match in matches {
+                    guard match.numberOfRanges >= 2 else { continue }
+                    if match.range.location > cursor {
+                        rebuilt.append(current.attributedSubstring(
+                            from: NSRange(location: cursor, length: match.range.location - cursor)
+                        ))
+                    }
+                    let trigger = ns.substring(with: match.range(at: 1))
+                    let enclosingAttrs = safeTextAttributes(at: match.range.location, in: current)
+                    if let expanded = resolveSingleNestedFragment(
+                        trigger: trigger,
+                        enclosingAttrs: enclosingAttrs,
+                        lookup: lookup,
+                        richLookup: richLookup,
+                        depth: depth,
+                        budget: budget,
+                        remainingAttachments: &remainingAttachments
+                    ) {
+                        rebuilt.append(expanded)
+                        didSubstitute = true
+                    } else {
+                        rebuilt.append(current.attributedSubstring(from: match.range))
+                    }
+                    cursor = match.range.location + match.range.length
+                }
+                if cursor < current.length {
+                    rebuilt.append(current.attributedSubstring(
+                        from: NSRange(location: cursor, length: current.length - cursor)
+                    ))
+                }
+                if didSubstitute {
+                    current = rebuilt
+                }
+            }
+        }
+
+        return current
+    }
+
+    private static func resolveSingleNestedFragment(
+        trigger: String,
+        enclosingAttrs: [NSAttributedString.Key: Any],
+        lookup: (String) -> String?,
+        richLookup: ((String) -> NSAttributedString?)?,
+        depth: Int,
+        budget: MacroParser.NestedSnippetBudget,
+        remainingAttachments: inout Int
+    ) -> NSAttributedString? {
+        guard budget.canResolveMore else { return nil }
+
+        if let richFragment = richLookup?(trigger) {
+            let ownAttachments = countAttachments(in: richFragment)
+            guard ownAttachments <= remainingAttachments else { return nil }
+            remainingAttachments -= ownAttachments
+            let expanded = resolveNestedAttributed(
+                richFragment,
+                lookup: lookup,
+                richLookup: richLookup,
+                depth: depth + 1,
+                budget: budget,
+                remainingAttachments: &remainingAttachments
+            )
+            budget.recordResolution(producedUTF16Count: expanded.length)
+            return expanded
+        }
+
+        if let plainFragment = lookup(trigger) {
+            let wrapped = NSAttributedString(string: plainFragment, attributes: enclosingAttrs)
+            let expanded = resolveNestedAttributed(
+                wrapped,
+                lookup: lookup,
+                richLookup: richLookup,
+                depth: depth + 1,
+                budget: budget,
+                remainingAttachments: &remainingAttachments
+            )
+            budget.recordResolution(producedUTF16Count: expanded.length)
+            return expanded
+        }
+
+        return nil
+    }
+
+    private static func countAttachments(in attributed: NSAttributedString) -> Int {
+        guard attributed.length > 0 else { return 0 }
+        var count = 0
+        attributed.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributed.length),
+            options: []
+        ) { value, _, _ in
+            if value is NSTextAttachment {
+                count += 1
+            }
+        }
+        return count
     }
 
     /// Expands macros and fill-ins in place across `attributedString`, preserving surrounding
@@ -71,7 +270,9 @@ public enum RTFDRichTextCompiler {
         attributedString: NSAttributedString,
         fillValues: [Int: String] = [:],
         lookup: @escaping (String) -> String? = { _ in nil },
+        richLookup: ((String) -> NSAttributedString?)? = nil,
         clipboardText: String? = nil,
+        selectedText: String = "",
         now: Date = Date(),
         templateEngine: DynamicTemplateEngine = .shared,
         environment: MacroEnvironment = .default,
@@ -79,211 +280,319 @@ public enum RTFDRichTextCompiler {
         caseShape: TriggerCaseShape = .asWritten,
         captures: [String: String] = [:]
     ) -> CompiledOutput {
+        guard attributedString.length <= MacroDocument.maximumUTF16 else {
+            return failureOutput(.sizeLimit)
+        }
+
         let resolvedClipboard = context?.clipboardText ?? clipboardText ?? ""
+        let resolvedSelectedText = context?.selectedText ?? selectedText
         let resolvedNow = context?.now ?? now
         let resolvedCaptures = captures.isEmpty ? (context?.captures ?? environment.regexCaptures) : captures
         let resolvedEnvironment = context?.environment ?? environment
 
-        // Every span renders inside one operation: the caller's (shared with its plain-text
+        // Every token renders inside one operation: the caller's (shared with its plain-text
         // expansion of the same snippet) or one made here, so volatile values are reserved once.
         let operationContext = context ?? MacroRenderContext(
             clipboardText: resolvedClipboard,
+            selectedText: resolvedSelectedText,
             now: resolvedNow,
             environment: resolvedEnvironment,
             captures: resolvedCaptures
         )
+        let activeEnvironment = operationContext.environment
 
-        let segments = splitSegments(attributedString)
-        let segmentSpans: [(segment: Segment, spans: [TextSpan])] = segments.map { segment in
-            switch segment {
-            case .attachment:
-                return (segment, [])
-            case .text(let textSegment):
-                return (segment, extractSpans(in: textSegment.string))
+        let resolvedSource = resolveNestedAttributed(
+            attributedString,
+            lookup: lookup,
+            richLookup: richLookup
+        )
+        guard resolvedSource.length <= MacroDocument.maximumUTF16 else {
+            return failureOutput(.sizeLimit)
+        }
+
+        let locatedTokens = MacroParser.parseLocated(resolvedSource.string)
+        guard locatedTokens.count <= MacroDocument.maximumOperations else {
+            return failureOutput(.workLimit)
+        }
+
+        let rawTokens = locatedTokens.map(\.token)
+        let fieldPlan = MacroParser.fillFieldPlan(in: rawTokens)
+        let evaluatedFields = MacroRenderer.evaluateFillFields(
+            fieldPlan.fields,
+            context: operationContext,
+            templateEngine: templateEngine
+        )
+        let evaluatedDefaults = MacroRenderer.evaluatedDefaultValues(evaluatedFields)
+
+        let needsFillIn: Bool
+        if evaluatedFields.isEmpty {
+            needsFillIn = false
+        } else if fillValues.isEmpty {
+            needsFillIn = true
+        } else {
+            var defaultsByID: [Int: String] = [:]
+            defaultsByID.reserveCapacity(evaluatedFields.count)
+            for field in evaluatedFields {
+                defaultsByID[field.id] = MacroParser.canonicalDefaultValue(for: field)
+            }
+            needsFillIn = evaluatedFields.contains { field in
+                field.isVisible(for: fillValues, defaults: defaultsByID) && fillValues[field.id] == nil
             }
         }
 
-        // Precompute whether any TextExpander strftime date token follows each span so
-        // `%@+1D%` acts as a stateful offset when followed by `%Y`/`%m`/`%d`... and keeps
-        // standalone medium-date rendering otherwise.
-        var hasFollowingTEDateToken: [[Bool]] = segmentSpans.map {
-            Array(repeating: false, count: $0.spans.count)
-        }
-        var sawTrailingTEDateToken = false
-        for segIdx in stride(from: segmentSpans.count - 1, through: 0, by: -1) {
-            guard case .text(let textSegment) = segmentSpans[segIdx].segment else { continue }
-            let ns = textSegment.string as NSString
-            let spans = segmentSpans[segIdx].spans
-            for spanIdx in stride(from: spans.count - 1, through: 0, by: -1) {
-                hasFollowingTEDateToken[segIdx][spanIdx] = sawTrailingTEDateToken
-                guard case .macro(let range) = spans[spanIdx] else { continue }
-                let rawMacro = ns.substring(with: range)
-                if DateFormatLibrary.textExpanderDatePattern(for: rawMacro) != nil {
-                    sawTrailingTEDateToken = true
-                }
-            }
+        if needsFillIn {
+            return CompiledOutput(
+                attributedString: NSAttributedString(),
+                rtfd: Data(),
+                rtf: Data(),
+                html: Data(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                hasInlineKey: false,
+                fillFields: evaluatedFields,
+                needsFillIn: true,
+                failure: nil
+            )
         }
 
-        let output = NSMutableAttributedString()
-        var plainUTF16Offset = 0
-        var fieldRegistry = CanonicalFillFieldRegistry()
-        var needsFillIn = false
-        var cursorOffset: Int?
-        var trailingKeys: [String] = []
+        var builder = AttributedMacroBuilder()
+        var blockStack = MacroParser.BlockStack()
+        var caseStack: [(transforms: [TextCaseTransform], start: Int)] = []
+        var sawKey = false
         var hasInlineKey = false
-        var hasAttachments = false
-        var firstFailure: MacroRenderFailure?
+        var trailingKeys: [String] = []
+        var volatileOccurrence = 0
         var effectiveDate = resolvedNow
 
-        for (segIdx, entry) in segmentSpans.enumerated() {
-            switch entry.segment {
-            case .attachment(let attachmentRun):
-                hasAttachments = true
-                if !trailingKeys.isEmpty {
-                    hasInlineKey = true
-                    trailingKeys = []
-                }
-                output.append(attachmentRun)
+        for (tokenIndex, located) in locatedTokens.enumerated() {
+            guard builder.failure == nil else { break }
+            let token = located.token
 
-            case .text(let textSegment):
-                for (spanIdx, span) in entry.spans.enumerated() {
-                    switch span {
-                    case .literal(let range):
-                        let literalSub = textSegment.attributedSubstring(from: range)
-                        if !trailingKeys.isEmpty, literalSub.length > 0 {
-                            hasInlineKey = true
-                            trailingKeys = []
-                        }
-                        if caseShape == .asWritten {
-                            output.append(literalSub)
-                            plainUTF16Offset += literalSub.length
-                        } else {
-                            let transformed = applyCaseShape(
-                                to: literalSub,
-                                caseShape: caseShape,
-                                lookup: lookup,
-                                clipboardText: resolvedClipboard,
-                                now: resolvedNow,
-                                templateEngine: templateEngine,
-                                environment: resolvedEnvironment,
-                                captures: resolvedCaptures
-                            )
-                            output.append(transformed)
-                            plainUTF16Offset += transformed.length
-                        }
+            if blockStack.handle(
+                token: token,
+                tokenIndex: tokenIndex,
+                fieldPlan: fieldPlan,
+                fillValues: fillValues,
+                currentOffset: builder.length
+            ) {
+                continue
+            }
+            guard blockStack.isEmitting else {
+                continue
+            }
 
-                    case .macro(let range):
-                        let rawMacro = (textSegment.string as NSString).substring(with: range)
-                        let attrs = safeTextAttributes(at: range.location, in: textSegment)
+            if sawKey, MacroParser.placesContentAfterKey(token) {
+                hasInlineKey = true
+                trailingKeys = []
+            }
 
-                        if rawMacro.hasPrefix("%@"), rawMacro.hasSuffix("%"), rawMacro.count >= 3,
-                           hasFollowingTEDateToken[segIdx][spanIdx],
-                           let offset = DateOffset.parse(String(rawMacro.dropFirst(2).dropLast())) {
-                            effectiveDate = offset.apply(
-                                to: effectiveDate,
-                                calendar: DateFormatLibrary.arithmeticCalendar(
-                                    locale: resolvedEnvironment.locale,
-                                    timeZone: resolvedEnvironment.timeZone
-                                )
-                            )
-                            continue
-                        }
+            switch token {
+            case .text:
+                let literalSlice = resolvedSource.attributedSubstring(from: located.range)
+                builder.append(literalSlice, literal: false)
 
-                        if let pattern = DateFormatLibrary.textExpanderDatePattern(for: rawMacro) {
-                            let formatted = DateFormatLibrary.formatter(
-                                pattern: pattern,
-                                locale: resolvedEnvironment.locale,
-                                timeZone: resolvedEnvironment.timeZone
-                            ).string(from: effectiveDate)
-                            if !trailingKeys.isEmpty, !formatted.isEmpty {
-                                hasInlineKey = true
-                                trailingKeys = []
-                            }
-                            if !formatted.isEmpty {
-                                output.append(NSAttributedString(string: formatted, attributes: attrs))
-                                plainUTF16Offset += (formatted as NSString).length
-                            }
-                            continue
-                        }
+            case .fillText, .fillArea, .fillDate:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value = fillValues[canonicalID]
+                    ?? evaluatedDefaults[canonicalID]
+                    ?? MacroParser.canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(value, attributes: attrs, literal: true)
 
-                        // Probe field count for this span so fill-in IDs stay globally aligned
-                        // with `MacroRenderer.expand(content: plainTextFallback)`.
-                        let spanContext = operationContext.derivedForAnotherSource()
-                        let probe = MacroRenderer.expand(
-                            content: rawMacro,
-                            fillValues: [:],
-                            lookup: lookup,
-                            clipboardText: resolvedClipboard,
-                            now: resolvedNow,
-                            templateEngine: templateEngine,
-                            environment: resolvedEnvironment,
-                            context: spanContext,
-                            caseShape: caseShape,
-                            captures: resolvedCaptures
-                        )
-                        var shiftedValues: [Int: String] = [:]
-                        if !probe.fillFields.isEmpty {
-                            let localToCanonicalID = fieldRegistry.register(probe.fillFields)
-                            for localField in probe.fillFields {
-                                if let canonicalID = localToCanonicalID[localField.id],
-                                   let value = fillValues[canonicalID] {
-                                    shiftedValues[localField.id] = value
-                                }
-                            }
-                        }
+            case .fillPopup:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { break }
+                let value = fillValues[canonicalID]
+                    ?? MacroParser.canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(value, attributes: attrs, literal: true)
 
-                        let expanded: MacroExpansionResult
-                        if shiftedValues.isEmpty {
-                            expanded = probe
-                        } else {
-                            expanded = MacroRenderer.expand(
-                                content: rawMacro,
-                                fillValues: shiftedValues,
-                                lookup: lookup,
-                                clipboardText: resolvedClipboard,
-                                now: resolvedNow,
-                                templateEngine: templateEngine,
-                                environment: resolvedEnvironment,
-                                context: spanContext,
-                                caseShape: caseShape,
-                                captures: resolvedCaptures
-                            )
-                        }
+            case .snippet(let abbrev):
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append("%snippet:\(abbrev)%", attributes: attrs, literal: true)
 
-                        // `MacroRenderer` reports that the template has fill-ins. This output refuses
-                        // delivery only while one of them has no submitted value.
-                        if expanded.needsFillIn,
-                           shiftedValues.count < probe.fillFields.count {
-                            needsFillIn = true
-                        }
-                        if let failure = expanded.failure, firstFailure == nil {
-                            firstFailure = failure
-                        }
-                        if expanded.hasInlineKey {
-                            hasInlineKey = true
-                        }
-                        if !trailingKeys.isEmpty, !expanded.text.isEmpty {
-                            hasInlineKey = true
-                            trailingKeys = []
-                        }
-                        if let localCursor = expanded.cursorOffset, cursorOffset == nil {
-                            cursorOffset = plainUTF16Offset + localCursor
-                        }
-                        if !expanded.text.isEmpty {
-                            output.append(NSAttributedString(string: expanded.text, attributes: attrs))
-                            plainUTF16Offset += (expanded.text as NSString).length
-                        }
-                        if !expanded.trailingKeys.isEmpty {
-                            trailingKeys.append(contentsOf: expanded.trailingKeys)
-                        }
+            case .clipboard:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(resolvedClipboard, attributes: attrs, literal: true)
+
+            case .selection:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(resolvedSelectedText, attributes: attrs, literal: true)
+
+            case .key(let keyName):
+                sawKey = true
+                if !hasInlineKey {
+                    trailingKeys.append(keyName)
+                    if trailingKeys.count > MacroDocument.maximumOperations {
+                        builder.failure = .workLimit
                     }
                 }
+
+            case .cursor:
+                builder.cursor()
+
+            case .date(let format):
+                let formatted = DateFormatLibrary.format(
+                    format,
+                    now: resolvedNow,
+                    locale: activeEnvironment.locale,
+                    timeZone: activeEnvironment.timeZone
+                )
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(formatted, attributes: attrs, literal: true)
+
+            case .textExpanderDateToken(_, let pattern):
+                let formatted = DateFormatLibrary.formatter(
+                    pattern: pattern,
+                    locale: activeEnvironment.locale,
+                    timeZone: activeEnvironment.timeZone
+                ).string(from: effectiveDate)
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(formatted, attributes: attrs, literal: true)
+
+            case .dateOffset(let spec):
+                if let offset = DateOffset.parse(spec) {
+                    effectiveDate = offset.apply(
+                        to: effectiveDate,
+                        calendar: DateFormatLibrary.arithmeticCalendar(
+                            locale: activeEnvironment.locale,
+                            timeZone: activeEnvironment.timeZone
+                        )
+                    )
+                }
+
+            case .uuid(let spec):
+                let value = activeEnvironment.uuidValue(spec: spec, syntax: "te", occurrence: volatileOccurrence)
+                volatileOccurrence += 1
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(value, attributes: attrs, literal: true)
+
+            case .random(let spec):
+                let value = activeEnvironment.randomValue(spec: spec, syntax: "te", occurrence: volatileOccurrence)
+                volatileOccurrence += 1
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(value, attributes: attrs, literal: true)
+
+            case .counter(let name, let step):
+                let value = activeEnvironment.counterValue(name: name, step: step)
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(value, attributes: attrs, literal: true)
+
+            case .caseStart(let transform):
+                caseStack.append((transforms: [transform], start: builder.length))
+
+            case .caseChainStart(let transforms):
+                caseStack.append((transforms: transforms, start: builder.length))
+
+            case .caseEnd:
+                if let open = caseStack.popLast() {
+                    builder.addCase(open.transforms, from: open.start)
+                }
+
+            case .shell(let command):
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                guard let resolver = activeEnvironment.scriptResolver else {
+                    if activeEnvironment.rendersScriptPlaceholders {
+                        builder.append("%shell:\(command)%", attributes: attrs, literal: true)
+                    } else {
+                        builder.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.shell, command) {
+                case .success(let outputText):
+                    builder.append(outputText, attributes: attrs, literal: true)
+                case .failure:
+                    builder.failure = .scriptExecutionFailed
+                }
+
+            case .script(let command):
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                guard let resolver = activeEnvironment.scriptResolver else {
+                    if activeEnvironment.rendersScriptPlaceholders {
+                        builder.append("%script:\(command)%", attributes: attrs, literal: true)
+                    } else {
+                        builder.failure = .scriptExecutionFailed
+                    }
+                    break
+                }
+                switch resolver(.script, command) {
+                case .success(let outputText):
+                    builder.append(outputText, attributes: attrs, literal: true)
+                case .failure:
+                    builder.failure = .scriptExecutionFailed
+                }
+
+            case .url(let spec):
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.urlValue(spec: spec), attributes: attrs, literal: true)
+
+            case .app:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.appName ?? "", attributes: attrs, literal: true)
+
+            case .appID:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.appBundleID ?? "", attributes: attrs, literal: true)
+
+            case .window:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.windowTitle ?? "", attributes: attrs, literal: true)
+
+            case .user:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.userFullName ?? "", attributes: attrs, literal: true)
+
+            case .username:
+                let attrs = safeTextAttributes(at: located.range.location, in: resolvedSource)
+                builder.append(activeEnvironment.contextSnapshot.userShortName ?? "", attributes: attrs, literal: true)
+
+            case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
+                break
             }
         }
 
-        let resolvedAttributed = NSAttributedString(attributedString: output)
+        // Preserve unbalanced `%case:` convention: transform the remaining body.
+        while let open = caseStack.popLast() {
+            builder.addCase(open.transforms, from: open.start)
+        }
+        blockStack.closeAll()
+
+        if builder.failure == nil {
+            builder.evaluate(
+                templateEngine: templateEngine,
+                currentDate: resolvedNow,
+                clipboardText: resolvedClipboard,
+                selectedText: resolvedSelectedText,
+                environment: activeEnvironment
+            )
+        }
+        if builder.failure == nil, caseShape != .asWritten {
+            builder.propagateCase(caseShape, locale: activeEnvironment.locale)
+        }
+
+        if let failure = builder.failure {
+            return CompiledOutput(
+                attributedString: NSAttributedString(),
+                rtfd: Data(),
+                rtf: Data(),
+                html: Data(),
+                plainText: "",
+                cursorOffset: nil,
+                trailingKeys: [],
+                hasInlineKey: false,
+                fillFields: evaluatedFields,
+                needsFillIn: false,
+                failure: failure
+            )
+        }
+
+        let resolvedAttributed = NSAttributedString(attributedString: builder.storage)
         let plainText = plainTextFallback(from: resolvedAttributed)
+        let cursorOffset = builder.plainCursorOffset()
         let fullRange = NSRange(location: 0, length: resolvedAttributed.length)
+        let hasAttachments = countAttachments(in: resolvedAttributed) > 0
+
         let rtfdData = (try? resolvedAttributed.data(
             from: fullRange,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
@@ -308,326 +617,478 @@ public enum RTFDRichTextCompiler {
             cursorOffset: cursorOffset,
             trailingKeys: trailingKeys,
             hasInlineKey: hasInlineKey,
-            fillFields: fieldRegistry.fields,
-            needsFillIn: needsFillIn,
-            failure: firstFailure
+            fillFields: evaluatedFields,
+            needsFillIn: false,
+            failure: nil
         )
     }
 
-    // MARK: - Segmentation
-
-    private enum Segment {
-        case text(NSAttributedString)
-        case attachment(NSAttributedString)
-    }
-
-    private static func splitSegments(_ attributed: NSAttributedString) -> [Segment] {
-        let totalLength = attributed.length
-        guard totalLength > 0 else { return [] }
-
-        var segments: [Segment] = []
-        let nsString = attributed.string as NSString
-        var textStart = 0
-
-        var index = 0
-        while index < totalLength {
-            var effectiveRange = NSRange(location: 0, length: 0)
-            let attachment = attributed.attribute(.attachment, at: index, effectiveRange: &effectiveRange)
-            let codeUnit = nsString.character(at: index)
-            if attachment != nil || codeUnit == NSTextAttachment.character {
-                if index > textStart {
-                    let textRange = NSRange(location: textStart, length: index - textStart)
-                    segments.append(.text(attributed.attributedSubstring(from: textRange)))
-                }
-                let attachRange = NSRange(location: index, length: 1)
-                segments.append(.attachment(attributed.attributedSubstring(from: attachRange)))
-                index += 1
-                textStart = index
-            } else {
-                index += 1
-            }
-        }
-
-        if textStart < totalLength {
-            let textRange = NSRange(location: textStart, length: totalLength - textStart)
-            segments.append(.text(attributed.attributedSubstring(from: textRange)))
-        }
-        return segments
-    }
-
-    // MARK: - Top-level macro span scanner
-
-    private enum TextSpan {
-        case literal(NSRange)
-        case macro(NSRange)
-    }
-
-    /// Scans `text` into alternating literal and top-level macro UTF-16 ranges so literal text
-    /// retains exact per-run attributes while macros (including block macros like `%fillpart%...%fillpartend%`,
-    /// `%fillcond%...%fillcondend%`, `%case%...%caseend%`, and `{{...}}`) are expanded in place.
-    private static func extractSpans(in text: String) -> [TextSpan] {
-        let ns = text as NSString
-        let length = ns.length
-        guard length > 0 else { return [] }
-
-        let units = Array(text.utf16)
-        let percent: UInt16 = 37 // '%'
-        let openBrace: UInt16 = 123 // '{'
-        let closeBrace: UInt16 = 125 // '}'
-        let pipe: UInt16 = 124 // '|'
-
-        var spans: [TextSpan] = []
-        var literalStart = 0
-        var index = 0
-
-        func flushLiteral(upTo end: Int) {
-            if end > literalStart {
-                spans.append(.literal(NSRange(location: literalStart, length: end - literalStart)))
-            }
-        }
-
-        while index < length {
-            if units[index] == percent {
-                // `%|` cursor marker (no closing `%`)
-                if index + 1 < length, units[index + 1] == pipe {
-                    flushLiteral(upTo: index)
-                    spans.append(.macro(NSRange(location: index, length: 2)))
-                    index += 2
-                    literalStart = index
-                    continue
-                }
-                // `%clipboard` (standalone without trailing `%`, or `%clipboard%`)
-                if matchesASCIIPrefix(units, at: index, prefix: "%clipboard") {
-                    let end = index + 10
-                    let fullEnd = (end < length && units[end] == percent) ? end + 1 : end
-                    flushLiteral(upTo: index)
-                    spans.append(.macro(NSRange(location: index, length: fullEnd - index)))
-                    index = fullEnd
-                    literalStart = index
-                    continue
-                }
-                // Block macros: `%fillpart:...%...%fillpartend%`, `%fillcond:...%...%fillcondend%`, `%case:...%...%caseend%`
-                if let blockEnd = findBlockMacroEnd(in: units, startingAt: index) {
-                    flushLiteral(upTo: index)
-                    spans.append(.macro(NSRange(location: index, length: blockEnd - index)))
-                    index = blockEnd
-                    literalStart = index
-                    continue
-                }
-                // Inline `%...%` delimited macro
-                if let closeIndex = findNextPercent(in: units, from: index + 1) {
-                    let candidateLen = closeIndex - index + 1
-                    let candidate = ns.substring(with: NSRange(location: index, length: candidateLen))
-                    if isRecognizedDelimitedPercentMacro(candidate) {
-                        flushLiteral(upTo: index)
-                        spans.append(.macro(NSRange(location: index, length: candidateLen)))
-                        index = closeIndex + 1
-                        literalStart = index
-                        continue
-                    }
-                }
-                // Bare TextExpander strftime date/time token (`%Y`, `%m`, `%1d`, `%B`, `%I`, ...)
-                if let tokenLen = matchTextExpanderDateTokenUTF16(in: units, ns: ns, at: index) {
-                    flushLiteral(upTo: index)
-                    spans.append(.macro(NSRange(location: index, length: tokenLen)))
-                    index += tokenLen
-                    literalStart = index
-                    continue
-                }
-                index += 1
-            } else if units[index] == openBrace, index + 1 < length, units[index + 1] == openBrace {
-                // Mustache `{{...}}` macro
-                if let closeIndex = findClosingDoubleBrace(in: units, from: index + 2) {
-                    flushLiteral(upTo: index)
-                    spans.append(.macro(NSRange(location: index, length: closeIndex - index)))
-                    index = closeIndex
-                    literalStart = index
-                    continue
-                }
-                index += 1
-            } else {
-                index += 1
-            }
-        }
-
-        flushLiteral(upTo: length)
-        return spans
-    }
-
-    private static func matchesASCIIPrefix(_ units: [UInt16], at index: Int, prefix: String) -> Bool {
-        let prefixUnits = Array(prefix.utf16)
-        guard index + prefixUnits.count <= units.count else { return false }
-        for offset in 0..<prefixUnits.count where units[index + offset] != prefixUnits[offset] {
-            return false
-        }
-        return true
-    }
-
-    private static func findNextPercent(in units: [UInt16], from start: Int) -> Int? {
-        let percent: UInt16 = 37
-        let newline: UInt16 = 10
-        var i = start
-        while i < units.count {
-            if units[i] == percent { return i }
-            if units[i] == newline { return nil }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findClosingDoubleBrace(in units: [UInt16], from start: Int) -> Int? {
-        let closeBrace: UInt16 = 125
-        var i = start
-        while i + 1 < units.count {
-            if units[i] == closeBrace, units[i + 1] == closeBrace {
-                return i + 2
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func findBlockMacroEnd(in units: [UInt16], startingAt index: Int) -> Int? {
-        let pairs: [(open: String, close: String)] = [
-            ("%fillpart:", "%fillpartend%"),
-            ("%fillcond:", "%fillcondend%"),
-            ("%case:", "%caseend%")
-        ]
-        for pair in pairs {
-            guard matchesASCIIPrefix(units, at: index, prefix: pair.open) else { continue }
-            guard let headerEnd = findNextPercent(in: units, from: index + pair.open.utf16.count) else {
-                return nil
-            }
-            let closeUnits = Array(pair.close.utf16)
-            var depth = 1
-            var cursor = headerEnd + 1
-            while cursor < units.count {
-                if matchesASCIIPrefix(units, at: cursor, prefix: pair.open),
-                   let nestedHeaderEnd = findNextPercent(in: units, from: cursor + pair.open.utf16.count) {
-                    depth += 1
-                    cursor = nestedHeaderEnd + 1
-                    continue
-                }
-                if matchesASCIIPrefix(units, at: cursor, prefix: pair.close) {
-                    depth -= 1
-                    cursor += closeUnits.count
-                    if depth == 0 {
-                        return cursor
-                    }
-                    continue
-                }
-                cursor += 1
-            }
-            return nil
-        }
-        return nil
-    }
-
-    private static let delimitedPercentMacroPrefixes = [
-        "%filltext:", "%fillarea:", "%fillpopup:", "%filltop%",
-        "%date:", "%date%", "%time:", "%time%",
-        "%snippet:", "%key:", "%clipboard%",
-        "%uuid", "%random", "%counter",
-        "%shell:", "%script:"
-    ]
-
-    private static func isRecognizedDelimitedPercentMacro(_ raw: String) -> Bool {
-        if raw.hasPrefix("%@"), raw.hasSuffix("%"), raw.count >= 3 {
-            return DateOffset.parse(String(raw.dropFirst(2).dropLast())) != nil
-        }
-        let lower = raw.lowercased()
-        return delimitedPercentMacroPrefixes.contains { lower.hasPrefix($0) }
+    private static func failureOutput(_ failure: MacroRenderFailure) -> CompiledOutput {
+        CompiledOutput(
+            attributedString: NSAttributedString(),
+            rtfd: Data(),
+            rtf: Data(),
+            html: Data(),
+            plainText: "",
+            cursorOffset: nil,
+            trailingKeys: [],
+            hasInlineKey: false,
+            fillFields: [],
+            needsFillIn: false,
+            failure: failure
+        )
     }
 
     static func isRecognizedPercentMacro(_ raw: String) -> Bool {
-        if isRecognizedDelimitedPercentMacro(raw) {
-            return true
-        }
-        if DateFormatLibrary.textExpanderDatePattern(for: raw) != nil {
-            return true
-        }
-        // Fallback: if MacroParser parses it into anything other than a single literal token,
-        // treat it as a macro so newly added TextExpander directives work automatically.
         let tokens = MacroParser.parse(raw)
-        guard tokens.count == 1 else { return true }
+        guard tokens.count == 1 else { return !tokens.isEmpty }
         if case .text(let literalText) = tokens[0] {
             return literalText != raw
         }
         return true
     }
 
-    private static func matchTextExpanderDateTokenUTF16(
-        in units: [UInt16],
-        ns: NSString,
-        at index: Int
-    ) -> Int? {
-        guard index + 1 < units.count, units[index] == 37 else { return nil }
-        let unit1 = units[index + 1]
+    // MARK: - Attributed Macro Document Builder
 
-        // 3-character TextExpander tokens (`%1m`, `%1d`, `%1H`, `%1I`).
-        if unit1 == 49, index + 2 < units.count { // '1'
-            let candidate = ns.substring(with: NSRange(location: index, length: 3))
-            if DateFormatLibrary.textExpanderDatePattern(for: candidate) != nil {
-                if candidate == "%1d",
-                   isInHexEscapeOrURLContextUTF16(in: units, tokenStart: index, tokenEnd: index + 3) {
-                    return nil
+    private struct AttributedMacroBuilder {
+        enum OperationKind {
+            case tag
+            case transform([TextCaseTransform])
+        }
+
+        struct Operation {
+            var range: NSRange
+            let kind: OperationKind
+            var occurrence: Int = 0
+        }
+
+        let storage = NSMutableAttributedString()
+        var literals: [NSRange] = []
+        var cursors: [Int] = []
+        var operations: [Operation] = []
+        var failure: MacroRenderFailure?
+
+        var length: Int { storage.length }
+
+        mutating func append(_ attributed: NSAttributedString, literal: Bool = false) {
+            guard failure == nil else { return }
+            let count = attributed.length
+            guard count <= MacroDocument.maximumUTF16 - length else {
+                failure = .sizeLimit
+                return
+            }
+            let span = NSRange(location: length, length: count)
+            if literal, count > 0 {
+                literals.append(span)
+            }
+            storage.append(attributed)
+        }
+
+        mutating func append(
+            _ string: String,
+            attributes: [NSAttributedString.Key: Any],
+            literal: Bool = false
+        ) {
+            guard failure == nil else { return }
+            let count = string.utf16.prefix(MacroDocument.maximumUTF16 + 1).count
+            guard count <= MacroDocument.maximumUTF16 - length else {
+                failure = .sizeLimit
+                return
+            }
+            guard count > 0 else { return }
+            let span = NSRange(location: length, length: count)
+            if literal {
+                literals.append(span)
+            }
+            storage.append(NSAttributedString(string: string, attributes: attributes))
+        }
+
+        mutating func cursor() {
+            cursors.append(length)
+        }
+
+        mutating func addCase(_ transforms: [TextCaseTransform], from start: Int) {
+            guard failure == nil else { return }
+            guard !transforms.isEmpty, start >= 0, start <= length else {
+                failure = .invalidStructure
+                return
+            }
+            guard transforms.count <= MacroDocument.maximumOperations else {
+                failure = .workLimit
+                return
+            }
+            operations.append(Operation(
+                range: NSRange(location: start, length: length - start),
+                kind: .transform(transforms)
+            ))
+            if operations.count > MacroDocument.maximumOperations {
+                failure = .workLimit
+            }
+        }
+
+        private func isSource(_ range: NSRange) -> Bool {
+            !literals.contains { NSIntersectionRange($0, range).length > 0 }
+        }
+
+        private mutating func compileMustacheTags() {
+            guard storage.string.contains("{{") else { return }
+            var units = Array(storage.string.utf16)
+            for literal in literals {
+                let upper = min(literal.location + literal.length, units.count)
+                if literal.location < upper {
+                    for idx in literal.location..<upper {
+                        units[idx] = 32
+                    }
                 }
-                return 3
+            }
+
+            var stack: [(start: Int, occurrence: Int)] = []
+            var ordinal = 0
+            var index = 0
+            while index + 1 < units.count {
+                if units[index] == 123, units[index + 1] == 123 {
+                    stack.append((index, ordinal))
+                    ordinal += 1
+                    if stack.count + operations.count > MacroDocument.maximumOperations {
+                        failure = .workLimit
+                        return
+                    }
+                    index += 2
+                } else if units[index] == 125, units[index + 1] == 125 {
+                    if let start = stack.popLast() {
+                        operations.append(Operation(
+                            range: NSRange(location: start.start, length: index + 2 - start.start),
+                            kind: .tag,
+                            occurrence: start.occurrence
+                        ))
+                        if operations.count > MacroDocument.maximumOperations {
+                            failure = .workLimit
+                            return
+                        }
+                    }
+                    index += 2
+                } else {
+                    index += 1
+                }
             }
         }
 
-        // 2-character strftime tokens.
-        let candidate = ns.substring(with: NSRange(location: index, length: 2))
-        guard DateFormatLibrary.textExpanderDatePattern(for: candidate) != nil else {
-            return nil
+        mutating func evaluate(
+            templateEngine: DynamicTemplateEngine,
+            currentDate: Date,
+            clipboardText: String,
+            selectedText: String,
+            environment: MacroEnvironment
+        ) {
+            if failure == nil {
+                compileMustacheTags()
+            }
+            guard failure == nil, !operations.isEmpty else { return }
+
+            let captureNames = environment.regexCaptures.isEmpty ? Set<String>() : Set(environment.regexCaptures.keys)
+            var work = 0
+
+            while failure == nil, !operations.isEmpty {
+                guard length <= MacroDocument.maximumWork - work else {
+                    failure = .workLimit
+                    break
+                }
+                work += length
+
+                guard let index = operations.indices.min(by: { left, right in
+                    let a = operations[left]
+                    let b = operations[right]
+                    if a.range.length != b.range.length { return a.range.length < b.range.length }
+                    if a.range.location != b.range.location { return a.range.location > b.range.location }
+                    if case .tag = a.kind, case .transform = b.kind { return true }
+                    return false
+                }) else { break }
+
+                let operation = operations.remove(at: index)
+                switch operation.kind {
+                case .transform(let transforms):
+                    let extraSteps = max(0, transforms.count - 1)
+                    if extraSteps > 0 {
+                        let extraWork = extraSteps * operation.range.length
+                        guard extraWork <= MacroDocument.maximumWork - work else {
+                            failure = .workLimit
+                            break
+                        }
+                        work += extraWork
+                    }
+                    let slice = storage.attributedSubstring(from: operation.range)
+                    let interiorCursors = cursorsInRange(operation.range)
+                    let transformed = RTFDRichTextCompiler.applyCaseTransforms(
+                        transforms,
+                        to: slice,
+                        locale: environment.locale,
+                        cursors: interiorCursors
+                    )
+                    replace(
+                        operation.range,
+                        with: transformed.attributed,
+                        replacementCursors: transformed.cursors,
+                        literal: true,
+                        mapsInteriorCursors: true
+                    )
+
+                case .tag:
+                    guard operation.range.length >= 4 else { continue }
+                    let bodyRange = NSRange(location: operation.range.location + 2, length: operation.range.length - 4)
+                    let body = (storage.string as NSString).substring(with: bodyRange)
+                    let name = MustacheTagParser.commandName(in: body)
+                    guard isSource(NSRange(location: bodyRange.location, length: name.utf16.count)) else {
+                        continue
+                    }
+                    let tag = MustacheTagParser.parse(
+                        body: body,
+                        bodyRange: bodyRange,
+                        captureNames: captureNames
+                    )
+                    switch tag {
+                    case .cursor:
+                        replace(
+                            operation.range,
+                            with: NSAttributedString(),
+                            replacementCursors: [0],
+                            literal: false,
+                            mapsInteriorCursors: true
+                        )
+                    case .transform(let transform, let innerRange):
+                        let slice = storage.attributedSubstring(from: innerRange)
+                        let interiorCursors = cursorsInRange(innerRange)
+                        let transformed = RTFDRichTextCompiler.applyCaseTransforms(
+                            [transform],
+                            to: slice,
+                            locale: environment.locale,
+                            cursors: interiorCursors
+                        )
+                        replace(
+                            operation.range,
+                            with: transformed.attributed,
+                            replacementCursors: transformed.cursors,
+                            literal: true,
+                            mapsInteriorCursors: true
+                        )
+                    case .transformChain(let transforms, let innerRange):
+                        guard transforms.count <= MacroDocument.maximumOperations else {
+                            failure = .workLimit
+                            break
+                        }
+                        let extraWork = max(0, transforms.count - 1) * innerRange.length
+                        guard extraWork <= MacroDocument.maximumWork - work else {
+                            failure = .workLimit
+                            break
+                        }
+                        work += extraWork
+                        let slice = storage.attributedSubstring(from: innerRange)
+                        let interiorCursors = cursorsInRange(innerRange)
+                        let transformed = RTFDRichTextCompiler.applyCaseTransforms(
+                            transforms,
+                            to: slice,
+                            locale: environment.locale,
+                            cursors: interiorCursors
+                        )
+                        replace(
+                            operation.range,
+                            with: transformed.attributed,
+                            replacementCursors: transformed.cursors,
+                            literal: true,
+                            mapsInteriorCursors: true
+                        )
+                    case .snippet, .unknown:
+                        break
+                    default:
+                        switch templateEngine.evaluateValueTag(
+                            tag,
+                            currentDate: currentDate,
+                            clipboardText: clipboardText,
+                            selectedText: selectedText,
+                            environment: environment,
+                            occurrence: operation.occurrence
+                        ) {
+                        case .unchanged:
+                            break
+                        case .text(let value):
+                            let attrs = RTFDRichTextCompiler.safeTextAttributes(
+                                at: operation.range.location,
+                                in: storage
+                            )
+                            let replacement = NSAttributedString(string: value, attributes: attrs)
+                            replace(
+                                operation.range,
+                                with: replacement,
+                                replacementCursors: [],
+                                literal: true,
+                                mapsInteriorCursors: false
+                            )
+                        case .fail(let reason):
+                            failure = reason
+                        }
+                    }
+                }
+            }
         }
-        if MacroParser.isASCIIHexCodeUnit(unit1),
-           index + 2 < units.count,
-           MacroParser.isASCIIHexCodeUnit(units[index + 2]) {
-            return nil
+
+        private func cursorsInRange(_ range: NSRange) -> [Int] {
+            let end = range.location + range.length
+            return cursors.filter { $0 >= range.location && $0 <= end }.map { $0 - range.location }
         }
-        return 2
+
+        private mutating func replace(
+            _ range: NSRange,
+            with replacement: NSAttributedString,
+            replacementCursors: [Int],
+            literal: Bool,
+            mapsInteriorCursors: Bool
+        ) {
+            guard failure == nil else { return }
+            guard range.location >= 0, range.length >= 0, range.location <= length,
+                  range.length <= length - range.location else {
+                failure = .invalidStructure
+                return
+            }
+            let end = range.location + range.length
+            let replacementLength = replacement.length
+            let delta = replacementLength - range.length
+            guard replacementLength <= MacroDocument.maximumUTF16 - (length - range.length) else {
+                failure = .sizeLimit
+                return
+            }
+
+            var updatedOps: [Operation] = []
+            updatedOps.reserveCapacity(operations.count)
+            for var op in operations {
+                let otherEnd = op.range.location + op.range.length
+                if op.range.location >= end {
+                    op.range.location += delta
+                } else if otherEnd <= range.location {
+                    // Entirely before replacement.
+                } else if op.range.location <= range.location, otherEnd >= end {
+                    op.range.length += delta
+                } else if op.range.location >= range.location, otherEnd <= end {
+                    continue
+                } else {
+                    failure = .invalidStructure
+                    return
+                }
+                updatedOps.append(op)
+            }
+
+            cursors = cursors.compactMap { offset in
+                if offset <= range.location { return offset }
+                if offset >= end { return offset + delta }
+                return mapsInteriorCursors ? nil : range.location + replacementLength
+            } + replacementCursors.map { range.location + $0 }
+
+            var retainedLiterals: [NSRange] = []
+            for existing in literals {
+                let existingEnd = existing.location + existing.length
+                if existing.location < range.location {
+                    let count = min(existingEnd, range.location) - existing.location
+                    if count > 0 {
+                        retainedLiterals.append(NSRange(location: existing.location, length: count))
+                    }
+                }
+                if existingEnd > end {
+                    let start = max(existing.location, end)
+                    retainedLiterals.append(NSRange(location: start + delta, length: existingEnd - start))
+                }
+            }
+            if literal, replacementLength > 0 {
+                retainedLiterals.append(NSRange(location: range.location, length: replacementLength))
+            }
+            literals = retainedLiterals
+
+            storage.replaceCharacters(in: range, with: replacement)
+            operations = updatedOps
+        }
+
+        mutating func propagateCase(_ shape: TriggerCaseShape, locale: Locale) {
+            guard failure == nil, shape != .asWritten, length > 0 else { return }
+
+            var segments: [(range: NSRange, literal: Bool)] = []
+            var position = 0
+            for literal in literals.sorted(by: { $0.location < $1.location }) where literal.length > 0 {
+                if literal.location > position {
+                    segments.append((NSRange(location: position, length: literal.location - position), false))
+                }
+                segments.append((literal, true))
+                position = literal.location + literal.length
+            }
+            if position < length {
+                segments.append((NSRange(location: position, length: length - position), false))
+            }
+
+            let rebuilt = NSMutableAttributedString()
+            var mappedCursors = Array(repeating: 0, count: cursors.count)
+            var pendingCursors = Set(cursors.indices)
+
+            for segment in segments {
+                let sub = storage.attributedSubstring(from: segment.range)
+                let segEnd = segment.range.location + segment.range.length
+                let matchingIndices = pendingCursors.filter {
+                    cursors[$0] >= segment.range.location && cursors[$0] < segEnd
+                }
+                let localOffsets = matchingIndices.map { cursors[$0] - segment.range.location }
+
+                let shaped: (attributed: NSAttributedString, cursors: [Int])
+                if segment.literal {
+                    shaped = (sub, localOffsets)
+                } else {
+                    switch shape {
+                    case .asWritten:
+                        shaped = (sub, localOffsets)
+                    case .allUpper:
+                        shaped = RTFDRichTextCompiler.applyCaseTransforms(
+                            [.upper],
+                            to: sub,
+                            locale: locale,
+                            cursors: localOffsets
+                        )
+                    case .firstUpper:
+                        if segment.range.location == 0 {
+                            shaped = RTFDRichTextCompiler.uppercaseFirstCharacter(
+                                in: sub,
+                                locale: locale,
+                                cursors: localOffsets
+                            )
+                        } else {
+                            shaped = (sub, localOffsets)
+                        }
+                    }
+                }
+
+                let baseOffset = rebuilt.length
+                for (cursorIdx, localOffset) in zip(matchingIndices, shaped.cursors) {
+                    mappedCursors[cursorIdx] = baseOffset + localOffset
+                    pendingCursors.remove(cursorIdx)
+                }
+                rebuilt.append(shaped.attributed)
+            }
+
+            for cursorIdx in pendingCursors {
+                mappedCursors[cursorIdx] = rebuilt.length
+            }
+
+            storage.setAttributedString(rebuilt)
+            cursors = mappedCursors
+        }
+
+        func plainCursorOffset() -> Int? {
+            guard let rawOffset = cursors.min() else { return nil }
+            let clamped = min(max(rawOffset, 0), storage.length)
+            guard clamped > 0 else { return 0 }
+            let ns = storage.string as NSString
+            var plainCount = 0
+            for idx in 0..<clamped where ns.character(at: idx) != NSTextAttachment.character {
+                plainCount += 1
+            }
+            return plainCount
+        }
     }
 
-    private static func isInHexEscapeOrURLContextUTF16(
-        in units: [UInt16],
-        tokenStart: Int,
-        tokenEnd: Int
-    ) -> Bool {
-        if tokenStart >= 3,
-           units[tokenStart - 3] == 37,
-           MacroParser.isASCIIHexCodeUnit(units[tokenStart - 2]),
-           MacroParser.isASCIIHexCodeUnit(units[tokenStart - 1]) {
-            return true
-        }
-        if tokenEnd + 2 < units.count,
-           units[tokenEnd] == 37,
-           MacroParser.isASCIIHexCodeUnit(units[tokenEnd + 1]),
-           MacroParser.isASCIIHexCodeUnit(units[tokenEnd + 2]) {
-            return true
-        }
-        var cursor = tokenStart
-        var steps = 0
-        var slashRun = 0
-        while cursor > 0, steps < 64 {
-            cursor -= 1
-            steps += 1
-            let u = units[cursor]
-            if u == 32 || u == 9 || u == 10 || u == 13 { // space, tab, LF, CR
-                return false
-            }
-            if u == 47 { // '/'
-                slashRun += 1
-            } else if u == 58, slashRun >= 2 { // ':'
-                return true
-            } else {
-                slashRun = 0
-            }
-        }
-        return false
-    }
-
-    // MARK: - Attribute & FillField Helpers
+    // MARK: - Attribute & Case Transform Helpers
 
     private static func safeTextAttributes(
         at location: Int,
@@ -640,134 +1101,132 @@ public enum RTFDRichTextCompiler {
         return attrs
     }
 
-    private static func applyCaseShape(
+    /// Applies `transforms` per non-attachment attributed text run in `attributed`, preserving
+    /// fonts, colors, hyperlinks, paragraph styles, and inline `NSTextAttachment` runs.
+    private static func applyCaseTransforms(
+        _ transforms: [TextCaseTransform],
         to attributed: NSAttributedString,
-        caseShape: TriggerCaseShape,
-        lookup: @escaping (String) -> String?,
-        clipboardText: String,
-        now: Date,
-        templateEngine: DynamicTemplateEngine,
-        environment: MacroEnvironment,
-        captures: [String: String]
-    ) -> NSAttributedString {
+        locale: Locale,
+        cursors: [Int] = []
+    ) -> (attributed: NSAttributedString, cursors: [Int]) {
+        guard attributed.length > 0, !transforms.isEmpty else {
+            return (attributed, cursors)
+        }
+
         let result = NSMutableAttributedString()
-        let fullRange = NSRange(location: 0, length: attributed.length)
-        attributed.enumerateAttributes(in: fullRange, options: []) { attrs, range, _ in
-            let sub = (attributed.string as NSString).substring(with: range)
-            let expanded = MacroRenderer.expand(
-                content: sub,
-                fillValues: [:],
-                lookup: lookup,
-                clipboardText: clipboardText,
-                now: now,
-                templateEngine: templateEngine,
-                environment: environment,
-                caseShape: caseShape,
-                captures: captures
-            )
+        let ns = attributed.string as NSString
+        var mappedCursors = Array(repeating: 0, count: cursors.count)
+        var pendingCursors = Set(cursors.indices)
+
+        func processTextRun(_ range: NSRange, attrs: [NSAttributedString.Key: Any]) {
+            guard range.length > 0 else { return }
+            let end = range.location + range.length
+            let matchingIndices = pendingCursors.filter {
+                cursors[$0] >= range.location && cursors[$0] < end
+            }
+            var currentText = ns.substring(with: range)
+            var currentOffsets = matchingIndices.map { cursors[$0] - range.location }
+
+            for transform in transforms {
+                if !currentOffsets.isEmpty {
+                    currentOffsets = transform.transformedCursorOffsets(
+                        in: currentText,
+                        offsets: currentOffsets,
+                        locale: locale
+                    )
+                }
+                currentText = transform.apply(to: currentText, locale: locale)
+            }
+
+            let baseOffset = result.length
+            for (cursorIdx, localOffset) in zip(matchingIndices, currentOffsets) {
+                mappedCursors[cursorIdx] = baseOffset + localOffset
+                pendingCursors.remove(cursorIdx)
+            }
+
             var cleanAttrs = attrs
             cleanAttrs.removeValue(forKey: .attachment)
-            result.append(NSAttributedString(string: expanded.text, attributes: cleanAttrs))
+            result.append(NSAttributedString(string: currentText, attributes: cleanAttrs))
         }
-        return result
+
+        func processAttachmentRun(_ range: NSRange) {
+            let end = range.location + range.length
+            let baseOffset = result.length
+            for cursorIdx in pendingCursors where cursors[cursorIdx] >= range.location && cursors[cursorIdx] < end {
+                mappedCursors[cursorIdx] = baseOffset + (cursors[cursorIdx] - range.location)
+                pendingCursors.remove(cursorIdx)
+            }
+            result.append(attributed.attributedSubstring(from: range))
+        }
+
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttributes(in: fullRange, options: []) { attrs, runRange, _ in
+            if attrs[.attachment] != nil {
+                processAttachmentRun(runRange)
+                return
+            }
+            let runText = ns.substring(with: runRange)
+            if !runText.contains(attachmentCharacter) {
+                processTextRun(runRange, attrs: attrs)
+                return
+            }
+            // Split around any bare U+FFFC characters inside a non-attachment run.
+            var textStart = runRange.location
+            let runEnd = runRange.location + runRange.length
+            var idx = runRange.location
+            while idx < runEnd {
+                if ns.character(at: idx) == NSTextAttachment.character {
+                    if idx > textStart {
+                        processTextRun(NSRange(location: textStart, length: idx - textStart), attrs: attrs)
+                    }
+                    processAttachmentRun(NSRange(location: idx, length: 1))
+                    idx += 1
+                    textStart = idx
+                } else {
+                    idx += 1
+                }
+            }
+            if textStart < runEnd {
+                processTextRun(NSRange(location: textStart, length: runEnd - textStart), attrs: attrs)
+            }
+        }
+
+        for cursorIdx in pendingCursors {
+            mappedCursors[cursorIdx] = result.length
+        }
+        return (result, mappedCursors)
     }
 
-    private struct CanonicalFillFieldRegistry {
-        private(set) var fields: [FillField] = []
-        private var canonicalIDByKey: [MacroParser.FillFieldKey: Int] = [:]
-
-        mutating func register(_ parsedFields: [FillField]) -> [Int: Int] {
-            var localToCanonicalID: [Int: Int] = [:]
-            for localField in parsedFields {
-                let trimmedName = localField.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let canonicalID: Int
-                let isExisting: Bool
-                if !trimmedName.isEmpty {
-                    let key = MacroParser.FillFieldKey(
-                        kind: MacroParser.FillFieldKindClass(localField.kind),
-                        name: trimmedName
-                    )
-                    if let existingID = canonicalIDByKey[key] {
-                        canonicalID = existingID
-                        isExisting = true
-                    } else {
-                        canonicalID = fields.count
-                        canonicalIDByKey[key] = canonicalID
-                        isExisting = false
-                    }
-                } else {
-                    canonicalID = fields.count
-                    isExisting = false
-                }
-
-                localToCanonicalID[localField.id] = canonicalID
-                let remappedPaths = Self.remapVisibilityPaths(
-                    localField.visibilityPaths,
-                    using: localToCanonicalID
-                )
-
-                if isExisting {
-                    let existing = fields[canonicalID]
-                    let mergedPaths = Self.mergeVisibilityPaths(
-                        existing.visibilityPaths,
-                        with: remappedPaths
-                    )
-                    let mergedRemember = existing.rememberLastValue || localField.rememberLastValue
-                    if mergedPaths != existing.visibilityPaths || mergedRemember != existing.rememberLastValue {
-                        fields[canonicalID] = FillField(
-                            id: existing.id,
-                            name: existing.name,
-                            kind: existing.kind,
-                            defaultValue: existing.defaultValue,
-                            rawDefaultValue: existing.rawDefaultValue,
-                            visibilityPaths: mergedPaths,
-                            rememberLastValue: mergedRemember
-                        )
-                    }
-                } else {
-                    fields.append(FillField(
-                        id: canonicalID,
-                        name: localField.name,
-                        kind: localField.kind,
-                        defaultValue: localField.defaultValue,
-                        rawDefaultValue: localField.rawDefaultValue,
-                        visibilityPaths: remappedPaths,
-                        rememberLastValue: localField.rememberLastValue
-                    ))
-                }
-            }
-            return localToCanonicalID
+    private static func uppercaseFirstCharacter(
+        in attributed: NSAttributedString,
+        locale: Locale,
+        cursors: [Int]
+    ) -> (attributed: NSAttributedString, cursors: [Int]) {
+        guard attributed.length > 0 else { return (attributed, cursors) }
+        if attributed.attribute(.attachment, at: 0, effectiveRange: nil) != nil {
+            return (attributed, cursors)
         }
-
-        private static func remapVisibilityPaths(
-            _ paths: [[FillFieldCondition]],
-            using localToCanonicalID: [Int: Int]
-        ) -> [[FillFieldCondition]] {
-            paths.map { path in
-                path.map { condition -> FillFieldCondition in
-                    switch condition {
-                    case .partEnabled(let fieldID):
-                        return .partEnabled(fieldID: localToCanonicalID[fieldID] ?? fieldID)
-                    case .branchSelected(let fieldID, let branch):
-                        return .branchSelected(fieldID: localToCanonicalID[fieldID] ?? fieldID, branch: branch)
-                    }
-                }
-            }
+        let raw = attributed.string
+        guard let firstChar = raw.first, firstChar != Character(attachmentCharacter) else {
+            return (attributed, cursors)
         }
+        let firstUTF16Length = firstChar.utf16.count
+        let upperFirst = TextCaseTransform.upper.apply(to: String(firstChar), locale: locale)
+        let attrs = safeTextAttributes(at: 0, in: attributed)
 
-        private static func mergeVisibilityPaths(
-            _ existingPaths: [[FillFieldCondition]],
-            with incomingPaths: [[FillFieldCondition]]
-        ) -> [[FillFieldCondition]] {
-            if existingPaths.isEmpty || incomingPaths.isEmpty {
-                return []
-            }
-            var merged = existingPaths
-            for path in incomingPaths where !merged.contains(path) {
-                merged.append(path)
-            }
-            return merged
+        let rebuilt = NSMutableAttributedString(string: upperFirst, attributes: attrs)
+        if firstUTF16Length < attributed.length {
+            rebuilt.append(attributed.attributedSubstring(
+                from: NSRange(location: firstUTF16Length, length: attributed.length - firstUTF16Length)
+            ))
         }
+        let delta = upperFirst.utf16.count - firstUTF16Length
+        let mappedCursors = cursors.map { offset -> Int in
+            if offset == 0 { return 0 }
+            if offset < firstUTF16Length { return upperFirst.utf16.count }
+            return offset + delta
+        }
+        return (rebuilt, mappedCursors)
     }
 
     // MARK: - Self-Contained HTML Generation
@@ -881,5 +1340,22 @@ public enum RTFDRichTextCompiler {
             return mime
         }
         return "image/png"
+    }
+}
+
+public extension NestedSnippetResolver {
+    /// Builds a rich-text lookup closure that loads attributed RTFD payloads for nested
+    /// `%snippet:` and `{{snippet:...}}` references from `richTextStore`.
+    func richLookup(using richTextStore: RichTextDocumentStore) -> (String) -> NSAttributedString? {
+        { trigger in
+            guard let candidate = self.snippet(for: trigger),
+                  candidate.isRTFDFormatted else {
+                return nil
+            }
+            return richTextStore.loadAttributedString(
+                path: candidate.rtfdPath,
+                in: candidate.mountOrigin?.richTextDirectory
+            )
+        }
     }
 }

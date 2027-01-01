@@ -876,12 +876,14 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         ])
         contentView.layoutSubtreeIfNeeded()
 
-        // One row per setting (14) plus the app picker.
-        XCTAssertEqual(editor.flowRowsForTesting.count, 15)
+        // One row per setting (18) plus the app picker and the rule action buttons.
+        XCTAssertEqual(editor.flowRowsForTesting.count, 20)
         XCTAssertEqual(editor.tableContainerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertEqual(editor.feedbackBannerForTesting.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertEqual(editor.tableHeightConstraintForTesting?.constant ?? 0, 120, accuracy: 0.5)
         XCTAssertEqual(editor.settleDelayWidthConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
+        XCTAssertEqual(editor.keystrokeDelayWidthConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
+        XCTAssertEqual(editor.backspaceDelayWidthConstraintForTesting?.constant ?? 0, 110, accuracy: 0.5)
 
         // Toggle Increase Contrast + 1.5x Dynamic Type live at a constrained width so flow rows wrap.
         window.setContentSize(NSSize(width: 320, height: 640))
@@ -899,6 +901,16 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         )
         XCTAssertEqual(
             editor.settleDelayWidthConstraintForTesting?.constant ?? 0,
+            highContrastSnapshot.scaled(110),
+            accuracy: 0.5
+        )
+        XCTAssertEqual(
+            editor.keystrokeDelayWidthConstraintForTesting?.constant ?? 0,
+            highContrastSnapshot.scaled(110),
+            accuracy: 0.5
+        )
+        XCTAssertEqual(
+            editor.backspaceDelayWidthConstraintForTesting?.constant ?? 0,
             highContrastSnapshot.scaled(110),
             accuracy: 0.5
         )

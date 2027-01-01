@@ -98,6 +98,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
     var muteFrontmostMenuItem: NSMenuItem?
+    var muteContextMenuItem: NSMenuItem?
     var checkForUpdatesMenuItem: NSMenuItem?
     var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]
     var renderedMenuOperationIDs: [UUID] = []
@@ -230,11 +231,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetEditPresenter: ((SnippetModel) -> Void)?
     /// Per-app mute store used by menu bar and global mute toggle actions (injectable for tests).
     var appMuteStore: AppMuteStore = .shared
+    /// Unified app & context rule store used by contextual quick-mute actions (injectable for tests).
+    var appRuleStore: AppRuleStore = .shared
     /// Last external app tracker consulted when DevType itself is frontmost (injectable for tests).
     var lastExternalAppTracker: LastExternalAppTracker = .shared
     /// Frontmost bundle ID provider used by mute target resolution (injectable for tests).
     var frontmostAppBundleIDProvider: () -> String? = {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
+    }
+    /// Cached frontmost context provider used by contextual quick-mute menu items (injectable for tests).
+    var frontmostContextProvider: () -> EventTapEngine.FrontmostContext = {
+        EventTapEngine.shared.frontmostContext
     }
 
     /// Own bundle ID provider used to prevent self-muting (injectable for tests).
@@ -266,6 +273,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             operation: operation
         )
     }
+
+    /// Shared script macro policy and async execution coordinator (injectable for tests).
+    var scriptExecutionCoordinator: ScriptMacroExecutionCoordinator = .shared
+
+    /// Non-blocking toast presenter used for script macro policy and execution failures (injectable for tests).
+    var scriptMacroToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol, preempt: true)
+    }
+
+    /// Fill-in panel presenter used by Inline Search expansions (injectable for tests).
+    var searchFillInPresenter: (
+        _ title: String,
+        _ fields: [FillField],
+        _ sourceApp: NSRunningApplication?,
+        _ preview: @escaping ([Int: String]) -> FillInPreview,
+        _ completion: @escaping ([Int: String]?) -> Void
+    ) -> Void = { title, fields, sourceApp, preview, completion in
+        FillInPanel.present(
+            title: title,
+            fields: fields,
+            sourceApp: sourceApp,
+            preview: preview,
+            completion: completion
+        )
+    }
+
+    /// Optional observer invoked right before `searchExpansionDeliveryPerformer` runs in
+    /// `injectSearchExpansion`, allowing tests to inspect the final expanded result without
+    /// touching `TextInjectionPipeline.shared`.
+    var onSearchExpansionPreparedForDelivery: ((SnippetModel, MacroExpansionResult) -> Void)?
 
     /// Single-flight: launch + CDHash callback must not open Setup twice.
     var onboardingPresentationInFlight = false

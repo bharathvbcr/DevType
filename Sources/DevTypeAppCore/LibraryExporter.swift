@@ -594,6 +594,7 @@ enum LibraryExporter {
         let hasDevTypeOnlyFields = groups.contains(where: {
             $0.expansionPolicy != nil || $0.caseMode != nil || !$0.includeInQuickSearch
                 || !$0.triggerPrefix.isEmpty || !$0.triggerSuffix.isEmpty
+                || $0.scopeInheritanceMode != .inheritAndRestrict
         }) || snippets.contains(where: {
             !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil
                 || $0.caseModeOverride != nil || $0.ignoreGroupAffixes

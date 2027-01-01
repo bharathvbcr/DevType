@@ -582,6 +582,11 @@ final class SnippetStoreAtomicGroupMutationTests: XCTestCase {
             store.saveGroups([SnippetGroup(name: "General", snippets: [snippet(":live")])]),
             .saved
         )
+        // The save also prunes backups off-main, and a finished prune requests its own cleanup.
+        // Let that request go in first, or it can purge the orphan before the explicit retry.
+        let prunePass = expectation(description: "backup prune finished")
+        store.backups.runOnPruneQueue { prunePass.fulfill() }
+        wait(for: [prunePass], timeout: 10)
         let failedPass = expectation(description: "failed cleanup recorded")
         store.requestOrphanSecretCleanupRetry { _ in failedPass.fulfill() }
         wait(for: [failedPass], timeout: 5)

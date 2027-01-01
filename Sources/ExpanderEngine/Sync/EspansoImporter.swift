@@ -473,8 +473,7 @@ public enum EspansoImporter {
 
             let defaultApplyGlobalMute = disablesExpansion
                 && status == .resolved
-                && !resolvedBundleIDs.isEmpty
-                && filterTitle == nil
+                && (!resolvedBundleIDs.isEmpty || !(filterTitle?.isEmpty ?? true))
 
             var affectedGroups: Set<String> = []
 

@@ -295,8 +295,10 @@ extension EventTapEngine {
         let matchedAdditionalCandidates = hold.payload.match.additionalCandidates
         let matchedCaptures = hold.payload.match.captures
         let focusPID = hold.focusPID
-        let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
-            ? hold.payload.context
+        let heldContext = hold.payload.context
+        let needsAppRuleVerification = heldContext?.needsAppRuleVerification == true
+        let pendingURLContext: FrontmostContext? = (hold.payload.match.needsURLVerification || needsAppRuleVerification)
+            ? heldContext
             : nil
         let expansionPolicyOverride = hold.payload.context?.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()

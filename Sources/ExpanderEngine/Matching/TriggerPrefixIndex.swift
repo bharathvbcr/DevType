@@ -1,7 +1,75 @@
 import Foundation
 
-/// Which triggers are ambiguous prefixes of longer ones, and whether a buffer can still grow
-/// into a longer trigger.
+/// Lightweight, `Sendable` candidate returned by `TriggerPrefixIndex.prefixCandidates(...)`
+/// for non-activating caret-anchored inline trigger autocomplete.
+///
+/// Secret snippet bodies are never stored here (`previewText` is always empty when `isSecret`
+/// is `true`).
+public struct TriggerPrefixCandidate: Equatable, Sendable {
+    public let snippetID: UUID
+    public let trigger: String
+    public let title: String
+    public let previewText: String
+    public let isExactMatch: Bool
+    public let isSecret: Bool
+    public let isCaseSensitive: Bool
+
+    public init(
+        snippetID: UUID,
+        trigger: String,
+        title: String,
+        previewText: String,
+        isExactMatch: Bool = false,
+        isSecret: Bool = false,
+        isCaseSensitive: Bool = false
+    ) {
+        self.snippetID = snippetID
+        self.trigger = trigger
+        self.title = title
+        self.previewText = isSecret ? "" : previewText
+        self.isExactMatch = isExactMatch
+        self.isSecret = isSecret
+        self.isCaseSensitive = isCaseSensitive
+    }
+
+    /// Produces a single-line, length-bounded preview string for `snippet`, with every run of
+    /// whitespace and newlines shown as one space.
+    /// Always returns an empty string for secret snippets so secret bodies can never appear
+    /// in candidate lists, tooltips, or accessibility labels.
+    public static func sanitizedPreview(for snippet: SnippetModel, limit: Int = 80) -> String {
+        guard !snippet.isSecret, limit > 0 else { return "" }
+        let body = snippet.replacementText
+        guard !body.isEmpty else {
+            if snippet.isImageSnippet { return "[Image]" }
+            if snippet.isRTFDFormatted { return "[Rich Text]" }
+            return ""
+        }
+        var out = ""
+        out.reserveCapacity(min(limit + 2, 82))
+        var seen = 0
+        var pendingSpace = false
+        for character in body {
+            if character.isWhitespace {
+                pendingSpace = !out.isEmpty
+                continue
+            }
+            if seen + (pendingSpace ? 1 : 0) >= limit {
+                return out + "…"
+            }
+            if pendingSpace {
+                out.append(" ")
+                seen += 1
+                pendingSpace = false
+            }
+            out.append(character)
+            seen += 1
+        }
+        return out
+    }
+}
+
+/// Which triggers are ambiguous prefixes of longer ones, whether a buffer can still grow
+/// into a longer trigger, and which enabled literal triggers match a typed partial prefix.
 ///
 /// `AbbreviationMatcher` fires the longest trigger available *at this instant*. That is not the
 /// longest trigger the user is *in the middle of typing*: after `` `slm `` the buffer holds
@@ -14,12 +82,226 @@ import Foundation
 /// Built once per library change inside `SnippetMatchSnapshot`, never on the keystroke path.
 public struct TriggerPrefixIndex: Equatable, Sendable {
 
-    private struct ScopedEntry: Equatable, Sendable {
+    private struct ExtendedScopeFilter: Equatable, Sendable {
+        let compiledScope: CompiledScopeRules?
+        let includeWindowTitles: [String]
+        let excludeWindowTitles: [String]
+        let foldedGroupIncludeWindowTitles: [String]?
+        let foldedGroupIncludeWindowTitleLayers: [FoldedWindowTitleIncludeLayer]
+        let includeURLs: [String]
+        let excludeURLs: [String]
+        let foldedGroupIncludeURLs: [String]?
+        let foldedGroupIncludeURLLayers: [[String]]
+
+        init?(snippet: SnippetModel, compiledScope: CompiledScopeRules?) {
+            let resolvedCompiled: CompiledScopeRules?
+            if let compiledScope {
+                resolvedCompiled = compiledScope
+            } else if CompiledScopeRules.needsCompilation(for: snippet) {
+                resolvedCompiled = CompiledScopeRules(snippet: snippet)
+            } else {
+                resolvedCompiled = nil
+            }
+
+            let hasWindowLiterals = !snippet.includeWindowTitles.isEmpty
+                || !snippet.excludeWindowTitles.isEmpty
+                || !(snippet.foldedGroupIncludeWindowTitles?.isEmpty ?? true)
+                || snippet.foldedGroupIncludeWindowTitleLayers.contains(where: { !$0.isEmpty })
+            let hasURLs = !snippet.includeURLs.isEmpty
+                || !snippet.excludeURLs.isEmpty
+                || !(snippet.foldedGroupIncludeURLs?.isEmpty ?? true)
+                || snippet.foldedGroupIncludeURLLayers.contains(where: { !$0.isEmpty })
+
+            guard resolvedCompiled != nil || hasWindowLiterals || hasURLs else {
+                return nil
+            }
+
+            self.compiledScope = resolvedCompiled
+            self.includeWindowTitles = resolvedCompiled == nil ? snippet.includeWindowTitles : []
+            self.excludeWindowTitles = resolvedCompiled == nil ? snippet.excludeWindowTitles : []
+            self.foldedGroupIncludeWindowTitles = resolvedCompiled == nil ? snippet.foldedGroupIncludeWindowTitles : nil
+            self.foldedGroupIncludeWindowTitleLayers = resolvedCompiled == nil
+                ? snippet.foldedGroupIncludeWindowTitleLayers
+                : []
+            self.includeURLs = snippet.includeURLs
+            self.excludeURLs = snippet.excludeURLs
+            self.foldedGroupIncludeURLs = snippet.foldedGroupIncludeURLs
+            self.foldedGroupIncludeURLLayers = snippet.foldedGroupIncludeURLLayers
+        }
+
+        func appliesTo(context: ScopeMatchContext) -> Bool {
+            let windowTitle = context.windowTitle
+            let executablePath = context.executablePath
+            let browserURL = context.browserURL
+
+            if let compiled = compiledScope {
+                if compiled.failsClosed { return false }
+
+                if let windowTitle, !windowTitle.isEmpty {
+                    if compiled.excludeWindowTitleLiterals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) {
+                        return false
+                    }
+                    if compiled.excludeWindowTitleRegexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    }) {
+                        return false
+                    }
+                }
+                if !compiled.includeWindowTitleLiterals.isEmpty || !compiled.includeWindowTitleRegexes.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = compiled.includeWindowTitleLiterals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    })
+                    let matchedRegex = compiled.includeWindowTitleRegexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    })
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
+                let hasFoldedTitleLiterals = !(compiled.foldedGroupIncludeWindowTitleLiterals?.isEmpty ?? true)
+                let hasFoldedTitleRegexes = !(compiled.foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+                if hasFoldedTitleLiterals || hasFoldedTitleRegexes {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = compiled.foldedGroupIncludeWindowTitleLiterals?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) ?? false
+                    let matchedRegex = compiled.foldedGroupIncludeWindowTitleRegexes?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    }) ?? false
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
+
+                for layer in compiled.foldedGroupIncludeWindowTitleLayers
+                    where !layer.literals.isEmpty || !layer.regexes.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = layer.literals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    })
+                    let matchedRegex = layer.regexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    })
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
+
+                if !compiled.excludeExecRegexes.isEmpty, let executablePath, !executablePath.isEmpty {
+                    if compiled.excludeExecRegexes.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) {
+                        return false
+                    }
+                }
+                if !compiled.includeExecRegexes.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard compiled.includeExecRegexes.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                if let foldedExec = compiled.foldedGroupIncludeExecRegexes, !foldedExec.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard foldedExec.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                for layer in compiled.foldedGroupIncludeExecRegexLayers where !layer.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard layer.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) else {
+                        return false
+                    }
+                }
+            } else {
+                if !excludeWindowTitles.isEmpty, let windowTitle, !windowTitle.isEmpty {
+                    if excludeWindowTitles.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) {
+                        return false
+                    }
+                }
+                if !includeWindowTitles.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    guard includeWindowTitles.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                if let foldedTitles = foldedGroupIncludeWindowTitles, !foldedTitles.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    guard foldedTitles.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                }
+                // A layer with a regex always compiles, so only literals reach this branch.
+                for layer in foldedGroupIncludeWindowTitleLayers where !layer.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    guard layer.literals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                }
+            }
+
+            if !excludeURLs.isEmpty, let browserURL, !browserURL.isEmpty {
+                if excludeURLs.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) {
+                    return false
+                }
+            }
+            if !includeURLs.isEmpty {
+                if let browserURL, !browserURL.isEmpty {
+                    guard includeURLs.contains(where: {
+                        ScopePatternMatcher.matchesURL(browserURL, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                } else {
+                    return context.allowPendingURLVerification
+                }
+            }
+            if let groupURLs = foldedGroupIncludeURLs, !groupURLs.isEmpty {
+                if let browserURL, !browserURL.isEmpty {
+                    guard groupURLs.contains(where: {
+                        ScopePatternMatcher.matchesURL(browserURL, pattern: $0)
+                    }) else {
+                        return false
+                    }
+                } else {
+                    return context.allowPendingURLVerification
+                }
+            }
+            for layer in foldedGroupIncludeURLLayers where !layer.isEmpty {
+                guard let browserURL, !browserURL.isEmpty else {
+                    return context.allowPendingURLVerification
+                }
+                guard layer.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
+                    return false
+                }
+            }
+
+            return true
+        }
+    }
+
+    private struct IndexedEntry: Equatable, Sendable {
+        let snippetID: UUID
+        let trigger: String
+        let title: String
+        let previewText: String
+        let isSecret: Bool
         let key: String
         let lower: String
         let caseSensitive: Bool
         let firesWithoutTerminator: Bool
         let scope: EffectiveAppScope
+        let extendedScope: ExtendedScopeFilter?
     }
 
     /// Matcher keys of triggers that are a strict prefix of another enabled trigger once both
@@ -27,46 +309,61 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
     /// verbatim; case-insensitive keys are already lowercased. A trigger that waits for a
     /// terminator cannot shadow, so holding it would add latency for nothing.
     private let ambiguous: Set<String>
-    /// Sorted lowercased trigger keys, retained so viable-extension queries binary search in
-    /// O(log N) instead of linearly scanning the library on every held keystroke.
+    /// Sorted lowercased trigger keys, retained so viable-extension and prefix-candidate queries
+    /// binary search in O(log N + K) instead of linearly scanning the library per keystroke.
     private let scan: TriggerPrefixScan
     /// Same keys as a set, for exact-completion queries.
     private let completeKeys: Set<String>
-    /// Longest trigger, so extension scans can bail early.
-    private let maxKeyLength: Int
+    /// Longest trigger, so extension and autocomplete scans can bail early.
+    public let maxKeyLength: Int
     /// True when at least one indexed literal trigger declares `includeApps` or `excludeApps`.
-    /// When false, all queries take the O(1)/O(log N) unscoped fast path.
+    /// When false, ambiguity/extension queries take the O(1)/O(log N) unscoped fast path.
     private let hasAppScopedSnippets: Bool
-    /// Indexed entries with effective app scopes, populated only when `hasAppScopedSnippets` is true.
-    private let scopedEntries: [ScopedEntry]
+    /// Indexed literal-trigger entries parallel to `scan`'s caller indices.
+    private let entries: [IndexedEntry]
 
-    public init(snippets: [SnippetModel]) {
+    public init(
+        snippets: [SnippetModel],
+        compiledScopeRules: [UUID: CompiledScopeRules] = [:]
+    ) {
         var ambiguous: Set<String> = []
         var keys: [String] = []
         var longest = 0
         var hasScoped = false
 
         // Fold exactly as the matcher keys: case-insensitive triggers compare lowercased.
-        var entries: [ScopedEntry] = []
+        var entries: [IndexedEntry] = []
         // Regex and parameterized triggers are not literal keys: neither can be a prefix of
-        // another trigger the way a literal one can, so neither participates in hold decisions.
+        // another trigger the way a literal one can, so neither participates in hold or
+        // inline prefix autocomplete decisions.
         for snippet in snippets
             where snippet.enabled && snippet.isTypedTriggerExpandable
             && !snippet.isRegexTrigger && !snippet.isParameterizedTrigger {
             let scope = EffectiveAppScope(scoped: snippet)
             if scope.isEmpty { continue }
             if snippet.hasAppScope { hasScoped = true }
+            let extendedScope = ExtendedScopeFilter(
+                snippet: snippet,
+                compiledScope: compiledScopeRules[snippet.id]
+            )
+            let preview = TriggerPrefixCandidate.sanitizedPreview(for: snippet)
             for trigger in snippet.allTriggers {
                 let key = snippet.isCaseSensitive
                     ? trigger
                     : trigger.lowercased()
                 let lower = key.lowercased()
-                entries.append(ScopedEntry(
+                entries.append(IndexedEntry(
+                    snippetID: snippet.id,
+                    trigger: trigger,
+                    title: snippet.title,
+                    previewText: preview,
+                    isSecret: snippet.isSecret,
                     key: key,
                     lower: lower,
                     caseSensitive: snippet.isCaseSensitive,
                     firesWithoutTerminator: snippet.resolvedDelimiterMode(forTrigger: trigger) == .immediate,
-                    scope: scope
+                    scope: scope,
+                    extendedScope: extendedScope
                 ))
                 keys.append(key)
                 longest = max(longest, key.count)
@@ -106,7 +403,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         self.completeKeys = Set(keys)
         self.maxKeyLength = longest
         self.hasAppScopedSnippets = hasScoped
-        self.scopedEntries = hasScoped ? entries : []
+        self.entries = entries
     }
 
     /// True when this trigger is a strict prefix of a longer one active in `bundleID`, so firing
@@ -119,7 +416,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         let folded = key.lowercased()
         var hasMatchingShort = false
         var hasMatchingLonger = false
-        for entry in scopedEntries where entry.scope.appliesTo(bundleID: bundleID) {
+        for entry in entries where entry.scope.appliesTo(bundleID: bundleID) {
             if entry.firesWithoutTerminator,
                entry.caseSensitive == caseSensitive,
                entry.key == key {
@@ -147,11 +444,15 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         guard scan.hasStrictExtension(ofPrefix: folded) else { return false }
         guard hasAppScopedSnippets, let bundleID, !bundleID.isEmpty else { return true }
 
-        return scopedEntries.contains { entry in
-            entry.lower.count > folded.count
-                && entry.lower.hasPrefix(folded)
-                && entry.scope.appliesTo(bundleID: bundleID)
+        var found = false
+        scan.forEachMatch(forPrefix: folded, includeExact: false) { index in
+            if entries[index].scope.appliesTo(bundleID: bundleID) {
+                found = true
+                return false
+            }
+            return true
         }
+        return found
     }
 
     /// True when `text` **is** an enabled trigger active in `bundleID`, in full.
@@ -169,9 +470,105 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         guard completeKeys.contains(text) || completeKeys.contains(lowered) else { return false }
         guard hasAppScopedSnippets, let bundleID, !bundleID.isEmpty else { return true }
 
-        return scopedEntries.contains { entry in
+        return entries.contains { entry in
             (entry.key == text || entry.lower == lowered)
                 && entry.scope.appliesTo(bundleID: bundleID)
         }
+    }
+
+    /// Returns up to `limit` enabled, in-scope literal trigger candidates matching `prefix`
+    /// in O(log N + K) time via `TriggerPrefixScan`.
+    ///
+    /// Filters by `EffectiveAppScope` and precompiled `CompiledScopeRules` / window-title /
+    /// URL / executable-path rules for `context`. Case-sensitive triggers require an exact
+    /// case-preserving prefix match; case-insensitive triggers match lowercased.
+    public func prefixCandidates(
+        for prefix: String,
+        context: ScopeMatchContext = ScopeMatchContext(),
+        limit: Int = 7,
+        includeExact: Bool = true
+    ) -> [TriggerPrefixCandidate] {
+        guard limit > 0, !prefix.isEmpty, prefix.count <= maxKeyLength else { return [] }
+        let folded = prefix.lowercased()
+        var results: [TriggerPrefixCandidate] = []
+        results.reserveCapacity(min(limit, 8))
+        var seenSnippetIDs: Set<UUID> = []
+
+        scan.forEachMatch(forPrefix: folded, includeExact: includeExact) { index in
+            let entry = entries[index]
+            if entry.caseSensitive {
+                guard entry.key.hasPrefix(prefix) else { return true }
+            }
+            guard !seenSnippetIDs.contains(entry.snippetID) else { return true }
+            guard entry.scope.appliesTo(bundleID: context.bundleID) else { return true }
+            if let extendedScope = entry.extendedScope, !extendedScope.appliesTo(context: context) {
+                return true
+            }
+
+            let isExact = entry.caseSensitive
+                ? (entry.key == prefix)
+                : (entry.lower == folded)
+            seenSnippetIDs.insert(entry.snippetID)
+            results.append(TriggerPrefixCandidate(
+                snippetID: entry.snippetID,
+                trigger: entry.trigger,
+                title: entry.title,
+                previewText: entry.previewText,
+                isExactMatch: isExact,
+                isSecret: entry.isSecret,
+                isCaseSensitive: entry.caseSensitive
+            ))
+            return results.count < limit
+        }
+
+        return results
+    }
+
+    /// Extracts candidate trailing prefixes from `characters` (most specific first) for live
+    /// trigger autocomplete lookup.
+    ///
+    /// Returns the trailing non-whitespace segment when its length is in `minLength...maxLength`,
+    /// plus a shorter punctuation-started suffix (for example `;git` inside `(;git`) when a
+    /// non-alphanumeric trigger sigil follows another non-whitespace character.
+    public static func candidatePrefixes(
+        from characters: [Character],
+        minLength: Int,
+        maxLength: Int
+    ) -> [String] {
+        let clampedMin = max(1, minLength)
+        guard !characters.isEmpty, maxLength >= clampedMin else { return [] }
+
+        var tokenStart = characters.count
+        let lowerBound = max(0, characters.count - maxLength)
+        while tokenStart > lowerBound {
+            let candidate = characters[tokenStart - 1]
+            if candidate.isWhitespace || candidate.isNewline {
+                break
+            }
+            tokenStart -= 1
+        }
+
+        let tokenCount = characters.count - tokenStart
+        guard tokenCount >= clampedMin else { return [] }
+
+        let fullToken = String(characters[tokenStart..<characters.count])
+        var prefixes: [String] = [fullToken]
+
+        // If the user typed a trigger right after punctuation (e.g. `(;git` or `"@sig`),
+        // also offer the suffix starting at the last non-alphanumeric sigil within the token.
+        var sigilIndex = characters.count - clampedMin
+        while sigilIndex > tokenStart {
+            let ch = characters[sigilIndex]
+            if !ch.isLetter && !ch.isNumber {
+                let suffix = String(characters[sigilIndex..<characters.count])
+                if suffix != fullToken {
+                    prefixes.append(suffix)
+                }
+                break
+            }
+            sigilIndex -= 1
+        }
+
+        return prefixes
     }
 }

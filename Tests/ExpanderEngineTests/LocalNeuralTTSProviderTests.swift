@@ -270,6 +270,103 @@ final class LocalNeuralTTSProviderTests: XCTestCase {
         XCTAssertEqual(entries[2].request.timeoutInterval, 12.0, accuracy: 0.01)
         XCTAssertEqual(entries[2].limit, LocalEndpointSecurity.maximumSynthesisResponseBytes)
     }
+
+    func testDirectExecutionSucceedsAgainstSpeechOnlyServerReturning404ForModels() async throws {
+        let endpoint = URL(string: "http://127.0.0.1:8880/v1/audio/speech")!
+        let getCalls = TTSLockedInt()
+        let postCalls = TTSLockedInt()
+        let validWAV = WavTestData.createWavData(
+            fromPCM: Data(repeating: 0, count: 480),
+            sampleRate: 24_000,
+            channels: 1,
+            bitsPerSample: 16
+        )
+
+        let provider = LocalNeuralTTSProvider(
+            endpointURL: endpoint,
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            transport: { request, _ in
+                let url = request.url ?? endpoint
+                if request.httpMethod == "GET" {
+                    getCalls.increment()
+                    let notFound = HTTPURLResponse(
+                        url: url,
+                        statusCode: 404,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (Data(), notFound)
+                }
+                postCalls.increment()
+                let ok = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "audio/wav"]
+                )!
+                return (validWAV, ok)
+            }
+        )
+
+        let registry = SynthesisProviderRegistry(providers: [provider])
+
+        // 1. LocalNeuralTTSSynthesisBackend.speak succeeds with zero GET /v1/models requests
+        let backend = LocalNeuralTTSSynthesisBackend(
+            registry: registry,
+            player: TTSNoOpPlaybackEngine(),
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            modelProvider: { "kokoro" },
+            voiceProvider: { "af_heart" }
+        )
+        let backendFinished = expectation(description: "Backend finished against speech-only server")
+        backend.setEventHandler { _, _, event in
+            if event == .didFinish {
+                backendFinished.fulfill()
+            }
+        }
+        XCTAssertTrue(backend.speak(
+            text: "Speech only server test.",
+            voiceIdentifier: "",
+            rate: 0.5,
+            pitchMultiplier: 1.0,
+            volume: 1.0,
+            privacyRoute: .localNetworkOnly,
+            generation: SessionGeneration(rawValue: 1)
+        ))
+        await fulfillment(of: [backendFinished], timeout: 10)
+        XCTAssertEqual(getCalls.value, 0, "LocalNeuralTTSSynthesisBackend must send zero GET /v1/models probes")
+        XCTAssertEqual(postCalls.value, 1)
+
+        // 2. VoiceSynthesisCoordinator.speak succeeds with zero GET /v1/models requests
+        let arbitrator = VoiceAudioArbitrator.makeTestingInstance()
+        let outputCoordinator = SpeechOutputCoordinator(audioArbitrator: arbitrator)
+        let voiceCoordinator = VoiceSynthesisCoordinator(
+            registry: registry,
+            player: TTSNoOpPlaybackEngine(),
+            safetyGate: SynthesisSafetyGate(isSecureEventInputEnabled: { false }),
+            outputCoordinator: outputCoordinator
+        )
+        try await voiceCoordinator.speak(
+            text: "Direct coordinator call.",
+            privacyRoute: .localNetworkOnly,
+            preferredProviderID: SynthesisProviderRegistry.ProviderID.localNeuralTTS
+        )
+        XCTAssertEqual(getCalls.value, 0, "VoiceSynthesisCoordinator must send zero GET /v1/models probes")
+        XCTAssertEqual(postCalls.value, 2)
+
+        // 3. Explicit diagnostics probe() still checks GET /v1/models
+        let readiness = await provider.probe()
+        XCTAssertFalse(readiness.isReady)
+        XCTAssertEqual(getCalls.value, 1)
+    }
+}
+
+private final class TTSNoOpPlaybackEngine: SynthesisPlaybackEngine, @unchecked Sendable {
+    func play(_ audio: SynthesizedAudio) async throws {
+        _ = audio
+    }
+
+    func stop() async {}
 }
 
 private final class TTSLockedInt: @unchecked Sendable {

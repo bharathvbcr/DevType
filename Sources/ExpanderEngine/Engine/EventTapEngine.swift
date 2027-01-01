@@ -58,6 +58,46 @@ public enum PassiveOverlayKeyDecision: Equatable, Sendable {
     case passThrough
 }
 
+/// Decision returned by the non-activating trigger autocomplete key hook on `TapRunLoopThread`.
+///
+/// Must be computed synchronously under `UnfairLock` with zero AppKit calls or AX IPC.
+public enum TriggerAutocompleteKeyDecision: Equatable, Sendable {
+    /// Popup is hidden or does not handle this key; pass through to normal typing and matching.
+    case ignore
+    /// Popup consumed the key (e.g. Up/Down selection navigation) while preserving `ringBuffer`
+    /// so subsequent typing or Backspace continues filtering the same partial prefix.
+    case consumeKeepBuffer
+    /// Popup consumed the key (e.g. Accept via Tab/Return/⌘1–⌘9 or Dismiss via Escape) and
+    /// cleared the active prefix buffer.
+    case consumeResetBuffer
+}
+
+/// Reason why the inline trigger autocomplete popup was dismissed.
+public enum TriggerAutocompleteDismissReason: Equatable, Sendable {
+    case accepted
+    case escapeKey
+    case noCandidates
+    case exactMatchExpanded
+    case mouseDown
+    case appSwitch
+    case modalOverlayOpened
+    case secureInput
+    case mutedApp
+    case bufferReset
+    case disabled
+    case explicit
+}
+
+/// Buffer-driven state transition delivered off `TapRunLoopThread` to the trigger autocomplete coordinator.
+public enum TriggerAutocompleteBufferEvent: Equatable, Sendable {
+    case updated(
+        prefix: String,
+        candidates: [TriggerPrefixCandidate],
+        context: EventTapEngine.FrontmostContext
+    )
+    case dismissed(reason: TriggerAutocompleteDismissReason)
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -231,6 +271,16 @@ public final class EventTapEngine {
     var _onPassiveOverlayEvent: (@Sendable (PassiveOverlayKeyEvent) -> Bool)?
     var _onPassiveOverlayKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> PassiveOverlayKeyDecision)?
     var _onPassiveOverlayMouseDown: (@Sendable () -> Void)?
+    var _onTriggerAutocompleteKey: (@Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> TriggerAutocompleteKeyDecision)?
+    var _onTriggerAutocompleteMouseDown: (@Sendable () -> Void)?
+    var _onTriggerAutocompleteBufferChanged: (@Sendable (TriggerAutocompleteBufferEvent) -> Void)?
+    var _isTriggerAutocompleteVisibleProvider: (@Sendable () -> Bool)?
+    var _triggerAutocompleteEnabledProvider: @Sendable () -> Bool = {
+        TriggerAutocompletePreferences.isEnabled
+    }
+    var _triggerAutocompleteMinPrefixLengthProvider: @Sendable () -> Int = {
+        TriggerAutocompletePreferences.minPrefixLength
+    }
     var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
     var _onMutedContextChanged: ((Bool) -> Void)?
     var _onPauseStateChanged: ((TemporaryPauseMode?) -> Void)?
@@ -289,6 +339,30 @@ public final class EventTapEngine {
         public var isTerminal: Bool
         /// Precompiled delimiter set matching `expansionPolicyOverride`, cached off the tap thread.
         public var compiledDelimiterSet: CompiledDelimiterSet?
+        /// True when `AppRuleStore` contains an active URL context rule matching `bundleID` (or all
+        /// browsers), cached off the tap thread so cold-miss verification never acquires store locks.
+        public var hasPendingURLAppRules: Bool
+        /// True when a site or window rule that blocks could apply here but the URL or title it
+        /// needs is unknown. Expansion verifies first, and other tap features treat it as muted.
+        public var isMuteUndetermined: Bool
+        /// True when the window is known to have no title, as opposed to `windowTitle` being unread.
+        public var hasBlankWindowTitle: Bool
+
+        /// Title and URL in the form app rules expect, where an empty title means "has none".
+        public var sourceContext: AppSourceContext {
+            AppSourceContext(
+                windowTitle: windowTitle ?? (hasBlankWindowTitle ? "" : nil),
+                browserURL: browserURL
+            )
+        }
+
+        /// True when text in this window must be left alone: muted, or possibly muted.
+        public var isMutedOrUndetermined: Bool { isMuted || isMuteUndetermined }
+
+        /// True when an app rule needs a page address or window title that is still unknown.
+        var needsAppRuleVerification: Bool {
+            isMuteUndetermined || (browserURL == nil && hasPendingURLAppRules)
+        }
 
         /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
         public var urlCacheKey: URLCacheKey? {
@@ -307,7 +381,10 @@ public final class EventTapEngine {
             isMuted: Bool = false,
             isTerminal: Bool = false,
             expansionPolicyOverride: ExpansionPolicy? = nil,
-            compiledDelimiterSet: CompiledDelimiterSet? = nil
+            compiledDelimiterSet: CompiledDelimiterSet? = nil,
+            hasPendingURLAppRules: Bool = false,
+            isMuteUndetermined: Bool = false,
+            hasBlankWindowTitle: Bool = false
         ) {
             self.bundleID = bundleID
             self.appName = appName
@@ -322,11 +399,21 @@ public final class EventTapEngine {
             self.expansionPolicyOverride = expansionPolicyOverride
             self.compiledDelimiterSet = compiledDelimiterSet
                 ?? expansionPolicyOverride.map { CompiledDelimiterSet($0.delimiterSet) }
+            self.hasPendingURLAppRules = hasPendingURLAppRules
+            self.isMuteUndetermined = isMuteUndetermined
+            self.hasBlankWindowTitle = hasBlankWindowTitle
         }
     }
 
     let contextLock = UnfairLock()
     var _frontmostContext = FrontmostContext()
+    /// Last context of another app, kept while DevType itself is frontmost. Under `contextLock`.
+    var _lastExternalContext: FrontmostContext?
+    /// Rules consulted for mutes and trigger overrides (injectable for tests).
+    var appRuleStore: AppRuleStore = .shared
+    /// Reads the focused window's title when a rule needs it and none is cached (injectable for
+    /// tests). Never called on the tap thread.
+    var windowTitleReader: (pid_t) -> String? = { EventTapEngine.liveWindowTitle(pid: $0) }
     /// Local-first Apple Events browser URL bridge (injectable for tests).
     var browserURLBridge: BrowserURLBridge = .shared
     /// Demand-driven policy deciding when to refresh `FrontmostContext.browserURL` and in which mode.
@@ -335,6 +422,8 @@ public final class EventTapEngine {
     var isAIContextEnabledProvider: () -> Bool = { AIPreferences.isEnabled }
     /// Injectable live Secure Event Input seam for `BrowserURLResolutionPolicy`.
     var isSecureInputActiveProvider: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
+    /// Shared script macro policy and async execution coordinator (injectable for tests).
+    var scriptExecutionCoordinator: ScriptMacroExecutionCoordinator = .shared
     /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
     var axWindowObserver: AXObserver?
     var axObservedPID: pid_t?
@@ -577,6 +666,52 @@ public final class EventTapEngine {
     public var onPassiveOverlayMouseDown: (@Sendable () -> Void)? {
         get { lock.withLock { _onPassiveOverlayMouseDown } }
         set { lock.withLock { _onPassiveOverlayMouseDown = newValue } }
+    }
+
+    /// Synchronous lock-guarded hook invoked on `TapRunLoopThread` while the caret-anchored
+    /// trigger autocomplete popup is visible. Must never touch AppKit or AX IPC.
+    public var onTriggerAutocompleteKey: (
+        @Sendable (_ keyCode: Int64, _ flags: CGEventFlags, _ isAutorepeat: Bool) -> TriggerAutocompleteKeyDecision
+    )? {
+        get { lock.withLock { _onTriggerAutocompleteKey } }
+        set { lock.withLock { _onTriggerAutocompleteKey = newValue } }
+    }
+
+    /// Synchronous lock-guarded mouse-down hook invoked on `TapRunLoopThread` so trigger
+    /// autocomplete dismisses immediately when the user clicks elsewhere.
+    public var onTriggerAutocompleteMouseDown: (@Sendable () -> Void)? {
+        get { lock.withLock { _onTriggerAutocompleteMouseDown } }
+        set { lock.withLock { _onTriggerAutocompleteMouseDown = newValue } }
+    }
+
+    /// Lock-guarded callback invoked on `TapRunLoopThread` when typing, backspacing, buffer
+    /// resets, or exact matches update or dismiss trigger autocomplete candidates.
+    /// Implementations must only update lock-guarded state synchronously and dispatch UI work
+    /// asynchronously to the main queue.
+    public var onTriggerAutocompleteBufferChanged: (@Sendable (TriggerAutocompleteBufferEvent) -> Void)? {
+        get { lock.withLock { _onTriggerAutocompleteBufferChanged } }
+        set { lock.withLock { _onTriggerAutocompleteBufferChanged = newValue } }
+    }
+
+    /// Lock-guarded visibility probe used on `TapRunLoopThread` so proactive AI completions
+    /// are suppressed whenever trigger autocomplete is active.
+    public var isTriggerAutocompleteVisibleProvider: (@Sendable () -> Bool)? {
+        get { lock.withLock { _isTriggerAutocompleteVisibleProvider } }
+        set { lock.withLock { _isTriggerAutocompleteVisibleProvider = newValue } }
+    }
+
+    /// Testable provider for whether inline trigger autocomplete is enabled (defaults to
+    /// `TriggerAutocompletePreferences.isEnabled`).
+    public var triggerAutocompleteEnabledProvider: @Sendable () -> Bool {
+        get { lock.withLock { _triggerAutocompleteEnabledProvider } }
+        set { lock.withLock { _triggerAutocompleteEnabledProvider = newValue } }
+    }
+
+    /// Testable provider for the minimum prefix length before inline trigger autocomplete opens
+    /// (defaults to `TriggerAutocompletePreferences.minPrefixLength`).
+    public var triggerAutocompleteMinPrefixLengthProvider: @Sendable () -> Int {
+        get { lock.withLock { _triggerAutocompleteMinPrefixLengthProvider } }
+        set { lock.withLock { _triggerAutocompleteMinPrefixLengthProvider = newValue } }
     }
 
     // MARK: - Voice modifier push-to-talk & Escape swallow

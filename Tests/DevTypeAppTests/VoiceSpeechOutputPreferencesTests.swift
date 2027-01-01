@@ -2569,4 +2569,116 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             }
         }
     }
+
+    func testSwitchingProviderPreservesUnavailableAndLocalOverrideBannerVisibility() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        let pitchRow = try XCTUnwrap(controller.voiceSpeechPitchSliderRow)
+        XCTAssertFalse(controller.appleSpeechControlsContainer.isHidden)
+        XCTAssertFalse(pitchRow.isHidden)
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        // Switching to Local Neural TTS hides the Apple-only container and pitch row without mutating child banners.
+        controller.voiceSpeechProviderControl.selectedSegment = 1
+        controller.voiceSpeechProviderControlChanged(controller.voiceSpeechProviderControl)
+        XCTAssertTrue(controller.appleSpeechControlsContainer.isHidden)
+        XCTAssertTrue(pitchRow.isHidden)
+
+        // Returning to Apple Speech restores the missing-voice banner visibility.
+        controller.voiceSpeechProviderControl.selectedSegment = 0
+        controller.voiceSpeechProviderControlChanged(controller.voiceSpeechProviderControl)
+        XCTAssertFalse(controller.appleSpeechControlsContainer.isHidden)
+        XCTAssertFalse(pitchRow.isHidden)
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        // Local override banner visibility is likewise preserved across provider switches.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.en-US.Samantha")
+        controller.reload()
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+
+        controller.localTTSUseProviderSwitch.state = .on
+        controller.localTTSUseProviderSwitchChanged(controller.localTTSUseProviderSwitch)
+        XCTAssertTrue(controller.appleSpeechControlsContainer.isHidden)
+        XCTAssertTrue(pitchRow.isHidden)
+
+        controller.localTTSUseProviderSwitch.state = .off
+        controller.localTTSUseProviderSwitchChanged(controller.localTTSUseProviderSwitch)
+        XCTAssertFalse(controller.appleSpeechControlsContainer.isHidden)
+        XCTAssertFalse(pitchRow.isHidden)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+    }
+
+    func testInertAppleSpeechHandlersDoNotRestartLocalNeuralTTSPreview() async throws {
+        VoicePreferences.speechSynthesisProvider = .localNeuralTTS
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 0.02
+        )
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertTrue(mock.isSpeaking)
+
+        // None of the Apple-only handlers should restart an active Local Neural TTS preview.
+        controller.voiceSpeechVoicePopup.selectItem(at: 2)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+
+        controller.voiceSpeechScopeControl.selectedSegment = SpeechVoiceScope.thisMacOnly.rawValue
+        controller.voiceSpeechScopeControlChanged(controller.voiceSpeechScopeControl)
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+
+        controller.voiceSpeechUseLocalDefaultButtonTapped()
+        controller.voiceSpeechSwitchAllMacsDefaultButtonTapped()
+        controller.voiceSpeechClearLocalOverrideButtonTapped()
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.4
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(
+            mock.spokenUtterances.count,
+            1,
+            "Inert Apple-only handlers must not restart an active Local Neural TTS preview"
+        )
+        XCTAssertTrue(mock.isSpeaking)
+
+        // Shared rate, volume, and provider controls must still restart active previews.
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+
+        controller.voiceSpeechRateSlider.doubleValue = 0.75
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 3)
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.5
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 4)
+
+        controller.localTTSUseProviderSwitch.state = .off
+        controller.localTTSUseProviderSwitchChanged(controller.localTTSUseProviderSwitch)
+        XCTAssertEqual(mock.spokenUtterances.count, 5)
+
+        controller.voiceSpeechProviderControl.selectedSegment = 1
+        controller.voiceSpeechProviderControlChanged(controller.voiceSpeechProviderControl)
+        XCTAssertEqual(mock.spokenUtterances.count, 6)
+    }
 }

@@ -128,14 +128,14 @@ public final class MacroRenderContext {
         scoped.contextSnapshot = resolvedContextSnapshot
         self.environment = scoped
     }
-    private init(sharingOperationOf parent: MacroRenderContext) {
+    private init(sharingOperationOf parent: MacroRenderContext, environment: MacroEnvironment? = nil) {
         operationID = parent.operationID
         now = parent.now
         clipboardText = parent.clipboardText
         selectedText = parent.selectedText
         captures = parent.captures
         contextSnapshot = parent.contextSnapshot
-        environment = parent.environment
+        self.environment = environment ?? parent.environment
     }
 
     /// A context for rendering another piece of the same operation (one macro span of a rich-text
@@ -144,6 +144,14 @@ public final class MacroRenderContext {
     /// it, and has its own source pin.
     public func derivedForAnotherSource() -> MacroRenderContext {
         MacroRenderContext(sharingOperationOf: self)
+    }
+
+    /// Returns a context for the same operation with a replacement `MacroEnvironment`
+    /// (for example, after `ScriptMacroExecutionCoordinator` attaches a pre-resolved
+    /// `scriptResolver`), preserving `operationID`, `now`, `clipboardText`, `selectedText`,
+    /// `captures`, and `contextSnapshot`.
+    public func withEnvironment(_ environment: MacroEnvironment) -> MacroRenderContext {
+        MacroRenderContext(sharingOperationOf: self, environment: environment)
     }
 
     func tokens(for source: String, lookup: (String) -> String?) -> Result<[MacroToken], MacroRenderFailure> {
@@ -183,7 +191,7 @@ extension NestedSnippetResolver {
 /// Full expansion pipeline: TE parse → nested → fill-in → mustache → emit.
 public enum MacroRenderer {
 
-  private static let mustacheSnippetRegex = try? NSRegularExpression(
+    static let mustacheSnippetRegex = try? NSRegularExpression(
         pattern: "\\{\\{snippet:([^}]+)\\}\\}",
         options: []
     )
@@ -705,7 +713,7 @@ public enum MacroRenderer {
                 }
             case .shell, .script, .snippet, .key, .cursor,
                  .dateOffset, .caseChainStart,
-                 .fillText, .fillArea, .fillPopup,
+                 .fillText, .fillArea, .fillPopup, .fillDate,
                  .fillPartStart, .fillPartEnd,
                  .fillCondStart, .fillBranch, .fillCondEnd:
                 out.append(MacroParser.literal(of: token), literal: true)
@@ -746,7 +754,7 @@ public enum MacroRenderer {
         return evaluateDefaultValue(rawDefault, context: context, templateEngine: templateEngine)
     }
 
-    private static func evaluateFillFields(
+    static func evaluateFillFields(
         _ rawFields: [FillField],
         context: MacroRenderContext,
         templateEngine: DynamicTemplateEngine
@@ -768,16 +776,44 @@ public enum MacroRenderer {
                     visibilityPaths: field.visibilityPaths,
                     rememberLastValue: field.rememberLastValue
                 )
+            case .date(let format):
+                let date = DateFormatLibrary.resolveFillDate(
+                    defaultSpec: field.rawDefaultValue,
+                    format: format,
+                    now: context.now,
+                    locale: context.environment.locale,
+                    timeZone: context.environment.timeZone
+                )
+                let formatted = DateFormatLibrary.formatFillDate(
+                    date,
+                    format: format,
+                    locale: context.environment.locale,
+                    timeZone: context.environment.timeZone
+                )
+                return FillField(
+                    id: field.id,
+                    name: field.name,
+                    kind: field.kind,
+                    defaultValue: formatted,
+                    rawDefaultValue: field.rawDefaultValue,
+                    visibilityPaths: field.visibilityPaths,
+                    rememberLastValue: field.rememberLastValue
+                )
             case .popup, .part, .conditional:
                 return field
             }
         }
     }
 
-    private static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
+    static func evaluatedDefaultValues(_ fields: [FillField]) -> [Int: String] {
         var values: [Int: String] = [:]
-        for field in fields where field.kind == .text || field.kind == .area {
-            values[field.id] = field.defaultValue
+        for field in fields {
+            switch field.kind {
+            case .text, .area, .date:
+                values[field.id] = field.defaultValue
+            case .popup, .part, .conditional:
+                break
+            }
         }
         return values
     }

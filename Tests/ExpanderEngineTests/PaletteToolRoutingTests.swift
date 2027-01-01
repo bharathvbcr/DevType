@@ -566,6 +566,192 @@ final class PaletteToolRoutingTests: XCTestCase {
         throw XCTSkip("Foundation Models SDK unavailable")
         #endif
     }
+
+    // MARK: - App Rules Block AI and Secure Source Context
+
+    private func makeRuleStore() throws -> (AppRuleStore, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePaletteRoutingRules-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        return (store, dir)
+    }
+
+    func testBlockAIAppRefusesRoutingWithoutCallingEngine() async throws {
+        let (ruleStore, dir) = try makeRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let blockedBundleID = "com.example.secretapp"
+        ruleStore.setAIEgressPolicy(.blockAI, for: blockedBundleID)
+
+        XCTAssertFalse(
+            PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: blockedBundleID,
+                pageHost: "internal.example.com",
+                appRuleStore: ruleStore
+            ),
+            "Block AI apps must be refused before attempting FoundationModels routing."
+        )
+
+        let called = Sendable_Box()
+        let routed = await PaletteToolRouter.route(
+            query: "date three weeks out",
+            engine: { _ in
+                called.set()
+                return "2026-09-22"
+            },
+            sourceAppBundleID: blockedBundleID,
+            pageHost: "internal.example.com",
+            appRuleStore: ruleStore
+        )
+        XCTAssertNil(routed)
+        XCTAssertFalse(called.value, "A .blockAI app must never invoke the routing engine.")
+    }
+
+    /// A Block AI rule for one window or page must not switch the palette's AI off everywhere else, and
+    /// must still apply when the title or address is unknown.
+    func testBlockAIWindowAndPageRulesOnlyRefuseWhereTheyApply() async throws {
+        let (ruleStore, dir) = try makeRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.apple.Notes",
+            windowTitlePattern: "Journal",
+            rule: AppRule(aiEgressPolicy: .blockAI)
+        )))
+        XCTAssertTrue(ruleStore.upsertContextRule(AppContextRule(
+            bundleID: "com.apple.Safari",
+            urlPattern: "example.com/admin/*",
+            rule: AppRule(aiEgressPolicy: .blockAI)
+        )))
+
+        func allowsNotes(_ title: String?) -> Bool {
+            let isBlockedForLappi = LappiPaletteRouting.Environment.live(
+                sourceAppBundleID: "com.apple.Notes",
+                windowTitle: title,
+                appRuleStore: ruleStore
+            ).isAppPolicyBlocked()
+            let allowed = PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: "com.apple.Notes",
+                windowTitle: title,
+                appRuleStore: ruleStore
+            )
+            XCTAssertEqual(isBlockedForLappi, !allowed)
+            return allowed
+        }
+        XCTAssertTrue(allowsNotes("Groceries"))
+        XCTAssertFalse(allowsNotes("Journal"))
+        XCTAssertFalse(allowsNotes(nil))
+
+        func allowsSafari(_ url: String?) -> Bool {
+            PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: "com.apple.Safari",
+                pageHost: "example.com",
+                browserURL: url,
+                appRuleStore: ruleStore
+            )
+        }
+        XCTAssertTrue(allowsSafari("https://example.com/blog/post"))
+        XCTAssertFalse(allowsSafari("https://example.com/admin/users"))
+        XCTAssertFalse(allowsSafari(nil))
+
+        let routed = await PaletteToolRouter.route(
+            query: "date three weeks out",
+            engine: { _ in "2026-09-22" },
+            sourceAppBundleID: "com.apple.Notes",
+            windowTitle: "Groceries",
+            appRuleStore: ruleStore
+        )
+        XCTAssertEqual(routed?.text, "2026-09-22")
+    }
+
+    func testLocalOnlyAndAllowCloudAppsStillAllowRouting() async throws {
+        let (ruleStore, dir) = try makeRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let localOnlyBundleID = "com.example.localonly"
+        let cloudBundleID = "com.example.notes"
+        ruleStore.setAIEgressPolicy(.localOnly, for: localOnlyBundleID)
+        ruleStore.setAIEgressPolicy(.allowCloud, for: cloudBundleID)
+
+        XCTAssertTrue(
+            PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: localOnlyBundleID,
+                appRuleStore: ruleStore
+            )
+        )
+        XCTAssertTrue(
+            PaletteToolRouter.shouldAttemptRouting(
+                query: "date three weeks out",
+                sourceAppBundleID: cloudBundleID,
+                appRuleStore: ruleStore
+            )
+        )
+
+        let routed = await PaletteToolRouter.route(
+            query: "date three weeks out",
+            engine: { _ in "2026-09-22" },
+            sourceAppBundleID: localOnlyBundleID,
+            appRuleStore: ruleStore
+        )
+        XCTAssertEqual(routed?.text, "2026-09-22")
+    }
+
+    func testSecureSelectionFailuresAndPreActivationAXChecksCountAsSecureSourceFocus() {
+        XCTAssertTrue(SelectionReader.Failure.secureInputActive.isSecureSourceContext)
+        XCTAssertTrue(SelectionReader.Failure.concealedSelection.isSecureSourceContext)
+        XCTAssertTrue(SelectionReader.Outcome.failure(.secureInputActive).isSecureSourceContext)
+        XCTAssertTrue(SelectionReader.Outcome.failure(.concealedSelection).isSecureSourceContext)
+
+        let nonSecureFailures: [SelectionReader.Failure] = [
+            .accessibilityUntrusted,
+            .appMuted("com.example.muted"),
+            .noFocusedElement,
+            .selectionAttributeUnsupported,
+            .noSourceSelection,
+            .emptySelection,
+            .selectionTooLarge(999_999)
+        ]
+        for failure in nonSecureFailures {
+            XCTAssertFalse(failure.isSecureSourceContext, "\(failure.diagnosticLabel) should not be secure")
+            XCTAssertFalse(SelectionReader.Outcome.failure(failure).isSecureSourceContext)
+        }
+
+        let plainSelection = SelectionReader.Outcome.selection(
+            SelectionReader.Result(text: "hello", bundleID: "com.example.notes", isWeakAX: false)
+        )
+        XCTAssertFalse(
+            SelectionReader.isSecureSourceFocus(
+                outcome: plainSelection,
+                isSecureEventInputActive: false,
+                isFocusedElementSecure: false
+            )
+        )
+        XCTAssertTrue(
+            SelectionReader.isSecureSourceFocus(
+                outcome: plainSelection,
+                isSecureEventInputActive: true,
+                isFocusedElementSecure: false
+            )
+        )
+        XCTAssertTrue(
+            SelectionReader.isSecureSourceFocus(
+                outcome: plainSelection,
+                isSecureEventInputActive: false,
+                isFocusedElementSecure: true
+            )
+        )
+        XCTAssertTrue(
+            SelectionReader.isSecureSourceFocus(
+                outcome: .failure(.concealedSelection),
+                isSecureEventInputActive: false,
+                isFocusedElementSecure: false
+            )
+        )
+    }
 }
 
 /// Minimal thread-safe boxes so the async tests above can observe engine calls.

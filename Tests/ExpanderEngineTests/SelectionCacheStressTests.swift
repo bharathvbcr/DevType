@@ -206,7 +206,7 @@ final class SelectionCacheStressTests: XCTestCase {
                 candidates: candidates,
                 cached: cached,
                 now: now,
-                isMuted: { muted.contains($0) },
+                isMuted: { $0.map { muted.contains($0) } ?? false },
                 // Deterministic: a closure that pulled from `rng` would let the code under test
                 // reorder the generator, so a seed would no longer replay the same case.
                 isWeakAX: { weakAX.contains($0) }

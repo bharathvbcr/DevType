@@ -309,6 +309,7 @@ extension AppDelegate {
             feedbackCoordinator.presentErrorToast(refusal.message(loc: loc))
             return
         }
+        let generation = searchSelectionGeneration
         let capturedSelection: SelectionReader.Result?
         if case .selection(let result) = selection {
             capturedSelection = result
@@ -317,6 +318,22 @@ extension AppDelegate {
         }
         let selectedText = capturedSelection?.text ?? ""
         let replacingSelection = referencesSelection ? capturedSelection?.replacement : nil
+
+        let scriptPlan: ScriptMacroExecutionCoordinator.PreparedPlan
+        switch scriptExecutionCoordinator.prepare(
+            snippet: snippet,
+            lookup: lookup,
+            checkSecureInput: true
+        ) {
+        case .success(let plan):
+            scriptPlan = plan
+        case .failure(let failure):
+            scriptMacroToastPresenter(
+                failure.localizedToastMessage(loc: loc),
+                "exclamationmark.triangle.fill"
+            )
+            return
+        }
 
         let renderContext = MacroRenderContext(
             clipboardText: clipboard ?? "",
@@ -340,12 +357,13 @@ extension AppDelegate {
                     context: renderContext
                 )
             }
-            FillInPanel.present(
-                title: snippet.displayTitle,
-                fields: resolved.fillFields,
-                sourceApp: sourceApp,
-                preview: preview
-            ) { values in
+            searchFillInPresenter(
+                snippet.displayTitle,
+                resolved.fillFields,
+                sourceApp,
+                preview
+            ) { [weak self] values in
+                guard let self, self.searchSelectionGeneration == generation else { return }
                 guard let values else {
                     InteractiveOverlayCoordinator.shared.restoreFocus(
                         to: sourceApp,
@@ -353,6 +371,28 @@ extension AppDelegate {
                         allowInitialThirdApp: true
                     )
                     return
+                }
+                if scriptPlan.hasExecutableCommands {
+                    let activeExecution = self.scriptExecutionCoordinator.activeExecution(
+                        for: scriptPlan,
+                        fillValues: values
+                    )
+                    if !activeExecution.isEmpty {
+                        self.executeSearchScriptMacrosAndInject(
+                            snippet: snippet,
+                            plan: scriptPlan,
+                            fillValues: values,
+                            lookup: lookup,
+                            clipboard: clipboard,
+                            selectedText: selectedText,
+                            renderContext: renderContext,
+                            sourceApp: sourceApp,
+                            allowInitialThirdApp: true,
+                            replacingSelection: replacingSelection,
+                            generation: generation
+                        )
+                        return
+                    }
                 }
                 let filled = MacroRenderer.expand(
                     content: snippet.replacementText,
@@ -372,12 +412,91 @@ extension AppDelegate {
             }
             return
         }
+        if scriptPlan.hasExecutableCommands {
+            executeSearchScriptMacrosAndInject(
+                snippet: snippet,
+                plan: scriptPlan,
+                fillValues: [:],
+                lookup: lookup,
+                clipboard: clipboard,
+                selectedText: selectedText,
+                renderContext: renderContext,
+                sourceApp: sourceApp,
+                allowInitialThirdApp: false,
+                replacingSelection: replacingSelection,
+                generation: generation
+            )
+            return
+        }
         injectSearchExpansion(
             snippet: snippet,
             resolved: resolved,
             sourceApp: sourceApp,
             replacingSelection: replacingSelection
         )
+    }
+
+    private func executeSearchScriptMacrosAndInject(
+        snippet: SnippetModel,
+        plan: ScriptMacroExecutionCoordinator.PreparedPlan,
+        fillValues: [Int: String],
+        lookup: @escaping (String) -> String?,
+        clipboard: String?,
+        selectedText: String,
+        renderContext: MacroRenderContext,
+        sourceApp: NSRunningApplication?,
+        allowInitialThirdApp: Bool,
+        replacingSelection: SelectionReplacement?,
+        generation: UInt64
+    ) {
+        scriptExecutionCoordinator.execute(
+            plan: plan,
+            fillValues: fillValues,
+            baseEnvironment: renderContext.environment,
+            checkSecureInput: true
+        ) { [weak self] result in
+            let finish = {
+                guard let self, self.searchSelectionGeneration == generation else { return }
+                switch result {
+                case .failure(let failure):
+                    self.scriptMacroToastPresenter(
+                        failure.localizedToastMessage(loc: self.loc),
+                        "exclamationmark.triangle.fill"
+                    )
+                case .success(let scriptEnv):
+                    if self.scriptExecutionCoordinator.isSecureInputActive() {
+                        self.scriptMacroToastPresenter(
+                            ScriptMacroExecutionCoordinator.Failure.blockedBySecureInput.localizedToastMessage(loc: self.loc),
+                            "exclamationmark.triangle.fill"
+                        )
+                        return
+                    }
+                    let scriptContext = renderContext.withEnvironment(scriptEnv)
+                    let expanded = MacroRenderer.expand(
+                        content: snippet.replacementText,
+                        fillValues: fillValues,
+                        lookup: lookup,
+                        clipboardText: clipboard,
+                        selectedText: selectedText,
+                        now: renderContext.now,
+                        environment: scriptEnv,
+                        context: scriptContext
+                    )
+                    self.injectSearchExpansion(
+                        snippet: snippet,
+                        resolved: expanded,
+                        sourceApp: sourceApp,
+                        allowInitialThirdApp: allowInitialThirdApp,
+                        replacingSelection: replacingSelection
+                    )
+                }
+            }
+            if Thread.isMainThread {
+                finish()
+            } else {
+                DispatchQueue.main.async(execute: finish)
+            }
+        }
     }
 
     private func injectSearchExpansion(
@@ -405,6 +524,7 @@ extension AppDelegate {
         if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
             return
         }
+        onSearchExpansionPreparedForDelivery?(snippet, resolved)
         searchExpansionDeliveryPerformer(
             sourceApp,
             allowInitialThirdApp,
@@ -477,12 +597,14 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) -> Bool {
         let scopeContext = InlineSearchPanel.capturedScopeContext(sourceApp: sourceApp)
-        let parentGroup = SnippetStore.shared.loadGroups().first { group in
+        let groups = SnippetStore.shared.loadGroups()
+        let parentGroup = groups.first { group in
             group.snippets.contains(where: { $0.id == snippet.id })
         }
         switch SearchExpansionDeliveryGuard.evaluate(
             snippet: snippet,
             group: parentGroup,
+            groups: groups,
             scopeContext: scopeContext,
             muteStore: .shared
         ) {
@@ -517,7 +639,7 @@ extension AppDelegate {
 /// Pure authorization verdict for injecting a snippet picked from Inline Search.
 enum SearchExpansionDeliveryDecision: Equatable {
     case allow
-    case refuseMutedApp(bundleID: String)
+    case refuseMutedApp(bundleID: String?)
     case refuseOutOfScope(bundleID: String?)
 }
 
@@ -526,14 +648,31 @@ enum SearchExpansionDeliveryGuard {
     static func evaluate(
         snippet: SnippetModel,
         group: SnippetGroup?,
+        groups: [SnippetGroup]? = nil,
         scopeContext: ScopeMatchContext?,
         muteStore: AppMuteStore = .shared
     ) -> SearchExpansionDeliveryDecision {
-        if let bundleID = scopeContext?.bundleID, !bundleID.isEmpty, muteStore.isMuted(bundleID) {
-            return .refuseMutedApp(bundleID: bundleID)
+        if muteStore.isMuted(
+            scopeContext?.bundleID,
+            in: AppSourceContext(windowTitle: scopeContext?.windowTitle, browserURL: scopeContext?.browserURL)
+        ) {
+            return .refuseMutedApp(bundleID: scopeContext?.bundleID)
+        }
+        let resolvedRules: ResolvedGroupRules?
+        if let groups {
+            let tree = SnippetGroupTree(groups: groups)
+            let targetGroupID = group?.id ?? tree.groupID(forSnippetID: snippet.id)
+            resolvedRules = targetGroupID.flatMap { tree.resolvedRules(for: $0) }
+        } else if let group {
+            resolvedRules = SnippetGroupTree(groups: [group]).resolvedRules(for: group.id)
+        } else {
+            resolvedRules = nil
+        }
+        if let resolvedRules, !resolvedRules.effectiveEnabled {
+            return .refuseOutOfScope(bundleID: scopeContext?.bundleID)
         }
         if let scopeContext {
-            let groupApplies = group?.appliesTo(context: scopeContext) ?? true
+            let groupApplies = resolvedRules?.appliesTo(context: scopeContext) ?? true
             let snippetApplies = snippet.appliesTo(context: scopeContext)
             if !groupApplies || !snippetApplies {
                 return .refuseOutOfScope(bundleID: scopeContext.bundleID)

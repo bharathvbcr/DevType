@@ -434,6 +434,42 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
         XCTAssertEqual(int32Channels[1][1], Int32.min)
     }
 
+    func testConvertPCMBufferHandlesSampleRateAndChannelCountChanges() throws {
+        let sourceBuffer = try XCTUnwrap(Self.makeFloatPCMBuffer(
+            samples: [0.1, 0.2, 0.3, 0.4, -0.1, -0.2, -0.3, -0.4],
+            sampleRate: 24_000,
+            channels: 1
+        ))
+
+        // 1. Matching format returns the original buffer directly without copying
+        let identical = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: sourceBuffer.format)
+        XCTAssertTrue(identical === sourceBuffer)
+
+        // 2. Different sample rate (24 kHz -> 48 kHz mono) converts cleanly in memory
+        let higherRateFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 1,
+            interleaved: false
+        ))
+        let resampled = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: higherRateFormat)
+        XCTAssertEqual(resampled.format.sampleRate, 48_000)
+        XCTAssertEqual(resampled.format.channelCount, 1)
+        XCTAssertGreaterThan(resampled.frameLength, 0)
+
+        // 3. Different channel count (mono -> stereo) converts cleanly in memory
+        let stereoFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 24_000,
+            channels: 2,
+            interleaved: false
+        ))
+        let stereo = try AVAudioSynthesisPlayer.convertPCMBuffer(sourceBuffer, to: stereoFormat)
+        XCTAssertEqual(stereo.format.sampleRate, 24_000)
+        XCTAssertEqual(stereo.format.channelCount, 2)
+        XCTAssertGreaterThan(stereo.frameLength, 0)
+    }
+
     func testStaleTaskCancellationDoesNotStopReplacementUtterance() async throws {
         let audio = try Self.makeTestSynthesizedAudio()
 
@@ -640,6 +676,126 @@ final class AppleSpeechSynthesizerAndPlayerTests: XCTestCase {
             0,
             "Engine lifecycle calls must be serialized"
         )
+    }
+
+    func testPauseBeforeFirstBufferIsRememberedUntilResume() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let scheduled = expectation(description: "First chunk scheduled after resume")
+        let session = MockSynthesisAudioPlaybackSession(onScheduled: { scheduled.fulfill() })
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        try player.beginQueuedSession(volume: 1.0)
+        XCTAssertTrue(player.pause(), "A session without buffers must still accept a pause")
+        XCTAssertFalse(player.pause())
+
+        let started = AdapterLockedInt()
+        let task = Task<Void, Error> {
+            try await player.enqueueChunk(audio, volume: 1.0) { started.increment() }
+            try await player.finishQueuedSession()
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(session.scheduleCount, 0, "Nothing may play while paused")
+        XCTAssertEqual(started.value, 0)
+
+        XCTAssertTrue(player.resume())
+        await fulfillment(of: [scheduled], timeout: 10)
+        session.triggerCompletion()
+        try await task.value
+        XCTAssertEqual(started.value, 1)
+        XCTAssertEqual(session.stopCount, 1)
+    }
+
+    func testQueuedChunksShareOneSessionAndStartInOrder() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let tracker = MockPlaybackSessionTracker()
+        let player = AVAudioSynthesisPlayer { _, _ in
+            let session = MockSynthesisAudioPlaybackSession(
+                stopTriggersCompletionSynchronously: true,
+                scheduleTriggersCompletionSynchronously: true
+            )
+            tracker.append(session)
+            return session
+        }
+        let started = AdapterLockedInt()
+
+        try player.beginQueuedSession(volume: 1.0)
+        for index in 0..<5 {
+            try await player.enqueueChunk(audio, volume: 1.0) {
+                XCTAssertEqual(started.value, index)
+                started.increment()
+            }
+        }
+        try await player.finishQueuedSession()
+
+        XCTAssertEqual(started.value, 5)
+        XCTAssertNil(tracker.session(at: 1), "One utterance must use one engine session")
+        XCTAssertEqual(tracker.session(at: 0)?.scheduleCount, 5)
+        XCTAssertEqual(tracker.session(at: 0)?.stopCount, 1)
+        XCTAssertEqual(tracker.totalPlayWhileStoppedCount, 0)
+        XCTAssertEqual(tracker.totalConcurrentAccessCount, 0)
+    }
+
+    func testStopReleasesCallerWaitingForQueueCapacity() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let bothScheduled = expectation(description: "Queue is full")
+        bothScheduled.expectedFulfillmentCount = 2
+        let session = MockSynthesisAudioPlaybackSession(
+            stopTriggersCompletionSynchronously: true,
+            onScheduled: { bothScheduled.fulfill() }
+        )
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        try player.beginQueuedSession(volume: 1.0)
+        let task = Task<Void, Error> {
+            for _ in 0..<3 {
+                try await player.enqueueChunk(audio, volume: 1.0, onPlaybackStarted: nil)
+            }
+        }
+        await fulfillment(of: [bothScheduled], timeout: 10)
+        player.stopImmediately()
+
+        do {
+            try await task.value
+            XCTFail("Expected the waiting chunk to be cancelled")
+        } catch is CancellationError {
+            // Expected
+        }
+        XCTAssertEqual(session.scheduleCount, 2)
+        XCTAssertEqual(session.stopCount, 1)
+        XCTAssertEqual(session.playWhileStoppedCount, 0)
+    }
+
+    func testCancelledCallerCannotTouchReplacementSession() async throws {
+        let audio = try Self.makeTestSynthesizedAudio()
+        let session = MockSynthesisAudioPlaybackSession()
+        let player = AVAudioSynthesisPlayer { _, _ in session }
+
+        let staleTask = Task<Bool, Never> {
+            // Cancelled only after the replacement session is open.
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            var wasRefused = true
+            do {
+                try player.beginQueuedSession(volume: 1.0)
+                wasRefused = false
+            } catch {}
+            do {
+                try await player.enqueueChunk(audio, volume: 1.0, onPlaybackStarted: nil)
+                wasRefused = false
+            } catch {}
+            return wasRefused
+        }
+        try player.beginQueuedSession(volume: 1.0)
+        staleTask.cancel()
+        let staleCallsRefused = await staleTask.value
+        XCTAssertTrue(staleCallsRefused)
+        XCTAssertEqual(session.scheduleCount, 0)
+
+        try await player.enqueueChunk(audio, volume: 1.0, onPlaybackStarted: nil)
+        XCTAssertEqual(session.scheduleCount, 1)
+        XCTAssertEqual(session.stopCount, 0, "The replacement session must still be open")
+        player.stopImmediately()
     }
 
     // MARK: - Helpers
@@ -879,6 +1035,7 @@ private final class MockSynthesisAudioPlaybackSession: SynthesisAudioPlaybackSes
     private var inFlightLifecycleCalls = 0
     private var completionHandler: (@Sendable () -> Void)?
 
+    private var scheduleCountStorage = 0
     private var pauseCountStorage = 0
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
@@ -901,6 +1058,12 @@ private final class MockSynthesisAudioPlaybackSession: SynthesisAudioPlaybackSes
         self.scheduleTriggersCompletionSynchronously = scheduleTriggersCompletionSynchronously
         self.lifecycleDelayMicroseconds = lifecycleDelayMicroseconds
         self.onScheduled = onScheduled
+    }
+
+    var scheduleCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduleCountStorage
     }
 
     var pauseCount: Int {
@@ -970,6 +1133,7 @@ private final class MockSynthesisAudioPlaybackSession: SynthesisAudioPlaybackSes
             if !running || stopped {
                 playWhileStoppedCountStorage += 1
             }
+            scheduleCountStorage += 1
             completionHandler = onComplete
             return scheduleTriggersCompletionSynchronously
         }()
@@ -978,6 +1142,12 @@ private final class MockSynthesisAudioPlaybackSession: SynthesisAudioPlaybackSes
         if triggerNow {
             onComplete()
         }
+    }
+
+    func reconnect(format: AVAudioFormat) throws {
+        _ = format
+        enterLifecycle()
+        exitLifecycle()
     }
 
     func pause() {

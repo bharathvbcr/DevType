@@ -92,7 +92,7 @@ enum InlineSearchPanel {
         sourceApp: NSRunningApplication?,
         muteStore: AppMuteStore = .shared
     ) -> Mode {
-        let isMuted = sourceApp?.bundleIdentifier.map { muteStore.isMuted($0) } ?? false
+        let isMuted = muteStore.isMutedInCurrentContext(sourceApp?.bundleIdentifier)
         return resolvedMode(
             requested: requested,
             sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp),
@@ -104,14 +104,14 @@ enum InlineSearchPanel {
     /// `FrontmostContext` without making blocking AX or Apple Events calls.
     static func capturedScopeContext(
         sourceApp: NSRunningApplication?,
-        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext
+        frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.externalFrontmostContext
     ) -> ScopeMatchContext? {
         let bundleID = sourceApp?.bundleIdentifier ?? frontmostContext.bundleID
         guard let bundleID, !bundleID.isEmpty else { return nil }
         let matchesCachedFrontmost = frontmostContext.bundleID?.caseInsensitiveCompare(bundleID) == .orderedSame
         return ScopeMatchContext(
             bundleID: bundleID,
-            windowTitle: matchesCachedFrontmost ? frontmostContext.windowTitle : nil,
+            windowTitle: matchesCachedFrontmost ? frontmostContext.sourceContext.windowTitle : nil,
             browserURL: matchesCachedFrontmost ? frontmostContext.browserURL : nil,
             allowPendingURLVerification: false
         )
@@ -295,8 +295,10 @@ enum InlineSearchPanel {
         let sourceApp = sourceAppProviderForTesting?() ?? NSWorkspace.shared.frontmostApplication
         activeSourceApp = sourceApp
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
-        let isSourceAppMuted = sourceApp?.bundleIdentifier.map { AppMuteStore.shared.isMuted($0) } ?? false
+        let isSourceAppMuted = AppMuteStore.shared.isMutedInCurrentContext(sourceApp?.bundleIdentifier)
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
+        let sourceBundleID = sourceApp?.bundleIdentifier ?? scopeContext?.bundleID
+        let sourcePageHost = AISourcePageHostResolver.host(ofPage: scopeContext?.browserURL)
         // Read the selection HERE, before the floating panel takes key focus in `present`.
         // `SelectionReader` resolves the *system-wide* focused element,
         // so once our own panel is key it reads the search field — never the user's text.
@@ -310,7 +312,7 @@ enum InlineSearchPanel {
         openGeneration &+= 1
         let generation = openGeneration
         isOpening = true
-        SelectionReader.readSelection { sourceSelection in
+        SelectionReader.readSelectionWithSecureFocusSnapshot { sourceSelection, isSourceFocusSecure in
             guard generation == openGeneration else { return }
             isOpening = false
             present(
@@ -318,7 +320,10 @@ enum InlineSearchPanel {
                 loc: loc,
                 mode: effectiveMode,
                 sourceApp: sourceApp,
+                sourceBundleID: sourceBundleID,
+                sourcePageHost: sourcePageHost,
                 sourceSelection: sourceSelection,
+                isSourceFocusSecure: isSourceFocusSecure,
                 scopeContext: scopeContext,
                 isSourceAppMuted: isSourceAppMuted,
                 onPick: onPick
@@ -336,7 +341,10 @@ enum InlineSearchPanel {
         loc: LocalizationManager,
         mode: Mode,
         sourceApp: NSRunningApplication?,
+        sourceBundleID: String?,
+        sourcePageHost: String?,
         sourceSelection: SelectionReader.Outcome,
+        isSourceFocusSecure: Bool,
         scopeContext: ScopeMatchContext?,
         isSourceAppMuted: Bool,
         onPick: @escaping (Pick, NSRunningApplication?, SelectionReader.Outcome) -> Void
@@ -364,6 +372,9 @@ enum InlineSearchPanel {
             context: InlineSearchPanel.context(for: sourceSelection),
             scopeContext: scopeContext,
             isSourceAppMuted: isSourceAppMuted,
+            sourceAppBundleID: sourceBundleID,
+            sourcePageHost: sourcePageHost,
+            isSourceFocusSecure: isSourceFocusSecure,
             onPick: { pick in
                 close()
                 onPick(pick, sourceApp, sourceSelection)
@@ -866,6 +877,10 @@ final class SearchHitCellView: NSView, ThemeReactive {
 // MARK: - Controller
 
 final class InlineSearchController: AccessiblePanelController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, ThemeReactive {
+    typealias RoutingEngineProvider = @Sendable (
+        @escaping PaletteToolRouter.ToolCallObserver
+    ) -> PaletteToolRouter.RoutingEngine?
+
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -874,6 +889,11 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private let context: CommandPaletteCatalog.PaletteContext
     private let scopeContext: ScopeMatchContext?
     private let isSourceAppMuted: Bool
+    private let sourceAppBundleID: String?
+    private let sourcePageHost: String?
+    private let isSourceFocusSecure: Bool
+    private let appRuleStore: AppRuleStore
+    private let routingEngineProvider: RoutingEngineProvider?
     private let speechController: SpeechPlaybackControlling
     private let pasteboardBroker: PasteboardBroker
     private let onPick: (InlineSearchPanel.Pick) -> Void
@@ -904,9 +924,13 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
     private var routingTask: Task<Void, Never>?
     /// The Lappi caller for this palette: asks when enabled, records when enabled, and pairs
     /// the routing decision with the row the user ends on. Admission only (contract §3).
-    private let lappi = LappiPaletteRouting(environment: .live())
+    private let lappi: LappiPaletteRouting
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
+
+    var routingDebounceNanosecondsForTesting: UInt64 = UInt64(PaletteToolRouter.debounceMilliseconds) * 1_000_000
+    var routingTaskForTesting: Task<Void, Never>? { routingTask }
+    var aiDisabledReasonForTesting: String? { aiDisabledReason }
 
     let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
     let tableView = NSTableView()
@@ -947,6 +971,12 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         context: CommandPaletteCatalog.PaletteContext = .none,
         scopeContext: ScopeMatchContext? = nil,
         isSourceAppMuted: Bool = false,
+        sourceAppBundleID: String? = nil,
+        sourcePageHost: String? = nil,
+        isSourceFocusSecure: Bool = false,
+        appRuleStore: AppRuleStore = .shared,
+        lappi: LappiPaletteRouting? = nil,
+        routingEngineProvider: RoutingEngineProvider? = nil,
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
         pasteboardBroker: PasteboardBroker = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
@@ -954,18 +984,78 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         onCancel: @escaping () -> Void,
         onOpenSecrets: ((Bool) -> Void)? = nil
     ) {
+        let resolvedBundleID = sourceAppBundleID ?? scopeContext?.bundleID
+        let resolvedPageHost = sourcePageHost ?? AISourcePageHostResolver.host(ofPage: scopeContext?.browserURL)
         self.store = store
         self.loc = loc
         self.mode = mode
         self.context = context
         self.scopeContext = scopeContext
         self.isSourceAppMuted = isSourceAppMuted
+        self.sourceAppBundleID = resolvedBundleID
+        self.sourcePageHost = resolvedPageHost
+        self.isSourceFocusSecure = isSourceFocusSecure
+        self.appRuleStore = appRuleStore
+        self.routingEngineProvider = routingEngineProvider
+        self.lappi = lappi ?? LappiPaletteRouting(
+            environment: .live(
+                sourceAppBundleID: resolvedBundleID,
+                pageHost: resolvedPageHost,
+                windowTitle: scopeContext?.windowTitle,
+                browserURL: scopeContext?.browserURL,
+                wasSourceFocusSecure: isSourceFocusSecure,
+                appRuleStore: appRuleStore
+            )
+        )
         self.speechController = speechController
         self.pasteboardBroker = pasteboardBroker
         self.onPick = onPick
         self.onCancel = onCancel
         self.onOpenSecrets = onOpenSecrets
+        aiDisabledReason = Self.resolvedAIDisabledReason(
+            localeDisabledReason: AILocaleSupport.disabledReason(loc: loc),
+            sourceAppBundleID: resolvedBundleID,
+            sourcePageHost: resolvedPageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL,
+            appRuleStore: appRuleStore,
+            loc: loc
+        )
         super.init(announcementCoordinator: announcementCoordinator)
+    }
+
+    private var isSourceAppAIBlocked: Bool {
+        appRuleStore.resolvedAIEgressPolicy(
+            for: sourceAppBundleID,
+            pageHost: sourcePageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL
+        ) == .blockAI
+    }
+
+    /// Resolves the palette's AI disabled reason, preserving locale-level disables first and
+    /// falling back to the App Rules Block AI message when the source app policy is `.blockAI`.
+    nonisolated static func resolvedAIDisabledReason(
+        localeDisabledReason: String?,
+        sourceAppBundleID: String?,
+        sourcePageHost: String?,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
+        appRuleStore: AppRuleStore = .shared,
+        loc: LocalizationManager = .shared
+    ) -> String? {
+        if let localeDisabledReason {
+            return localeDisabledReason
+        }
+        if appRuleStore.resolvedAIEgressPolicy(
+            for: sourceAppBundleID,
+            pageHost: sourcePageHost,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ) == .blockAI {
+            return loc.s("ai.error.egressBlocked.appPolicyBlocked")
+        }
+        return nil
     }
 
     @available(*, unavailable)
@@ -1294,7 +1384,15 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         super.viewDidAppear()
         adoptLibrary()
         refreshClipboardCache(force: true)
-        aiDisabledReason = AILocaleSupport.disabledReason(loc: loc)
+        aiDisabledReason = Self.resolvedAIDisabledReason(
+            localeDisabledReason: AILocaleSupport.disabledReason(loc: loc),
+            sourceAppBundleID: sourceAppBundleID,
+            sourcePageHost: sourcePageHost,
+            windowTitle: scopeContext?.windowTitle,
+            browserURL: scopeContext?.browserURL,
+            appRuleStore: appRuleStore,
+            loc: loc
+        )
         if let listenerToken {
             store.removeListener(token: listenerToken)
         }
@@ -1341,7 +1439,7 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         announcementCoordinator.reset(clearHistory: true)
         // Closed without a pick or a cancel (focus lost, hotkey toggled it shut): the user
         // left the palette, which is a cancel for the pending routing decision.
-        if !didFinish {
+        if !didFinish, !isSourceAppAIBlocked, !isSourceFocusSecure {
             lappi.recordOutcome(.cancel, query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
         }
         didFinish = true
@@ -1423,27 +1521,62 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         routingTask?.cancel()
         routingTask = nil
         let query = searchField.stringValue
-        guard mode.showsCommands, CommandPaletteCatalog.queryIssue(for: query) == nil,
-              PaletteToolRouter.shouldAttemptRouting(query: query) else { return }
+        guard mode.showsCommands,
+              !isSourceFocusSecure,
+              !isSourceAppAIBlocked,
+              CommandPaletteCatalog.queryIssue(for: query) == nil,
+              PaletteToolRouter.shouldAttemptRouting(
+                  query: query,
+                  sourceAppBundleID: sourceAppBundleID,
+                  pageHost: sourcePageHost,
+                  windowTitle: scopeContext?.windowTitle,
+                  browserURL: scopeContext?.browserURL,
+                  appRuleStore: appRuleStore
+              ) else {
+            return
+        }
+
+        let debounceNanoseconds = routingDebounceNanosecondsForTesting
+        let engineProvider = routingEngineProvider
+        let bundleID = sourceAppBundleID
+        let pageHost = sourcePageHost
+        let windowTitle = scopeContext?.windowTitle
+        let browserURL = scopeContext?.browserURL
+        let ruleStore = appRuleStore
+        let lappi = self.lappi
 
         routingTask = Task { [weak self] in
-            try? await Task.sleep(
-                nanoseconds: UInt64(PaletteToolRouter.debounceMilliseconds) * 1_000_000
-            )
+            if debounceNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            }
             guard !Task.isCancelled else { return }
 
             let tools = PaletteToolCallRecorder()
-            var engine: PaletteToolRouter.RoutingEngine?
-            #if canImport(FoundationModels)
-            if #available(macOS 26.0, *) {
-                engine = PaletteToolRouter.foundationModelsEngine(onToolCalled: { tools.note($0) })
+            let engine: PaletteToolRouter.RoutingEngine?
+            if let engineProvider {
+                engine = engineProvider { tools.note($0) }
+            } else {
+                var defaultEngine: PaletteToolRouter.RoutingEngine?
+                #if canImport(FoundationModels)
+                if #available(macOS 26.0, *) {
+                    defaultEngine = PaletteToolRouter.foundationModelsEngine(onToolCalled: { tools.note($0) })
+                }
+                #endif
+                engine = defaultEngine
             }
-            #endif
             // No engine is no routing attempt: nothing to ask Lappi about and nothing to record.
-            guard let engine, let lappi = self?.lappi else { return }
+            guard let engine else { return }
             let bounded = CommandPaletteCatalog.boundedQuery(query)
             async let asked = lappi.ask(query: bounded)
-            let routed = await PaletteToolRouter.route(query: query, engine: engine)
+            let routed = await PaletteToolRouter.route(
+                query: query,
+                engine: engine,
+                sourceAppBundleID: bundleID,
+                pageHost: pageHost,
+                windowTitle: windowTitle,
+                browserURL: browserURL,
+                appRuleStore: ruleStore
+            )
             let attempt = await asked
             guard !Task.isCancelled else { return }
             if let attempt {
@@ -1966,7 +2099,9 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         guard !didFinish else { return }
         didFinish = true
         previewPane.stopSpeechPlayback()
-        lappi.recordOutcome(Self.lappiPicked(pick), query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
+        if !isSourceAppAIBlocked, !isSourceFocusSecure {
+            lappi.recordOutcome(Self.lappiPicked(pick), query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
+        }
         onPick(pick)
     }
 
@@ -1974,7 +2109,9 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         guard !didFinish else { return }
         didFinish = true
         previewPane.stopSpeechPlayback()
-        lappi.recordOutcome(.cancel, query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
+        if !isSourceAppAIBlocked, !isSourceFocusSecure {
+            lappi.recordOutcome(.cancel, query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
+        }
         onCancel()
     }
 

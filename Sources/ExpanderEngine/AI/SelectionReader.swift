@@ -154,6 +154,8 @@ public enum SelectionReader {
     public struct Result: Equatable, Sendable {
         public let text: String
         public let bundleID: String?
+        /// Process identifier of the app that owns this selection, when resolvable.
+        public let sourcePID: pid_t?
         /// True when `AXWriteCapabilityStore.seedVerdict` marks this app as unreliable AX.
         public let isWeakAX: Bool
         /// Live AX read vs. `SelectionMonitor` cache recovery. Diagnostics only.
@@ -175,10 +177,12 @@ public enum SelectionReader {
             source: Source = .live,
             via: ReadVia = .unknown,
             element: AXUIElement? = nil,
-            clipboardPrivacyMarkers: ClipboardPrivacyMarkers = []
+            clipboardPrivacyMarkers: ClipboardPrivacyMarkers = [],
+            sourcePID: pid_t? = nil
         ) {
             self.text = text
             self.bundleID = bundleID
+            self.sourcePID = sourcePID
             self.isWeakAX = isWeakAX
             self.source = source
             self.via = via
@@ -189,6 +193,7 @@ public enum SelectionReader {
         public static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.text == rhs.text
                 && lhs.bundleID == rhs.bundleID
+                && lhs.sourcePID == rhs.sourcePID
                 && lhs.isWeakAX == rhs.isWeakAX
                 && lhs.source == rhs.source
                 && lhs.via == rhs.via
@@ -214,7 +219,8 @@ public enum SelectionReader {
                 original: text,
                 requiresEvidence: source != .clipboard && !via.isWidened,
                 capturedElement: element,
-                provenance: provenance
+                provenance: provenance,
+                sourcePID: sourcePID
             )
         }
     }
@@ -282,6 +288,9 @@ public enum SelectionReader {
         var isElementSecure: (AXContextChecker, AXUIElement) -> Bool = { $0.isFocusedElementSecure(element: $1) }
         /// Whether `pid` is the active app *now*; safe off main (`NSRunningApplication`).
         var isProcessFrontmost: (pid_t) -> Bool
+        /// Whether `pid` is an ordinary app a result could be delivered into, as opposed to a helper
+        /// that only serves AX elements; safe off main (`NSRunningApplication`).
+        var isRegularApp: (pid_t) -> Bool = { SelectionReader.isRegularApp(pid: $0) }
         /// Reads selection text and attribute capability from a focused AX element; safe off main.
         var readElementSelection: (AXUIElement, Bool, Bool, Date?) -> ElementRead = { element, allowSlowRetry, allowFallbackAttributes, deadline in
             SelectionReader.readSelectedText(
@@ -414,8 +423,6 @@ public enum SelectionReader {
         frontmost: FrontmostApp,
         now: () -> Date
     ) -> CaretContext? {
-        let deadline = now().addingTimeInterval(caretReadBudgetSeconds)
-
         // Fail-closed security gates before touching any text attribute.
         guard platform.isAXTrusted(checker) else { return nil }
         guard !platform.isSecureInputActive() else { return nil }
@@ -423,12 +430,12 @@ public enum SelectionReader {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard frontmost.pid != ownPID else { return nil }
 
-        if let frontmostBundleID = frontmost.bundleID,
-           !frontmostBundleID.isEmpty,
-           muteStore.isMuted(frontmostBundleID) {
+        if muteStore.isMutedInCurrentContext(frontmost.bundleID, lookup: .live) {
             return nil
         }
 
+        // Starts after the mute check, which may look up the page for a site rule.
+        let deadline = now().addingTimeInterval(caretReadBudgetSeconds)
         let probe = checker.probeFocusedElements(
             activateManualAccessibilityIfEmpty: true,
             frontmostPID: frontmost.pid ?? 0,
@@ -447,7 +454,8 @@ public enum SelectionReader {
         for element in probe.candidates {
             guard now() < deadline else { return nil }
             let elementBundleID = SelectionMonitor.bundleID(owning: element) ?? frontmost.bundleID
-            if let elementBundleID, !elementBundleID.isEmpty, muteStore.isMuted(elementBundleID) {
+            if elementBundleID != frontmost.bundleID,
+               muteStore.isMutedInCurrentContext(elementBundleID, lookup: .live) {
                 return nil
             }
             if let read = platform.readElementCaretContext(
@@ -493,6 +501,57 @@ public enum SelectionReader {
                 frontmost: $0
             )
         }, completion: completion)
+    }
+
+    /// Combines a `SelectionReader.Outcome` with pre-activation `AXContextChecker` checks
+    /// into a single fail-closed secure-focus snapshot for the source app.
+    public static func isSecureSourceFocus(
+        outcome: Outcome,
+        isSecureEventInputActive: Bool,
+        isFocusedElementSecure: Bool
+    ) -> Bool {
+        outcome.isSecureSourceContext || isSecureEventInputActive || isFocusedElementSecure
+    }
+
+    /// Read the current selection and capture whether the source app's focus was secure
+    /// before any caller panel activates. Runs off the main thread on `readQueue`; `completion`
+    /// runs on main.
+    public static func readSelectionWithSecureFocusSnapshot(
+        checker: AXContextChecker = .shared,
+        muteStore: AppMuteStore = .shared,
+        monitor: SelectionMonitor = .shared,
+        now: Date = Date(),
+        diagnostics: AIDiagnosticsStore? = .shared,
+        clipboardCapture: (() -> PasteboardBroker.CopyCaptureOutcome)? = nil,
+        completion: @escaping (Outcome, Bool) -> Void
+    ) {
+        let dispatch = {
+            let frontmost = Platform.live.frontmostApp()
+            readQueue.async {
+                let outcome = readSelectionImpl(
+                    checker: checker,
+                    muteStore: muteStore,
+                    monitor: monitor,
+                    now: now,
+                    diagnostics: diagnostics,
+                    clipboardFallbackPolicy: .disabled,
+                    clipboardCapture: clipboardCapture,
+                    platform: .live,
+                    frontmost: frontmost
+                )
+                let isSecureFocus = isSecureSourceFocus(
+                    outcome: outcome,
+                    isSecureEventInputActive: outcome.isSecureSourceContext
+                        ? true
+                        : Platform.live.isSecureInputActive(),
+                    isFocusedElementSecure: outcome.isSecureSourceContext
+                        ? true
+                        : checker.isFocusedElementSecure()
+                )
+                DispatchQueue.main.async { completion(outcome, isSecureFocus) }
+            }
+        }
+        if Thread.isMainThread { dispatch() } else { DispatchQueue.main.async(execute: dispatch) }
     }
 
     /// Read for a user-invoked AI action, permitting the brokered ⌘C tier only when AX exposes
@@ -677,6 +736,7 @@ public enum SelectionReader {
                     via: read.via,
                     element: element,
                     ownPID: ownPID,
+                    isRegularApp: platform.isRegularApp,
                     oversizedCharacterCount: read.oversizedCharacterCount,
                     supportsSelectionAttributes: read.supportsSelectionAttributes,
                     readWasIncomplete: stalling
@@ -725,6 +785,7 @@ public enum SelectionReader {
                             via: widened.via,
                             element: widened.element,
                             ownPID: ownPID,
+                            isRegularApp: platform.isRegularApp,
                             oversizedCharacterCount: widened.oversizedCharacterCount
                         )
                     )
@@ -737,17 +798,25 @@ public enum SelectionReader {
             }
         }
 
+        // One answer per app: a site rule may need a page lookup, and `evaluate` asks more than once.
+        var muteVerdicts: [String?: Bool] = [:]
         var outcome = evaluate(
             axTrusted: axTrusted,
             secureInputActive: secureInput,
             secureFieldFocused: secureFieldFocused,
             frontmostBundleID: frontmostBundleID,
+            frontmostPID: frontmostPID,
             frontmostIsOwnProcess: frontmostIsOwnProcess,
             focusAvailable: focusAvailable,
             candidates: candidates,
             cached: monitor.rawCachedSelection(),
             now: now,
-            isMuted: { muteStore.isMuted($0) },
+            isMuted: { bundleID in
+                if let known = muteVerdicts[bundleID] { return known }
+                let muted = muteStore.isMutedInCurrentContext(bundleID, lookup: .live)
+                muteVerdicts[bundleID] = muted
+                return muted
+            },
             isWeakAX: { Self.isWeakAXApp(bundleID: $0) }
         )
 
@@ -784,6 +853,7 @@ public enum SelectionReader {
                 if let rescued = outcomeForClipboardCapture(
                     text: text,
                     bundleID: frontmostBundleID,
+                    sourcePID: frontmostPID,
                     clipboardPrivacyMarkers: markers
                 ) {
                     outcome = rescued
@@ -852,27 +922,50 @@ public enum SelectionReader {
         }
     }
 
+    /// The process a result for an element owned by `elementPID` may be bound to, or `nil` when
+    /// the caller should bind to the frontmost app instead.
+    ///
+    /// An element's owner is not always an app. WebKit serves web content from its WebContent
+    /// process, so in Safari `elementPID` is a helper that is never frontmost, and binding to it
+    /// would refuse every replacement there. Only an ordinary app — mid app-switch, the one the
+    /// user just left — or DevType itself is a better answer than the frontmost app.
+    static func deliveryPID(
+        elementPID: pid_t?,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        isRegularApp: (pid_t) -> Bool = { SelectionReader.isRegularApp(pid: $0) }
+    ) -> pid_t? {
+        guard let elementPID, elementPID == ownPID || isRegularApp(elementPID) else { return nil }
+        return elementPID
+    }
+
+    static func isRegularApp(pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+    }
+
     private static func makeCandidate(
         text: String?,
         via: ReadVia,
         element: AXUIElement,
         ownPID: pid_t,
+        isRegularApp: (pid_t) -> Bool,
         oversizedCharacterCount: Int? = nil,
         supportsSelectionAttributes: Bool = true,
         readWasIncomplete: Bool = false
     ) -> Candidate {
         var pid: pid_t = 0
         let pidStatus = AXUIElementGetPid(element, &pid)
-        let elementBundleID = pidStatus == .success
-            ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-            : nil
+        let resolvedPID: pid_t? = (pidStatus == .success && pid > 0) ? pid : nil
+        let elementBundleID = resolvedPID.flatMap {
+            NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
+        }
         return Candidate(
             text: text,
             // An unreadable pid resolves to "not ours", which prefers using the text over
             // discarding it. Refusing on an unknown pid would reintroduce the false "no
             // selection" this whole path exists to remove.
-            isOwnProcess: pidStatus == .success && pid == ownPID,
+            isOwnProcess: resolvedPID == ownPID,
             bundleID: elementBundleID,
+            sourcePID: deliveryPID(elementPID: resolvedPID, ownPID: ownPID, isRegularApp: isRegularApp),
             via: via,
             oversizedCharacterCount: oversizedCharacterCount,
             supportsSelectionAttributes: supportsSelectionAttributes,

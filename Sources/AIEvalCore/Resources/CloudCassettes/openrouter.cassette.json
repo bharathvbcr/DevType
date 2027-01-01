@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "provider": "openrouter",
+  "model": "openai/gpt-4o-mini",
+  "sanitized": true,
+  "recordedAt": "2026-12-29T00:00:00Z",
+  "entries": [
+    {
+      "id": "openrouter.proofread.landing-page",
+      "kind": "proofread",
+      "matchSubstring": "thanks for you",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        ": OPENROUTER PROCESSING\n\n",
+        "data: {\"id\":\"gen-replay-001\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Thanks for \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-001\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"your help.\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-001\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"gen-replay-001\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion\",\"created\":1735430400,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Thanks for your help.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openrouter.pii.email-phone-proofread",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_EMAIL_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        ": OPENROUTER PROCESSING\n\n",
+        "data: {\"id\":\"gen-replay-002\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Please contact [[DT_EMAIL_1]] \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-002\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"or call [[DT_PHONE_1]] for billing help.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"gen-replay-002\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion\",\"created\":1735430400,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Please contact [[DT_EMAIL_1]] or call [[DT_PHONE_1]] for billing help.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openrouter.pii.all-categories",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_GOV_ID_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        ": OPENROUTER PROCESSING\n\n",
+        "data: {\"id\":\"gen-replay-003\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-003\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"gen-replay-003\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion\",\"created\":1735430400,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]] on file.\"},\"finish_reason\":\"stop\"}]}"
+    },
+    {
+      "id": "openrouter.default.fallback",
+      "kind": "proofread",
+      "matchSubstring": "",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        ": OPENROUTER PROCESSING\n\n",
+        "data: {\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The quick brown fox \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion.chunk\",\"created\":1735430400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"jumps over the lazy dog.\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"gen-replay-004\",\"provider\":\"OpenAI\",\"model\":\"openai/gpt-4o-mini\",\"object\":\"chat.completion\",\"created\":1735430400,\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"The quick brown fox jumps over the lazy dog.\"},\"finish_reason\":\"stop\"}]}"
+    }
+  ]
+}

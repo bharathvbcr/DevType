@@ -59,6 +59,10 @@ public final class LappiPaletteRouting: @unchecked Sendable {
         public var collectionAllowed: @Sendable () -> Bool
         /// True while Secure Event Input is on or the focused element is a secure field.
         public var isSecureContext: @Sendable () -> Bool
+        /// True when the source app or page host has an `AIEgressPolicy.blockAI` rule.
+        public var isAppPolicyBlocked: @Sendable () -> Bool
+        /// Pre-activation secure focus snapshot captured from the source app before the panel took key.
+        public var wasSourceFocusSecure: Bool
         public var now: @Sendable () -> Date
         public var appVersion: String
 
@@ -68,6 +72,8 @@ public final class LappiPaletteRouting: @unchecked Sendable {
             askEnabled: @escaping @Sendable () -> Bool,
             collectionAllowed: @escaping @Sendable () -> Bool,
             isSecureContext: @escaping @Sendable () -> Bool,
+            isAppPolicyBlocked: @escaping @Sendable () -> Bool = { false },
+            wasSourceFocusSecure: Bool = false,
             now: @escaping @Sendable () -> Date = { Date() },
             appVersion: String = LappiCallerRecord.appVersion()
         ) {
@@ -76,22 +82,41 @@ public final class LappiPaletteRouting: @unchecked Sendable {
             self.askEnabled = askEnabled
             self.collectionAllowed = collectionAllowed
             self.isSecureContext = isSecureContext
+            self.isAppPolicyBlocked = isAppPolicyBlocked
+            self.wasSourceFocusSecure = wasSourceFocusSecure
             self.now = now
             self.appVersion = appVersion
         }
 
         /// The production gates. Secure context fails closed: `isFocusedElementSecure` reports
         /// true when AX is untrusted or nothing is focused.
-        public static func live() -> Environment {
+        public static func live(
+            sourceAppBundleID: String? = nil,
+            pageHost: String? = nil,
+            windowTitle: String? = nil,
+            browserURL: String? = nil,
+            wasSourceFocusSecure: Bool = false,
+            appRuleStore: AppRuleStore = .shared
+        ) -> Environment {
             Environment(
                 client: { LappiClient.live() },
                 writer: LappiRecordWriter.shared,
                 askEnabled: { LappiPreferences.isAskEnabled },
                 collectionAllowed: { LappiPreferences.isCollectionAllowed() },
                 isSecureContext: {
-                    AXContextChecker.isSecureEventInputEnabledLive()
+                    wasSourceFocusSecure
+                        || AXContextChecker.isSecureEventInputEnabledLive()
                         || AXContextChecker.shared.isFocusedElementSecure()
-                }
+                },
+                isAppPolicyBlocked: {
+                    appRuleStore.resolvedAIEgressPolicy(
+                        for: sourceAppBundleID,
+                        pageHost: pageHost,
+                        windowTitle: windowTitle,
+                        browserURL: browserURL
+                    ) == .blockAI
+                },
+                wasSourceFocusSecure: wasSourceFocusSecure
             )
         }
     }
@@ -119,8 +144,14 @@ public final class LappiPaletteRouting: @unchecked Sendable {
     public func ask(query: String) async -> (ticket: Ticket, exchange: LappiExchange)? {
         guard let recordID = LappiCallerRecord.newRecordID() else { return nil }
         let ticket = Ticket(recordID: recordID, query: query)
+        guard !environment.isAppPolicyBlocked() else {
+            return (ticket, LappiExchange(reading: .notAsked(.appPolicyBlocked), latencyMs: nil))
+        }
         guard environment.askEnabled() else {
             return (ticket, LappiExchange(reading: .notAsked(.askingDisabled), latencyMs: nil))
+        }
+        if environment.wasSourceFocusSecure {
+            return (ticket, LappiExchange(reading: .notAsked(.secureInput), latencyMs: nil))
         }
         let secure = await onQueue(environment.isSecureContext)
         guard !secure else {
@@ -182,9 +213,12 @@ public final class LappiPaletteRouting: @unchecked Sendable {
         queue.sync {}
     }
 
-    /// Off by default, `LAPPI_COLLECT=0` wins, and never while secure input is active.
+    /// Off by default, `LAPPI_COLLECT=0` wins, and never for `.blockAI` apps or secure contexts.
     private func mayRecord() -> Bool {
-        environment.collectionAllowed() && !environment.isSecureContext()
+        environment.collectionAllowed()
+            && !environment.isAppPolicyBlocked()
+            && !environment.wasSourceFocusSecure
+            && !environment.isSecureContext()
     }
 
     private func write(_ object: [String: Any], createdAt: Date, writer: LappiRecordWriter) -> Bool {

@@ -166,6 +166,109 @@ public struct AppRule: Codable, Equatable, Sendable {
     }
 }
 
+/// Contextual global rule matching optional application bundle ID, browser URL pattern,
+/// and/or window-title pattern, carrying an `AppRule` payload for enablement, expansion,
+/// injection delivery, and AI egress overrides.
+public struct AppContextRule: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    /// Optional canonical application bundle ID (e.g. `com.google.Chrome`). `nil` matches any app.
+    public var bundleID: String?
+    /// Optional URL pattern evaluated with `ScopePatternMatcher.matchesURL`.
+    public var urlPattern: String?
+    /// Optional window-title pattern evaluated with `ScopePatternMatcher.matchesWindowTitle`
+    /// (substring, glob, or `regex:` via `LinearRegex`).
+    public var windowTitlePattern: String?
+    /// Policy payload applied when this context rule matches.
+    public var rule: AppRule
+
+    public init(
+        id: UUID = UUID(),
+        bundleID: String? = nil,
+        urlPattern: String? = nil,
+        windowTitlePattern: String? = nil,
+        rule: AppRule = AppRule()
+    ) {
+        self.id = id
+        self.bundleID = bundleID.flatMap(AppRuleStore.normalizeBundleID)
+        self.urlPattern = Self.normalizedPattern(urlPattern)
+        self.windowTitlePattern = Self.normalizedPattern(windowTitlePattern)
+        self.rule = rule.sanitized()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case bundleID
+        case urlPattern
+        case windowTitlePattern
+        case rule
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let rawBundleID = try container.decodeIfPresent(String.self, forKey: .bundleID)
+        bundleID = rawBundleID.flatMap(AppRuleStore.normalizeBundleID)
+        urlPattern = Self.normalizedPattern(
+            try container.decodeIfPresent(String.self, forKey: .urlPattern)
+        )
+        windowTitlePattern = Self.normalizedPattern(
+            try container.decodeIfPresent(String.self, forKey: .windowTitlePattern)
+        )
+        rule = (try container.decodeIfPresent(AppRule.self, forKey: .rule) ?? AppRule()).sanitized()
+    }
+
+    /// True when the rule specifies no `bundleID`, no `urlPattern`, and no `windowTitlePattern`.
+    public var isEmpty: Bool {
+        bundleID == nil && urlPattern == nil && windowTitlePattern == nil
+    }
+
+    public var hasURLPattern: Bool {
+        urlPattern != nil
+    }
+
+    public var hasWindowTitlePattern: Bool {
+        windowTitlePattern != nil
+    }
+
+    /// Deterministic specificity rank: more constrained matchers take precedence over broader ones,
+    /// with dimension weights (`urlPattern` > `windowTitlePattern` > `bundleID`).
+    var specificityRank: (constraintCount: Int, dimensionWeight: Int) {
+        let hasBundle = bundleID != nil
+        let hasURL = urlPattern != nil
+        let hasTitle = windowTitlePattern != nil
+        let count = (hasBundle ? 1 : 0) + (hasURL ? 1 : 0) + (hasTitle ? 1 : 0)
+        let weight = (hasURL ? 4 : 0) + (hasTitle ? 2 : 0) + (hasBundle ? 1 : 0)
+        return (count, weight)
+    }
+
+    func sanitized() -> AppContextRule {
+        AppContextRule(
+            id: id,
+            bundleID: bundleID,
+            urlPattern: urlPattern,
+            windowTitlePattern: windowTitlePattern,
+            rule: rule.sanitized()
+        )
+    }
+
+    private static func normalizedPattern(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// What the app rules say about expansion in one window, given what is known about it.
+public enum AppRuleBlockVerdict: Equatable, Sendable {
+    /// No rule that could apply here blocks expansion.
+    case allowed
+    /// A rule blocks expansion here.
+    case blocked
+    /// A site or window rule that blocks could apply, but the page address or window title is
+    /// unknown. Callers treat this as blocked unless they can find the missing fact first.
+    case undetermined
+}
+
 /// Portable per-app rules snapshot persisted as `app-rules.json` inside a `.devtype` package
 /// or local Application Support directory.
 public struct AppRuleSnapshot: Codable, Equatable, Sendable {
@@ -173,17 +276,20 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
     public var filterMode: AppFilterMode
     public var globalInjectionPolicy: AppInjectionPolicy
     public var rules: [String: AppRule]
+    public var contextRules: [AppContextRule]
 
     public init(
         version: Int = AppRuleStore.persistenceSchemaVersion,
         filterMode: AppFilterMode = .allExcept,
         globalInjectionPolicy: AppInjectionPolicy = .default,
-        rules: [String: AppRule] = [:]
+        rules: [String: AppRule] = [:],
+        contextRules: [AppContextRule] = []
     ) {
         self.version = version
         self.filterMode = filterMode
         self.globalInjectionPolicy = globalInjectionPolicy.sanitized()
         self.rules = rules
+        self.contextRules = contextRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -191,6 +297,7 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
         case filterMode
         case globalInjectionPolicy
         case rules
+        case contextRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,13 +310,25 @@ public struct AppRuleSnapshot: Codable, Equatable, Sendable {
                 ?? .default
         ).sanitized()
         rules = try container.decodeIfPresent([String: AppRule].self, forKey: .rules) ?? [:]
+        contextRules = try container.decodeIfPresent([AppContextRule].self, forKey: .contextRules) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(filterMode, forKey: .filterMode)
+        try container.encode(globalInjectionPolicy, forKey: .globalInjectionPolicy)
+        try container.encode(rules, forKey: .rules)
+        if !contextRules.isEmpty {
+            try container.encode(contextRules, forKey: .contextRules)
+        }
     }
 }
 
 /// Unified store for global app filtering mode, global delivery defaults, per-app enablement,
 /// per-app trigger (`ExpansionPolicy`) overrides, and per-app delivery (`AppInjectionPolicy`)
 /// overrides, persisted as `app-rules.json`.
-public final class AppRuleStore {
+public final class AppRuleStore: @unchecked Sendable {
     public static let shared = AppRuleStore()
     public static let persistenceFileName = LibraryPackage.appRulesFileName
     public static let persistenceSchemaVersion = 1
@@ -221,7 +340,105 @@ public final class AppRuleStore {
     private let lock = NSLock()
     /// Serializes disk persistence so write order equals mutation order.
     private let persistenceQueue = DispatchQueue(label: "devtype.apprulestore.persist", qos: .utility)
-    private var document: AppRuleSnapshot
+    private struct CompiledContextRule {
+        let contextRule: AppContextRule
+        let index: Int
+        let specificity: (constraintCount: Int, dimensionWeight: Int)
+        let windowTitleRegex: LinearRegex?
+        let windowTitleRegexInvalid: Bool
+
+        init(contextRule: AppContextRule, index: Int) {
+            self.contextRule = contextRule
+            self.index = index
+            self.specificity = contextRule.specificityRank
+            if let pattern = contextRule.windowTitlePattern,
+               pattern.lowercased().hasPrefix(ScopePatternMatcher.regexPrefix) {
+                let source = String(pattern.dropFirst(ScopePatternMatcher.regexPrefix.count))
+                if !source.isEmpty,
+                   case .success(let regex) = LinearRegex.compile(pattern: source, caseInsensitive: true) {
+                    self.windowTitleRegex = regex
+                    self.windowTitleRegexInvalid = false
+                } else {
+                    self.windowTitleRegex = nil
+                    self.windowTitleRegexInvalid = true
+                }
+            } else {
+                self.windowTitleRegex = nil
+                self.windowTitleRegexInvalid = false
+            }
+        }
+
+        enum MatchResult {
+            case matches
+            case doesNotMatch
+            /// The page address or window title the rule needs is unknown.
+            case unknown
+        }
+
+        func matches(bundleID: String?, windowTitle: String?, browserURL: String?) -> Bool {
+            evaluate(bundleID: bundleID, windowTitle: windowTitle, browserURL: browserURL) == .matches
+        }
+
+        /// A `nil` title or URL means "not known"; an empty title means the window has none.
+        /// An app that is not a supported browser has no page, so a URL rule never matches it.
+        func evaluate(
+            bundleID: String?,
+            windowTitle: String?,
+            browserURL: String?,
+            pageHost: String? = nil
+        ) -> MatchResult {
+            if let requiredBundle = contextRule.bundleID {
+                guard let bundleID,
+                      !bundleID.isEmpty,
+                      ScopePatternMatcher.matchesBundleID(bundleID, rule: requiredBundle) else {
+                    return .doesNotMatch
+                }
+            }
+            let url = evaluateURL(bundleID: bundleID, browserURL: browserURL, pageHost: pageHost)
+            let title = evaluateTitle(windowTitle)
+            if url == .doesNotMatch || title == .doesNotMatch { return .doesNotMatch }
+            if url == .unknown || title == .unknown { return .unknown }
+            return .matches
+        }
+
+        private func evaluateURL(bundleID: String?, browserURL: String?, pageHost: String?) -> MatchResult {
+            guard let requiredURL = contextRule.urlPattern else { return .matches }
+            if let browserURL, !browserURL.isEmpty {
+                return ScopePatternMatcher.matchesURL(browserURL, pattern: requiredURL) ? .matches : .doesNotMatch
+            }
+            if let pageHost, !pageHost.isEmpty {
+                if ScopePatternMatcher.matchesURL(pageHost, pattern: requiredURL) { return .matches }
+                // Only the host is known. A pattern with a path or a scheme may still match the page.
+                let withoutScheme = requiredURL.range(of: "://").map { String(requiredURL[$0.upperBound...]) }
+                    ?? requiredURL
+                guard let hostPattern = withoutScheme.split(separator: "/", omittingEmptySubsequences: false).first,
+                      ScopePatternMatcher.matchesURL(pageHost, pattern: String(hostPattern)) else {
+                    return .doesNotMatch
+                }
+                return .unknown
+            }
+            return BrowserURLBridge.resolutionStrategy(for: bundleID) == .unsupported ? .doesNotMatch : .unknown
+        }
+
+        private func evaluateTitle(_ windowTitle: String?) -> MatchResult {
+            guard let requiredTitle = contextRule.windowTitlePattern else { return .matches }
+            if windowTitleRegexInvalid { return .doesNotMatch }
+            guard let windowTitle else { return .unknown }
+            guard !windowTitle.isEmpty else { return .doesNotMatch }
+            let matched = windowTitleRegex.map {
+                ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+            } ?? ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: requiredTitle)
+            return matched ? .matches : .doesNotMatch
+        }
+    }
+
+    private var document: AppRuleSnapshot {
+        didSet {
+            compiledContextRules = Self.compileContextRules(document.contextRules)
+        }
+    }
+
+    private var compiledContextRules: [CompiledContextRule] = []
     private var listeners: [() -> Void] = []
     private var watcher: StoreWatching?
 
@@ -272,6 +489,7 @@ public final class AppRuleStore {
         } else {
             document = AppRuleSnapshot()
         }
+        compiledContextRules = Self.compileContextRules(document.contextRules)
     }
 
     deinit {
@@ -343,16 +561,20 @@ public final class AppRuleStore {
             _ = written.wait(timeout: .now() + Self.persistTimeout)
         } else if let loaded = Self.loadSnapshotFromDisk(fileURL: targetURL) {
             let sanitized = Self.sanitizeSnapshot(loaded, excludingSelf: selfProvider)
+            let compiled = Self.compileContextRules(sanitized.contextRules)
             lock.lock()
             document = sanitized
+            compiledContextRules = compiled
             lock.unlock()
         } else if let migrated = Self.migrateLegacySidecarsIfPresent(
             targetFileURL: targetURL,
             fallbackLocalDirectory: nil,
             selfBundleIdentifierProvider: selfProvider
         ) {
+            let compiled = Self.compileContextRules(migrated.contextRules)
             lock.lock()
             document = migrated
+            compiledContextRules = compiled
             lock.unlock()
         } else if LibraryPackage.isPackageURL(directory) {
             // Package created before app-rules.json existed and without legacy sidecars:
@@ -366,6 +588,7 @@ public final class AppRuleStore {
         } else {
             lock.lock()
             document = AppRuleSnapshot()
+            compiledContextRules = []
             lock.unlock()
         }
 
@@ -381,10 +604,12 @@ public final class AppRuleStore {
             return
         }
         let sanitized = sanitizeExcludingSelf(loaded)
+        let compiled = Self.compileContextRules(sanitized.contextRules)
         lock.lock()
         let changed = sanitized != document
         if changed {
             document = sanitized
+            compiledContextRules = compiled
         }
         let currentListeners = listeners
         lock.unlock()
@@ -481,43 +706,217 @@ public final class AppRuleStore {
             .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
     }
 
-    /// True when expansion is blocked in `bundleID` under the active `AppFilterMode`.
-    /// DevType's own bundle ID is never blocked.
-    public func isBlocked(_ bundleID: String) -> Bool {
-        guard !bundleID.isEmpty,
-              !isSelfBundleIdentifier(bundleID),
-              let canonical = Self.normalizeBundleID(bundleID) else {
-            return false
+    public static func validateWindowTitlePattern(_ pattern: String) -> Result<Void, LinearRegexError> {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix(ScopePatternMatcher.regexPrefix) else {
+            return .success(())
         }
-        lock.lock()
-        let mode = document.filterMode
-        let matched = lockedRule(forCanonical: canonical)
-        lock.unlock()
-
-        switch mode {
-        case .allExcept:
-            return matched?.enabled == false
-        case .onlyListed:
-            return matched?.enabled != true
+        let source = String(trimmed.dropFirst(ScopePatternMatcher.regexPrefix.count))
+        guard !source.isEmpty else {
+            return .failure(.emptyPattern)
+        }
+        switch LinearRegex.compile(pattern: source, caseInsensitive: true) {
+        case .success:
+            return .success(())
+        case .failure(let error):
+            return .failure(error)
         }
     }
 
+    private static func compileContextRules(_ rules: [AppContextRule]) -> [CompiledContextRule] {
+        rules.enumerated()
+            .filter { !$0.element.isEmpty }
+            .map { CompiledContextRule(contextRule: $0.element, index: $0.offset) }
+            .sorted { lhs, rhs in
+                if lhs.specificity.constraintCount != rhs.specificity.constraintCount {
+                    return lhs.specificity.constraintCount > rhs.specificity.constraintCount
+                }
+                if lhs.specificity.dimensionWeight != rhs.specificity.dimensionWeight {
+                    return lhs.specificity.dimensionWeight > rhs.specificity.dimensionWeight
+                }
+                return lhs.index < rhs.index
+            }
+    }
+
+    public func allContextRules() -> [AppContextRule] {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.contextRules
+    }
+
+    public func contextRule(id: UUID) -> AppContextRule? {
+        lock.lock()
+        defer { lock.unlock() }
+        return document.contextRules.first { $0.id == id }
+    }
+
+    /// True when at least one stored context rule specifies a `urlPattern` that could apply to
+    /// `bundleID` (either targeting all browsers or matching `bundleID`).
+    public func hasURLContextRules(for bundleID: String?) -> Bool {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              BrowserURLBridge.resolutionStrategy(for: bundleID) != .unsupported else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            guard entry.contextRule.hasURLPattern else { return false }
+            guard let requiredBundle = entry.contextRule.bundleID else { return true }
+            return ScopePatternMatcher.matchesBundleID(bundleID, rule: requiredBundle)
+        }
+    }
+
+    /// True when `AppRuleStore` requires active browser URL resolution for `bundleID` given the
+    /// current mute verdict. When not muted, any matching URL rule triggers resolution; when muted,
+    /// only an `enabled == true` URL rule can lift the mute and therefore requires resolution.
+    public func requiresBrowserURLResolution(for bundleID: String?, currentlyMuted: Bool) -> Bool {
+        guard let bundleID,
+              !bundleID.isEmpty,
+              !isSelfBundleIdentifier(bundleID),
+              BrowserURLBridge.resolutionStrategy(for: bundleID) != .unsupported else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            guard entry.contextRule.hasURLPattern else { return false }
+            if currentlyMuted, !entry.contextRule.rule.enabled {
+                return false
+            }
+            guard let requiredBundle = entry.contextRule.bundleID else { return true }
+            return ScopePatternMatcher.matchesBundleID(bundleID, rule: requiredBundle)
+        }
+    }
+
+    /// True when a stored context rule could apply to some window or page of `bundleID`.
+    public func hasContextRules(for bundleID: String?) -> Bool {
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        if let canonical, isSelfBundleIdentifier(canonical) { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            entry.evaluate(bundleID: canonical, windowTitle: nil, browserURL: nil) != .doesNotMatch
+        }
+    }
+
+    /// True when a site or window rule carrying an AI policy could apply to `bundleID`, so an AI
+    /// request must find out which page and window it comes from.
+    public func hasAIEgressContextRules(for bundleID: String?) -> Bool {
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        if let canonical, isSelfBundleIdentifier(canonical) { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return compiledContextRules.contains { entry in
+            entry.contextRule.rule.hasExplicitAIEgressPolicy
+                && entry.evaluate(bundleID: canonical, windowTitle: nil, browserURL: nil) != .doesNotMatch
+        }
+    }
+
+    /// True when `bundleID` as a whole is blocked under the active `AppFilterMode`. Site and
+    /// window rules are not considered blocking here; ask `isBlocked(_:windowTitle:browserURL:)`
+    /// before acting in a particular window. DevType's own bundle ID is never blocked.
+    /// Processes without a bundle identifier (`nil`, empty, or whitespace-only) are blocked in
+    /// `.onlyListed` (allowlist) mode and allowed in `.allExcept` (denylist) mode.
+    public func isBlocked(_ bundleID: String?) -> Bool {
+        blockVerdict(for: bundleID, windowTitle: nil, browserURL: nil) == .blocked
+    }
+
+    /// True when expansion is blocked for `(bundleID, windowTitle, browserURL)`, or when a rule that
+    /// blocks could apply but the title or URL it needs is unknown (`nil`). Pass an empty title for
+    /// a window known to have none. DevType's own bundle ID is never blocked.
+    public func isBlocked(
+        _ bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> Bool {
+        blockVerdict(for: bundleID, windowTitle: windowTitle, browserURL: browserURL) != .allowed
+    }
+
+    /// Resolves context rules in specificity order before falling back to the base `bundleID` rule
+    /// under the active `AppFilterMode`.
+    public func blockVerdict(
+        for bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> AppRuleBlockVerdict {
+        if let bundleID, isSelfBundleIdentifier(bundleID) {
+            return .allowed
+        }
+        guard let bundleID,
+              let canonical = Self.normalizeBundleID(bundleID) else {
+            return filterMode() == .onlyListed ? .blocked : .allowed
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var couldBeBlocked = false
+        for entry in compiledContextRules {
+            switch entry.evaluate(bundleID: canonical, windowTitle: windowTitle, browserURL: browserURL) {
+            case .doesNotMatch:
+                continue
+            case .unknown:
+                // An allowing rule that only might match cannot lift a block further down.
+                if !entry.contextRule.rule.enabled { couldBeBlocked = true }
+            case .matches:
+                guard entry.contextRule.rule.enabled else { return .blocked }
+                return couldBeBlocked ? .undetermined : .allowed
+            }
+        }
+        let base = lockedRule(forCanonical: canonical)
+        let baseBlocked: Bool
+        switch document.filterMode {
+        case .allExcept:
+            baseBlocked = base?.enabled == false
+        case .onlyListed:
+            baseBlocked = base?.enabled != true
+        }
+        if baseBlocked { return .blocked }
+        return couldBeBlocked ? .undetermined : .allowed
+    }
+
     /// True when expansion is allowed in `bundleID` under the active `AppFilterMode`.
-    public func isExpansionAllowed(for bundleID: String) -> Bool {
+    public func isExpansionAllowed(for bundleID: String?) -> Bool {
         !isBlocked(bundleID)
+    }
+
+    /// True when expansion is allowed for `(bundleID, windowTitle, browserURL)` under the active
+    /// `AppFilterMode`.
+    public func isExpansionAllowed(
+        for bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> Bool {
+        !isBlocked(bundleID, windowTitle: windowTitle, browserURL: browserURL)
     }
 
     /// Returns the per-app `ExpansionPolicy` trigger override for `bundleID`, or `nil` to inherit
     /// group and snippet defaults. Never returns an override for DevType's own bundle ID.
     public func expansionPolicy(for bundleID: String?) -> ExpansionPolicy? {
-        guard let bundleID,
-              !bundleID.isEmpty,
-              !isSelfBundleIdentifier(bundleID),
-              let canonical = Self.normalizeBundleID(bundleID) else {
+        expansionPolicy(for: bundleID, windowTitle: nil, browserURL: nil)
+    }
+
+    /// Returns the effective `ExpansionPolicy` override for `(bundleID, windowTitle, browserURL)`,
+    /// checking matching context rules in specificity order before falling back to the base
+    /// `bundleID` rule. Never returns an override for DevType's own bundle ID.
+    public func expansionPolicy(
+        for bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> ExpansionPolicy? {
+        if let bundleID, !bundleID.isEmpty, isSelfBundleIdentifier(bundleID) {
             return nil
         }
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
         lock.lock()
         defer { lock.unlock() }
+        for entry in compiledContextRules
+            where entry.matches(bundleID: canonical, windowTitle: windowTitle, browserURL: browserURL) {
+            if let policy = entry.contextRule.rule.expansionPolicy {
+                return policy
+            }
+        }
+        guard let canonical else { return nil }
         return lockedRule(forCanonical: canonical)?.expansionPolicy
     }
 
@@ -711,39 +1110,100 @@ public final class AppRuleStore {
         rule(for: bundleID)?.aiEgressPolicy
     }
 
-    /// Resolves the effective AI egress policy for `bundleID` (and optional browser `pageHost`).
+    /// Resolves the effective AI egress policy for `bundleID`, optional browser `pageHost`,
+    /// optional `windowTitle`, and optional `browserURL`.
     /// Explicit non-`.inherit` user rules take precedence over built-in `.localOnly` defaults.
+    /// When a site or window rule could apply but the URL or title is unknown (`nil`), the result is
+    /// the strictest policy that could be in force.
     public func resolvedAIEgressPolicy(
         for bundleID: String?,
-        pageHost: String? = nil
+        pageHost: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil
     ) -> AIEgressPolicy {
-        if let bundleID,
-           !isSelfBundleIdentifier(bundleID),
-           let canonical = Self.normalizeBundleID(bundleID) {
-            lock.lock()
-            let explicit = lockedRule(forCanonical: canonical)?.aiEgressPolicy
-            lock.unlock()
-            if let explicit, explicit != .inherit {
-                return explicit
+        let effectiveHost = pageHost ?? browserURL.flatMap(Self.extractHost(fromURLString:))
+        if let bundleID, isSelfBundleIdentifier(bundleID) {
+            return Self.defaultAIEgressPolicy(for: bundleID, pageHost: effectiveHost)
+        }
+        let canonical = bundleID.flatMap(Self.normalizeBundleID)
+        lock.lock()
+        var explicit: AIEgressPolicy?
+        var possible: [AIEgressPolicy] = []
+        for entry in compiledContextRules where explicit == nil {
+            guard let policy = entry.contextRule.rule.aiEgressPolicy, policy != .inherit else { continue }
+            switch entry.evaluate(
+                bundleID: canonical,
+                windowTitle: windowTitle,
+                browserURL: browserURL,
+                pageHost: pageHost
+            ) {
+            case .matches:
+                explicit = policy
+            case .unknown:
+                possible.append(policy)
+            case .doesNotMatch:
+                break
             }
         }
-        return Self.defaultAIEgressPolicy(for: bundleID, pageHost: pageHost)
+        if explicit == nil, let canonical {
+            let basePolicy = lockedRule(forCanonical: canonical)?.aiEgressPolicy
+            if let basePolicy, basePolicy != .inherit {
+                explicit = basePolicy
+            }
+        }
+        lock.unlock()
+        let known = explicit ?? Self.defaultAIEgressPolicy(for: bundleID, pageHost: effectiveHost)
+        let candidates = possible + [known]
+        if candidates.contains(.blockAI) { return .blockAI }
+        if candidates.contains(.localOnly) { return .localOnly }
+        return known
     }
 
     /// Resolves the effective injection policy for `bundleID` after merging per-app and global defaults.
     public func resolvedInjectionPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
+        resolvedInjectionPolicy(for: bundleID, windowTitle: nil, browserURL: nil)
+    }
+
+    /// Resolves the effective injection policy for `(bundleID, windowTitle, browserURL)` after
+    /// checking matching context rules in specificity order, then the base `bundleID` rule, then
+    /// global defaults.
+    public func resolvedInjectionPolicy(
+        for bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> ResolvedInjectionPolicy {
         lock.lock()
         let global = document.globalInjectionPolicy
-        let appPolicy: AppInjectionPolicy?
-        if let bundleID,
-           !isSelfBundleIdentifier(bundleID),
-           let canonical = Self.normalizeBundleID(bundleID) {
-            appPolicy = lockedRule(forCanonical: canonical)?.injectionPolicy
-        } else {
+        var appPolicy: AppInjectionPolicy?
+        if let bundleID, isSelfBundleIdentifier(bundleID) {
             appPolicy = nil
+        } else {
+            let canonical = bundleID.flatMap(Self.normalizeBundleID)
+            for entry in compiledContextRules
+                where entry.matches(bundleID: canonical, windowTitle: windowTitle, browserURL: browserURL) {
+                if let policy = entry.contextRule.rule.injectionPolicy {
+                    appPolicy = policy
+                    break
+                }
+            }
+            if appPolicy == nil, let canonical {
+                appPolicy = lockedRule(forCanonical: canonical)?.injectionPolicy
+            }
         }
         lock.unlock()
         return AppInjectionPolicyStore.resolve(global: global, appPolicy: appPolicy, bundleID: bundleID)
+    }
+
+    private static func extractHost(fromURLString raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return host
+        }
+        if let host = URL(string: "https://\(trimmed)")?.host, !host.isEmpty {
+            return host
+        }
+        return nil
     }
 
     /// Legacy compatibility projection of disabled bundle IDs.
@@ -808,6 +1268,49 @@ public final class AppRuleStore {
     }
 
     // MARK: - Mutations
+
+    /// Inserts or updates a context rule. Rejects empty rules (no `bundleID`, `urlPattern`, or
+    /// `windowTitlePattern`), rules targeting DevType's own bundle ID, and rules with invalid
+    /// `regex:` window-title syntax.
+    @discardableResult
+    public func upsertContextRule(_ contextRule: AppContextRule) -> Bool {
+        let clean = contextRule.sanitized()
+        guard !clean.isEmpty else { return false }
+        if let bundleID = clean.bundleID, isSelfBundleIdentifier(bundleID) {
+            return false
+        }
+        if let titlePattern = clean.windowTitlePattern,
+           case .failure = Self.validateWindowTitlePattern(titlePattern) {
+            return false
+        }
+        persistSynchronized { doc in
+            if let existingIndex = doc.contextRules.firstIndex(where: { $0.id == clean.id }) {
+                doc.contextRules[existingIndex] = clean
+            } else {
+                doc.contextRules.append(clean)
+            }
+        }
+        return true
+    }
+
+    public func removeContextRule(id: UUID) {
+        persistSynchronized { doc in
+            doc.contextRules.removeAll { $0.id == id }
+        }
+    }
+
+    /// Reorders a stored context rule from `fromIndex` to `toIndex`.
+    public func moveContextRule(fromIndex: Int, toIndex: Int) {
+        persistSynchronized { doc in
+            guard doc.contextRules.indices.contains(fromIndex),
+                  doc.contextRules.indices.contains(toIndex),
+                  fromIndex != toIndex else {
+                return
+            }
+            let item = doc.contextRules.remove(at: fromIndex)
+            doc.contextRules.insert(item, at: toIndex)
+        }
+    }
 
     public func setFilterMode(_ mode: AppFilterMode) {
         persistSynchronized { doc in
@@ -1233,11 +1736,20 @@ public final class AppRuleStore {
             removeCaseInsensitiveAliases(of: canonical, in: &canonicalRules)
             canonicalRules[canonical] = rawRule.sanitized()
         }
+        let sanitizedContextRules = snapshot.contextRules.compactMap { raw -> AppContextRule? in
+            let clean = raw.sanitized()
+            guard !clean.isEmpty else { return nil }
+            if let bundleID = clean.bundleID, isSelfBundleIdentifier(bundleID, provider: selfProvider) {
+                return nil
+            }
+            return clean
+        }
         return AppRuleSnapshot(
             version: persistenceSchemaVersion,
             filterMode: snapshot.filterMode,
             globalInjectionPolicy: snapshot.globalInjectionPolicy.sanitized(),
-            rules: canonicalRules
+            rules: canonicalRules,
+            contextRules: sanitizedContextRules
         )
     }
 
@@ -1290,11 +1802,16 @@ public final class AppRuleStore {
             removeCaseInsensitiveAliases(of: canonical, in: &canonicalRules)
             canonicalRules[canonical] = rawRule.sanitized()
         }
+        let sanitizedContextRules = decoded.contextRules.compactMap { raw -> AppContextRule? in
+            let clean = raw.sanitized()
+            return clean.isEmpty ? nil : clean
+        }
         return AppRuleSnapshot(
             version: persistenceSchemaVersion,
             filterMode: decoded.filterMode,
             globalInjectionPolicy: decoded.globalInjectionPolicy.sanitized(),
-            rules: canonicalRules
+            rules: canonicalRules,
+            contextRules: sanitizedContextRules
         )
     }
 

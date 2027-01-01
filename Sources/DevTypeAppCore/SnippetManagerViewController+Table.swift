@@ -765,21 +765,36 @@ extension SnippetManagerViewController {
         case .group(let id):
             if let group = groupTree.group(for: id) {
                 let subtreeCount = groupTree.totalSnippetCount(inSubtreeOf: group.id)
-                let badgeSymbol: String? = group.isReadOnly ? "lock.fill" : nil
-                let badgeToolTip: String? = group.isReadOnly
-                    ? loc.s("mount.badge.readOnly.tooltip", group.mountDisplayName ?? group.name)
-                    : nil
+                let resolvedRules = groupTree.resolvedRules(for: group.id)
+                let effectiveEnabled = resolvedRules?.effectiveEnabled ?? group.enabled
+                let isOverridingParentScope = resolvedRules?.isOverridingParentScope ?? false
+                let badgeSymbol: String?
+                let badgeTint: NSColor
+                let badgeToolTip: String?
+                if group.isReadOnly {
+                    badgeSymbol = "lock.fill"
+                    badgeTint = DevTypeTheme.textTertiary
+                    badgeToolTip = loc.s("mount.badge.readOnly.tooltip", group.mountDisplayName ?? group.name)
+                } else if isOverridingParentScope {
+                    badgeSymbol = "scope"
+                    badgeTint = DevTypeTheme.statusOrange
+                    badgeToolTip = loc.s("manager.group.overrideScope.tooltip")
+                } else {
+                    badgeSymbol = nil
+                    badgeTint = DevTypeTheme.textTertiary
+                    badgeToolTip = nil
+                }
                 row.configure(
                     symbol: group.symbol,
                     name: group.name,
                     count: subtreeCount,
                     tint: DevTypeTheme.tint(forGroupColorHex: group.colorHex),
-                    enabled: group.enabled,
+                    enabled: effectiveEnabled,
                     badgeSymbol: badgeSymbol,
-                    badgeTint: DevTypeTheme.textTertiary,
+                    badgeTint: badgeTint,
                     badgeToolTip: badgeToolTip,
                     accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
-                        for: .group(name: group.name, count: subtreeCount, enabled: group.enabled),
+                        for: .group(name: group.name, count: subtreeCount, enabled: effectiveEnabled),
                         localization: loc
                     ),
                     customActions: groupAccessibilityCustomActions(for: group.id)
@@ -801,7 +816,8 @@ extension SnippetManagerViewController {
                         role: .row,
                         label: state.record.displayName,
                         value: detail
-                    )
+                    ),
+                    customActions: unavailableMountAccessibilityCustomActions(for: state)
                 )
             }
         case .tag(let name):

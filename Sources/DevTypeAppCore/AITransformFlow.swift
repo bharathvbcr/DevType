@@ -19,7 +19,7 @@ enum AITransformFlow {
         frontmostContext: EventTapEngine.FrontmostContext = EventTapEngine.shared.frontmostContext,
         isSecureInputActive: Bool = AXContextChecker.isSecureEventInputEnabledLive()
     ) -> AIWritingContext? {
-        let allowedBrowserURL: String? = (frontmostContext.isMuted || isSecureInputActive)
+        let allowedBrowserURL: String? = (frontmostContext.isMutedOrUndetermined || isSecureInputActive)
             ? nil
             : frontmostContext.browserURL
         let context = AIWritingContext(
@@ -126,11 +126,49 @@ enum AITransformFlow {
         }
     }
 
+    /// Outcome of binding a selection's owning PID to a live `NSRunningApplication`.
+    enum ResolvedTargetApp {
+        case app(NSRunningApplication?)
+        case missingProcess
+    }
+
+    /// Resolves the delivery target app from an explicit `selectionPID` when present.
+    ///
+    /// When `selectionPID` is non-nil, this never falls back to `fallbackApp` if the owning
+    /// process is gone or terminated — doing so would redirect delivery to whatever app took
+    /// focus during async selection or availability waits.
+    static func resolveDeliveryTarget(
+        selectionPID: pid_t?,
+        fallbackApp: NSRunningApplication?,
+        resolveRunningApp: (pid_t) -> NSRunningApplication? = { NSRunningApplication(processIdentifier: $0) }
+    ) -> ResolvedTargetApp {
+        guard let selectionPID else {
+            return .app(fallbackApp)
+        }
+        guard selectionPID > 0, let app = resolveRunningApp(selectionPID), !app.isTerminated else {
+            return .missingProcess
+        }
+        return .app(app)
+    }
+
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        isOwnProcess: @escaping (NSRunningApplication?) -> Bool = {
+            SourceAppDelivery.entryUnavailability(sourceApp: $0) == .ownProcess
+        },
+        readLiveSelection: ((@escaping (SelectionReader.Outcome) -> Void) -> Void)? = nil,
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
+        modelAvailability: @escaping () -> AIModelAvailability = { AITextTransformSupport.availability },
+        probeModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
+            await AITransformRouter.shared.refreshedAvailability(
+                interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+            )
+        },
+        resolveRunningApp: @escaping (pid_t) -> NSRunningApplication? = {
+            NSRunningApplication(processIdentifier: $0)
+        },
         onSnippetUsed: ((UUID) -> Void)? = nil,
         onInject: @escaping Inject
     ) {
@@ -149,8 +187,7 @@ enum AITransformFlow {
         hotkeyReadGeneration &+= 1
         let generation = hotkeyReadGeneration
         let frontmostApp = NSWorkspace.shared.frontmostApplication
-        if SourceAppDelivery.entryUnavailability(sourceApp: frontmostApp)
-            == .ownProcess {
+        if isOwnProcess(frontmostApp) {
             softAlert(
                 title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
                 message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
@@ -164,8 +201,9 @@ enum AITransformFlow {
             _ source: SelectionReader.Source,
             _ replacing: SelectionReplacement?,
             _ writingContext: AIWritingContext?,
+            _ targetApp: NSRunningApplication?,
             _ sourceBundleID: String?
-        ) -> Void = { inputText, source, replacing, writingContext, sourceBundleID in
+        ) -> Void = { inputText, source, replacing, writingContext, targetApp, sourceBundleID in
             let presentPicker: @MainActor (AIModelAvailability, AppIntentContext) -> Void = { availability, intentContext in
                 guard generation == hotkeyReadGeneration else { return }
                 let modelUnavailable: AIModelAvailability.Reason?
@@ -187,19 +225,21 @@ enum AITransformFlow {
                 AIActionPanel.present(
                     input: inputText,
                     source: source,
+                    sourceApp: targetApp,
                     sourceAppBundleID: sourceBundleID,
                     loc: loc,
                     modelUnavailable: modelUnavailable,
                     intentContext: intentContext
                 ) { picked, sourceApp in
+                    let deliveryApp = targetApp ?? sourceApp
                     // `picked.customInstructions` is the whole contract of a `.custom` pick — the
                     // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
                     // argument was hard-coded `nil`) ran the model on nothing.
                     resolvePromptAndRun(
                         input: inputText,
                         picked: picked,
-                        sourceApp: sourceApp,
-                        sourceAppBundleID: sourceBundleID ?? sourceApp?.bundleIdentifier,
+                        sourceApp: deliveryApp,
+                        sourceAppBundleID: sourceBundleID ?? deliveryApp?.bundleIdentifier,
                         forcePreview: forcesPreview(picked: picked, source: source),
                         replacing: replacing,
                         writingContext: writingContext,
@@ -214,8 +254,8 @@ enum AITransformFlow {
                 }
             }
 
-            let syncAvailability = AITextTransformSupport.availability
-            let syncIntent = resolveIntentContextSyncIfPossible(for: frontmostApp)
+            let syncAvailability = modelAvailability()
+            let syncIntent = resolveIntentContextSyncIfPossible(for: targetApp)
             if case .available = syncAvailability, let syncIntent {
                 MainActor.assumeIsolated {
                     presentPicker(.available, syncIntent)
@@ -227,15 +267,13 @@ enum AITransformFlow {
                 if case .available = syncAvailability {
                     liveAvailability = .available
                 } else {
-                    liveAvailability = await AITransformRouter.shared.refreshedAvailability(
-                        interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
-                    )
+                    liveAvailability = await probeModelAvailability()
                 }
                 let intentContext: AppIntentContext
                 if let syncIntent {
                     intentContext = syncIntent
                 } else {
-                    intentContext = await resolveIntentContext(for: frontmostApp)
+                    intentContext = await resolveIntentContext(for: targetApp)
                 }
                 presentPicker(liveAvailability, intentContext)
             }
@@ -251,16 +289,41 @@ enum AITransformFlow {
         // The read runs off main and can take its whole budget. Blocking main used to serialize
         // presses for free; now only the latest press may act on its result, so a second press
         // during the read cannot stack a second picker (or a stale alert) behind the first.
-        SelectionReader.readSelectionForExplicitAIAction { outcome in
+        let handleOutcome: (SelectionReader.Outcome) -> Void = { outcome in
             guard generation == hotkeyReadGeneration else { return }
             switch outcome {
             case .selection(let resolved):
+                let targetApp: NSRunningApplication?
+                switch resolveDeliveryTarget(
+                    selectionPID: resolved.sourcePID,
+                    fallbackApp: frontmostApp,
+                    resolveRunningApp: resolveRunningApp
+                ) {
+                case .app(let app):
+                    if isOwnProcess(app) {
+                        softAlert(
+                            title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
+                            message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    targetApp = app
+                case .missingProcess:
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: loc.s("voice.error.targetChanged"),
+                        loc: loc
+                    )
+                    return
+                }
                 presentWithContext(
                     resolved.text,
                     resolved.source,
                     resolved.replacement,
                     currentWritingContext(caretContext: nil),
-                    resolved.bundleID ?? frontmostApp?.bundleIdentifier
+                    targetApp,
+                    resolved.bundleID ?? targetApp?.bundleIdentifier
                 )
             // An empty selection is a failure like any other. The text around the caret must
             // not stand in for one: nothing marks it for replacement, so the result would be
@@ -271,6 +334,13 @@ enum AITransformFlow {
                     message: failure.message(loc: loc),
                     loc: loc
                 )
+            }
+        }
+        if let readLiveSelection {
+            readLiveSelection(handleOutcome)
+        } else {
+            SelectionReader.readSelectionForExplicitAIAction { outcome in
+                handleOutcome(outcome)
             }
         }
     }
@@ -287,7 +357,7 @@ enum AITransformFlow {
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
-        isOwnProcess: (NSRunningApplication?) -> Bool = {
+        isOwnProcess: @escaping (NSRunningApplication?) -> Bool = {
             SourceAppDelivery.entryUnavailability(sourceApp: $0) == .ownProcess
         },
         readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void = {
@@ -299,6 +369,9 @@ enum AITransformFlow {
             await AITransformRouter.shared.refreshedAvailability(
                 interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
             )
+        },
+        resolveRunningApp: @escaping (pid_t) -> NSRunningApplication? = {
+            NSRunningApplication(processIdentifier: $0)
         },
         onSnippetUsed: ((UUID) -> Void)? = nil,
         runStep: PromptRunStep? = nil,
@@ -357,13 +430,38 @@ enum AITransformFlow {
                     return
                 }
 
-                withIntentContext(for: frontmostApp, provided: nil) { intentContext in
+                let targetApp: NSRunningApplication?
+                switch resolveDeliveryTarget(
+                    selectionPID: selection.sourcePID,
+                    fallbackApp: frontmostApp,
+                    resolveRunningApp: resolveRunningApp
+                ) {
+                case .app(let app):
+                    if isOwnProcess(app) {
+                        softAlert(
+                            title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
+                            message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    targetApp = app
+                case .missingProcess:
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: loc.s("voice.error.targetChanged"),
+                        loc: loc
+                    )
+                    return
+                }
+
+                withIntentContext(for: targetApp, provided: nil) { intentContext in
                     guard generation == hotkeyReadGeneration else { return }
                     resolvePromptAndRun(
                         input: selection.text,
                         picked: picked,
-                        sourceApp: frontmostApp,
-                        sourceAppBundleID: selection.bundleID ?? frontmostApp?.bundleIdentifier,
+                        sourceApp: targetApp,
+                        sourceAppBundleID: selection.bundleID ?? targetApp?.bundleIdentifier,
                         forcePreview: forcesPreview(picked: picked, source: selection.source),
                         replacing: selection.replacement,
                         writingContext: currentWritingContext(caretContext: nil),
@@ -608,7 +706,7 @@ enum AITransformFlow {
         selectionSource: SnippetSelectionSource,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
-        isOwnProcess: (NSRunningApplication?) -> Bool = {
+        isOwnProcess: @escaping (NSRunningApplication?) -> Bool = {
             SourceAppDelivery.entryUnavailability(sourceApp: $0) == .ownProcess
         },
         readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void = {
@@ -620,6 +718,12 @@ enum AITransformFlow {
             await AITransformRouter.shared.refreshedAvailability(
                 interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
             )
+        },
+        resolveRunningApp: @escaping (pid_t) -> NSRunningApplication? = {
+            NSRunningApplication(processIdentifier: $0)
+        },
+        frontmostPID: @escaping () -> pid_t? = {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
         },
         runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
@@ -714,11 +818,39 @@ enum AITransformFlow {
                 }
             }
 
+            let executeResolvingTarget: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, fallbackApp in
+                let targetApp: NSRunningApplication?
+                switch resolveDeliveryTarget(
+                    selectionPID: resolved.sourcePID,
+                    fallbackApp: fallbackApp,
+                    resolveRunningApp: resolveRunningApp
+                ) {
+                case .app(let app):
+                    if isOwnProcess(app) {
+                        softAlert(
+                            title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
+                            message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    targetApp = app
+                case .missingProcess:
+                    softAlert(
+                        title: loc.s("ai.alert.failed.title"),
+                        message: loc.s("voice.error.targetChanged"),
+                        loc: loc
+                    )
+                    return
+                }
+                execute(resolved, targetApp)
+            }
+
             switch selectionSource {
             case .captured(let outcome):
                 switch outcome {
                 case .selection(let resolved):
-                    execute(resolved, sourceApp)
+                    executeResolvingTarget(resolved, sourceApp)
                 case .failure(.noFocusedElement), .failure(.selectionAttributeUnsupported):
                     guard let sourceApp else {
                         let failure = outcome.failure ?? .noFocusedElement
@@ -734,6 +866,7 @@ enum AITransformFlow {
                         sourceApp: sourceApp,
                         generation: generation,
                         loc: loc,
+                        frontmostPID: frontmostPID,
                         readLiveSelection: readLiveSelection,
                         onResolved: execute
                     )
@@ -751,7 +884,7 @@ enum AITransformFlow {
                     guard snippetReadGeneration == generation else { return }
                     switch outcome {
                     case .selection(let resolved):
-                        execute(resolved, liveTargetApp)
+                        executeResolvingTarget(resolved, liveTargetApp)
                     case .failure(let failure):
                         softAlert(
                             title: failure.title(loc: loc),
@@ -780,12 +913,13 @@ enum AITransformFlow {
         generation: UInt64,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls,
         loc: LocalizationManager,
+        frontmostPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
         readLiveSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void,
         onResolved: @escaping (SelectionReader.Result, NSRunningApplication?) -> Void
     ) {
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            frontmostPID: frontmostPID(),
             sourceTerminated: sourceApp.isTerminated,
             remainingPolls: remainingPolls
         ) {
@@ -799,6 +933,7 @@ enum AITransformFlow {
                     generation: generation,
                     remainingPolls: nextRemainingPolls,
                     loc: loc,
+                    frontmostPID: frontmostPID,
                     readLiveSelection: readLiveSelection,
                     onResolved: onResolved
                 )
@@ -809,6 +944,15 @@ enum AITransformFlow {
                 guard snippetReadGeneration == generation else { return }
                 switch outcome {
                 case .selection(let resolved):
+                    if let resolvedPID = resolved.sourcePID,
+                       resolvedPID != sourceApp.processIdentifier {
+                        softAlert(
+                            title: loc.s("ai.alert.failed.title"),
+                            message: loc.s("voice.error.targetChanged"),
+                            loc: loc
+                        )
+                        return
+                    }
                     onResolved(resolved, sourceApp)
                 case .failure(let failure):
                     softAlert(

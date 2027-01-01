@@ -554,6 +554,24 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(blankCompiled.plainText, "Dear , welcome ! Ref: ")
     }
 
+    func testFillDateIsAskedForAndReplacedWithItsRunFormatting() {
+        let bold = NSFont.boldSystemFont(ofSize: 14)
+        let template = NSMutableAttributedString(string: "Due ")
+        template.append(NSAttributedString(
+            string: "%filldate:name=Due:format=yyyy-MM-dd HH:mm:default=+7d%",
+            attributes: [.font: bold]
+        ))
+
+        let probe = RTFDRichTextCompiler.compile(attributedString: template)
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(probe.fillFields.map(\.kind), [.date(format: "yyyy-MM-dd HH:mm")])
+
+        let output = RTFDRichTextCompiler.compile(attributedString: template, fillValues: [0: "2026-04-01 09:15"])
+        XCTAssertFalse(output.needsFillIn)
+        XCTAssertEqual(output.plainText, "Due 2026-04-01 09:15")
+        XCTAssertEqual(output.attributedString.attribute(.font, at: 6, effectiveRange: nil) as? NSFont, bold)
+    }
+
     func testCompilerRefusesUntilEveryFieldHasASubmittedValue() {
         let doc = NSAttributedString(
             string: "Dear %filltext:name=Client% (%filltext:name=Role:default=Owner%)"
@@ -961,5 +979,254 @@ final class RTFDRichTextTests: XCTestCase {
             environment: MacroEnvironment(counters: counters)
         )
         XCTAssertEqual(counters.value(for: "n"), 2)
+    }
+
+    // MARK: - Shared MacroParser Located Tokens & Block Formatting
+
+    func testParseLocatedTracksExactUTF16RangesAcrossEmojiEscapesAndAttachments() {
+        let attachmentScalar = String(UnicodeScalar(NSTextAttachment.character)!)
+        let content = "🚀 \(attachmentScalar) 100%% %filltext:name=Client% %@+1D%%Y"
+        let located = MacroParser.parseLocated(content)
+
+        XCTAssertEqual(located.map(\.token), MacroParser.parse(content))
+
+        let ns = content as NSString
+        // Verify tokens cover the full string contiguously in UTF-16 order.
+        var expectedLocation = 0
+        for item in located {
+            XCTAssertEqual(item.range.location, expectedLocation)
+            XCTAssertGreaterThan(item.range.length, 0)
+            XCTAssertLessThanOrEqual(item.range.location + item.range.length, ns.length)
+            expectedLocation = item.range.location + item.range.length
+        }
+        XCTAssertEqual(expectedLocation, ns.length)
+
+        // Verify the U+FFFC attachment scalar stays inside a passthrough literal token
+        // and the filltext + date offset tokens match their exact substrings.
+        let fillItem = located.first {
+            if case .fillText = $0.token { return true }
+            return false
+        }
+        XCTAssertEqual(fillItem.map { ns.substring(with: $0.range) }, "%filltext:name=Client%")
+
+        let dateOffsetItem = located.first {
+            if case .dateOffset = $0.token { return true }
+            return false
+        }
+        XCTAssertEqual(dateOffsetItem.map { ns.substring(with: $0.range) }, "%@+1D%")
+
+        let hasAttachmentLiteral = located.contains {
+            if case .text(let value) = $0.token {
+                return value.contains(attachmentScalar)
+            }
+            return false
+        }
+        XCTAssertTrue(hasAttachmentLiteral)
+    }
+
+    func testRTFDCompilePreservesStylesLinksAndAttachmentsInsideFillpart() throws {
+        let png = try makePNGData()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        let italicFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 13), toHaveTrait: .italicFontMask)
+        let linkURL = try XCTUnwrap(URL(string: "https://example.com/docs"))
+
+        let doc = NSMutableAttributedString(string: "Header ")
+        doc.append(NSAttributedString(string: "%fillpart:name=Include Banner:default=yes%"))
+        doc.append(NSAttributedString(string: "Bold ", attributes: [.font: boldFont]))
+        doc.append(NSAttributedString(string: "Docs", attributes: [.link: linkURL]))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: png)))
+        doc.append(NSAttributedString(string: " Tail", attributes: [.font: italicFont]))
+        doc.append(NSAttributedString(string: "%fillpartend%"))
+
+        let included = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "yes"])
+        XCTAssertNil(included.failure)
+        XCTAssertEqual(included.plainText, "Header Bold Docs Tail")
+        XCTAssertEqual(countAttachments(in: included.attributedString), 1)
+
+        let nsIncluded = included.attributedString.string as NSString
+        let boldLoc = nsIncluded.range(of: "Bold").location
+        XCTAssertNotEqual(boldLoc, NSNotFound)
+        let renderedBoldFont = included.attributedString.attribute(.font, at: boldLoc, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(renderedBoldFont?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+
+        let linkLoc = nsIncluded.range(of: "Docs").location
+        XCTAssertNotEqual(linkLoc, NSNotFound)
+        let renderedLink = included.attributedString.attribute(.link, at: linkLoc, effectiveRange: nil) as? URL
+        XCTAssertEqual(renderedLink, linkURL)
+
+        let excluded = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "no"])
+        XCTAssertNil(excluded.failure)
+        XCTAssertEqual(excluded.plainText, "Header ")
+        XCTAssertEqual(countAttachments(in: excluded.attributedString), 0)
+    }
+
+    func testRTFDCompilePreservesStylesLinksAndAttachmentsInsideFillcondAndFillbranch() throws {
+        let png = try makePNGData()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        let italicFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 13), toHaveTrait: .italicFontMask)
+        let linkURL = try XCTUnwrap(URL(string: "https://example.com/pro"))
+
+        let doc = NSMutableAttributedString(string: "Plan: ")
+        doc.append(NSAttributedString(string: "%fillcond:name=Tier:Pro:Free%"))
+        doc.append(NSAttributedString(string: "%fillbranch:Pro%"))
+        doc.append(NSAttributedString(string: "Priority ", attributes: [.font: boldFont]))
+        doc.append(NSAttributedString(string: "Portal", attributes: [.link: linkURL]))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: png)))
+        doc.append(NSAttributedString(string: "%fillbranch:Free%"))
+        doc.append(NSAttributedString(string: "Community", attributes: [.font: italicFont]))
+        doc.append(NSAttributedString(string: "%fillcondend%"))
+
+        let pro = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Pro"])
+        XCTAssertNil(pro.failure)
+        XCTAssertEqual(pro.plainText, "Plan: Priority Portal")
+        XCTAssertEqual(countAttachments(in: pro.attributedString), 1)
+        let proNS = pro.attributedString.string as NSString
+        let portalLoc = proNS.range(of: "Portal").location
+        XCTAssertEqual(pro.attributedString.attribute(.link, at: portalLoc, effectiveRange: nil) as? URL, linkURL)
+
+        let free = RTFDRichTextCompiler.compile(attributedString: doc, fillValues: [0: "Free"])
+        XCTAssertNil(free.failure)
+        XCTAssertEqual(free.plainText, "Plan: Community")
+        XCTAssertEqual(countAttachments(in: free.attributedString), 0)
+        let freeNS = free.attributedString.string as NSString
+        let communityLoc = freeNS.range(of: "Community").location
+        let renderedItalic = free.attributedString.attribute(.font, at: communityLoc, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(renderedItalic?.fontDescriptor.symbolicTraits.contains(.italic) == true)
+    }
+
+    func testRTFDCompilePreservesStylesLinksAndAttachmentsInsideCaseBlocks() throws {
+        let png = try makePNGData()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        let italicFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 13), toHaveTrait: .italicFontMask)
+        let linkURL = try XCTUnwrap(URL(string: "https://example.com/case"))
+
+        let doc = NSMutableAttributedString(string: "%case:upper%")
+        doc.append(NSAttributedString(string: "hello ", attributes: [.font: boldFont]))
+        doc.append(NSAttributedString(string: "world", attributes: [.link: linkURL]))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: png)))
+        doc.append(NSAttributedString(string: "!", attributes: [.font: italicFont]))
+        doc.append(NSAttributedString(string: "%caseend%"))
+
+        let compiled = RTFDRichTextCompiler.compile(attributedString: doc)
+        XCTAssertNil(compiled.failure)
+        XCTAssertEqual(compiled.plainText, "HELLO WORLD!")
+        XCTAssertEqual(countAttachments(in: compiled.attributedString), 1)
+
+        let ns = compiled.attributedString.string as NSString
+        let helloLoc = ns.range(of: "HELLO").location
+        let renderedBold = compiled.attributedString.attribute(.font, at: helloLoc, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(renderedBold?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+
+        let worldLoc = ns.range(of: "WORLD").location
+        XCTAssertEqual(compiled.attributedString.attribute(.link, at: worldLoc, effectiveRange: nil) as? URL, linkURL)
+    }
+
+    func testRTFDFillFieldsParityWithMacroParserAcrossBlocksAndAttachments() throws {
+        let png = try makePNGData()
+        let doc = NSMutableAttributedString(string: "Hi %filltext:name=Name% ")
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: png)))
+        doc.append(NSAttributedString(string: " %fillpart:name=Details:default=yes%%fillpopup:name=Tier:Pro:Free%%fillpartend%"))
+
+        let rtfdFields = RTFDRichTextCompiler.fillFields(in: doc)
+        let parserFields = MacroParser.fillFields(in: MacroParser.parse(doc.string))
+        XCTAssertEqual(rtfdFields, parserFields)
+    }
+
+    func testRTFDNestedPercentAndMustacheSnippetsPreserveFormattingAttachmentsAndLinkedFillFields() throws {
+        let png = try makePNGData()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        let linkURL = try XCTUnwrap(URL(string: "https://example.com/sig"))
+
+        let child = NSMutableAttributedString()
+        child.append(NSAttributedString(string: "Signed ", attributes: [.font: boldFont]))
+        child.append(NSAttributedString(string: "%filltext:name=Client%", attributes: [.link: linkURL]))
+        child.append(NSAttributedString(attachment: makeImageAttachment(pngData: png)))
+
+        let parent = NSMutableAttributedString(string: "For %filltext:name=Client%: %snippet:;child% / {{snippet:;child}}")
+        let richLookup: (String) -> NSAttributedString? = { trigger in
+            trigger == ";child" ? child : nil
+        }
+
+        let fields = RTFDRichTextCompiler.fillFields(in: parent, richLookup: richLookup)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(fields.first?.name, "Client")
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: parent,
+            fillValues: [0: "Acme"],
+            richLookup: richLookup
+        )
+        XCTAssertNil(compiled.failure)
+        XCTAssertEqual(compiled.plainText, "For Acme: Signed Acme / Signed Acme")
+        XCTAssertEqual(countAttachments(in: compiled.attributedString), 2)
+
+        let ns = compiled.attributedString.string as NSString
+        let signedLoc = ns.range(of: "Signed").location
+        let renderedBold = compiled.attributedString.attribute(.font, at: signedLoc, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(renderedBold?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+
+        let acmeRange = ns.range(of: "Acme", options: .backwards)
+        XCTAssertNotEqual(acmeRange.location, NSNotFound)
+        XCTAssertEqual(
+            compiled.attributedString.attribute(.link, at: acmeRange.location, effectiveRange: nil) as? URL,
+            linkURL
+        )
+    }
+
+    func testRTFDNestedExpansionEnforcesAttachmentAndBudgetLimits() throws {
+        let png = try makePNGData()
+        let childWithAttachment = NSAttributedString(attachment: makeImageAttachment(pngData: png))
+        let excessiveRefs = Array(repeating: "%snippet:;img%", count: RichTextDocumentStore.maximumAttachmentCount + 1)
+            .joined(separator: " ")
+        let doc = NSAttributedString(string: excessiveRefs)
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            richLookup: { $0 == ";img" ? childWithAttachment : nil }
+        )
+        XCTAssertNil(compiled.failure)
+        XCTAssertEqual(countAttachments(in: compiled.attributedString), RichTextDocumentStore.maximumAttachmentCount)
+        XCTAssertTrue(compiled.plainText.contains("%snippet:;img%"))
+
+        // Cyclic rich snippet references stop cleanly under depth/budget limits.
+        let cycle = NSAttributedString(string: "loop %snippet:;self%")
+        let cyclicCompiled = RTFDRichTextCompiler.compile(
+            attributedString: cycle,
+            richLookup: { $0 == ";self" ? cycle : nil }
+        )
+        XCTAssertNil(cyclicCompiled.failure)
+        XCTAssertTrue(cyclicCompiled.plainText.hasPrefix("loop "))
+    }
+
+    func testNestedSnippetResolverRichLookupLoadsRTFDSnippetsFromStore() throws {
+        let dir = try makeTempDir("rich-lookup")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData()
+        let richDoc = makeStyledDocumentWithAttachment(prefix: "Rich ", suffix: " End", pngData: png)
+        let rtfdPath = try store.save(attributedString: richDoc)
+
+        let richSnippet = SnippetModel(
+            title: "Rich Child",
+            triggerKeyword: ";richchild",
+            replacementText: "Rich  End",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: rtfdPath
+        )
+        let plainSnippet = SnippetModel(
+            title: "Plain Child",
+            triggerKeyword: ";plainchild",
+            replacementText: "Plain body",
+            isPlainText: true
+        )
+
+        let resolver = NestedSnippetResolver(snippets: [richSnippet, plainSnippet])
+        let richLookup = resolver.richLookup(using: store)
+
+        let loadedRich = try XCTUnwrap(richLookup(";richchild"))
+        XCTAssertEqual(RTFDRichTextCompiler.plainTextFallback(from: loadedRich), "Rich  End")
+        XCTAssertEqual(countAttachments(in: loadedRich), 1)
+        XCTAssertNil(richLookup(";plainchild"))
+        XCTAssertNil(richLookup(";missing"))
     }
 }

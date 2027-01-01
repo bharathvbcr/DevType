@@ -363,9 +363,10 @@ public enum SnippetSearch {
         let tree = SnippetGroupTree(groups: groups)
         var entries: [SnippetSearchIndex.Entry] = []
         for group in groups {
+            let effectiveGroupEnabled = tree.resolvedRules(for: group.id)?.effectiveEnabled ?? group.enabled
             let groupFolded = FoldedText.fold(group.name, locale: locale)
             for snippet in group.snippets {
-                if !includeDisabled && !(snippet.enabled && group.enabled) { continue }
+                if !includeDisabled && !(snippet.enabled && effectiveGroupEnabled) { continue }
 
                 let resolvedTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
                 let effectiveList = resolvedTriggers.isEmpty
@@ -382,7 +383,7 @@ public enum SnippetSearch {
                     snippet: snippet,
                     groupID: group.id,
                     groupName: group.name,
-                    groupEnabled: group.enabled,
+                    groupEnabled: effectiveGroupEnabled,
                     effectiveTrigger: primary.effectiveTrigger,
                     trigger: primary.trigger,
                     bareTrigger: primary.bareTrigger,

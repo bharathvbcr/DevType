@@ -22,6 +22,13 @@
 "fillin.builder.type.popup" = "Popup";
 "fillin.builder.type.part" = "Section";
 "fillin.builder.type.conditional" = "Conditional";
+"fillin.builder.type.date" = "Date";
+"fillin.builder.dateFormat" = "Date Format";
+"fillin.builder.dateFormat.custom" = "Custom Pattern";
+"fillin.builder.dateFormat.placeholder" = "Preset (e.g. iso, long) or pattern (e.g. yyyy-MM-dd HH:mm)";
+"fillin.builder.dateDefault" = "Default Date or Offset";
+"fillin.builder.dateDefault.placeholder" = "Optional (e.g. +7d, -1M, 2026-06-15)";
+"fillin.builder.dateDefault.unreadable" = "This default is not a date or an offset, so the picker opens on today.";
 "fillin.builder.name" = "Field Name";
 "fillin.builder.name.placeholder" = "e.g. Recipient Name";
 "fillin.builder.default" = "Default Value";
@@ -211,6 +218,7 @@
 "macro.fillarea.detail" = "Asks for a multi-line block of text before the snippet expands.";
 "macro.fillpopup.detail" = "Offers a menu of choices; the default option is pre-selected.";
 "macro.fillpart.detail" = "Wraps a section that can be switched off in the fill-in panel.";
+"macro.filldate.detail" = "Opens a date picker and formats the chosen date before the snippet expands.";
 "macro.case.upper" = "Uppercase";
 "macro.case.lower" = "Lowercase";
 "macro.case.title" = "Title Case";
@@ -350,6 +358,8 @@
 "fillin.inspector.area" = "Multiline Area";
 "fillin.inspector.popup" = "Popup Menu";
 "fillin.inspector.part" = "Optional Section";
+"fillin.inspector.date" = "Date Picker";
+"fillin.inspector.dateFormat" = "Date Format";
 "fillin.inspector.name" = "Field Name";
 "fillin.inspector.default" = "Default Value";
 "fillin.inspector.options" = "Options (one per line)";
@@ -376,3 +386,7 @@
 "palette.nav.secrets.detail" = "Open saved passwords, tokens, and keys";
 "palette.command.createSecret" = "Add Secret";
 "palette.command.createSecret.detail" = "Save a password, token, or key in the vault";
+
+/* Inline Trigger Autocomplete */
+"autocomplete.panel.a11y" = "Trigger autocomplete suggestions";
+"autocomplete.panel.hint" = "↑↓ Navigate · %@ Accept · Esc Dismiss";

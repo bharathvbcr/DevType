@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "provider": "anthropic",
+  "model": "claude-3-5-haiku-latest",
+  "sanitized": true,
+  "recordedAt": "2026-12-29T00:00:00Z",
+  "entries": [
+    {
+      "id": "anthropic.proofread.landing-page",
+      "kind": "proofread",
+      "matchSubstring": "thanks for you",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_replay_001\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-haiku-latest\",\"content\":[]}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Thanks for \"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"your help.\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"msg_replay_001\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Thanks for your help.\"}]}"
+    },
+    {
+      "id": "anthropic.pii.email-phone-proofread",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_EMAIL_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_replay_002\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-haiku-latest\",\"content\":[]}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Please contact [[DT_EMAIL_1]] \"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"or call [[DT_PHONE_1]] for billing help.\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"msg_replay_002\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Please contact [[DT_EMAIL_1]] or call [[DT_PHONE_1]] for billing help.\"}]}"
+    },
+    {
+      "id": "anthropic.pii.all-categories",
+      "kind": "proofread",
+      "matchSubstring": "[[DT_GOV_ID_1]]",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_replay_003\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-haiku-latest\",\"content\":[]}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) \"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"msg_replay_003\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Account holder [[DT_EMAIL_1]] (phone [[DT_PHONE_1]]) verified card [[DT_CARD_1]] and tax ID [[DT_GOV_ID_1]].\"}]}"
+    },
+    {
+      "id": "anthropic.default.fallback",
+      "kind": "proofread",
+      "matchSubstring": "",
+      "statusCode": 200,
+      "contentType": "text/event-stream",
+      "sseChunks": [
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_replay_004\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-haiku-latest\",\"content\":[]}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The quick brown fox \"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"jumps over the lazy dog.\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+      ],
+      "nonStreamingBody": "{\"id\":\"msg_replay_004\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The quick brown fox jumps over the lazy dog.\"}]}"
+    }
+  ]
+}

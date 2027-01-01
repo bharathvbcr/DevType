@@ -30,6 +30,7 @@ SUITE_TO_TEST_FILTER: dict[str, str] = {
     "AppRulePacingBenchmarkTests": "AppRulePacingBenchmarkTests",
     "AuditBenchmarkTests": "AuditBenchmarkTests",
     "BrowserAXURLBenchmarkTests": "BrowserAXURLBenchmarkTests",
+    "CloudAITransformBenchmarkTests": "CloudAITransformBenchmarkTests",
     "DeadKeyTapBenchmarkTests": "DeadKeyTapBenchmarkTests",
     "ExpansionHotPathBenchmarkTests": "ExpansionHotPathBenchmarkTests",
     "FillInMacroBenchmarkTests": "FillInMacroBenchmarkTests",

@@ -71,12 +71,15 @@ extension AppDelegate {
             case .conflicts(let versions):
                 activityIssue = .conflicts
                 affectedCount = versions.count
+            case .mountedConflicts(let mounts):
+                activityIssue = .conflicts
+                affectedCount = mounts.reduce(0) { $0 + $1.versionCount }
             }
             ActivityHistoryStore.publish(
                 .libraryIssue(activityIssue, affectedCount: affectedCount)
             )
             // Only a hard read block interrupts at launch; save failures,
-            // backup warnings, and iCloud conflicts ride the non-modal banner.
+            // backup warnings, and sync conflicts ride the non-modal banner.
             switch condition {
             case .readBlocked, .corrupted, .emptyFile:
                 guard !self.libraryAlertShown else { return }
@@ -86,7 +89,7 @@ extension AppDelegate {
                 DispatchQueue.main.async {
                     LibraryHealthPresenter.present(condition, window: nil)
                 }
-            case .saveFailed, .backupFailed, .conflicts:
+            case .saveFailed, .backupFailed, .conflicts, .mountedConflicts:
                 break
             }
         }

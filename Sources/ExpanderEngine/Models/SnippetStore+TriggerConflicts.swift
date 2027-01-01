@@ -132,7 +132,10 @@ extension SnippetStore {
             lock.lock()
             let primaryGroups = _cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
-            let mountedGroups = _mountCoordinator?.mountedGroups() ?? []
+            let mountedGroups = Self.secondaryGroups(
+                mountCoordinator: _mountCoordinator,
+                subscriptionManager: _remoteSubscriptionManager
+            )
             var groups = primaryGroups + mountedGroups
 
             guard let location = locate(groups) else { return (.targetUnavailable, nil) }
@@ -283,7 +286,8 @@ extension SnippetStore {
         var all: [Entry] = []
         var nextInstanceIndex = 0
 
-        for group in groups where group.enabled {
+        for group in groups {
+            guard let rules = tree.resolvedRules(for: group.id), rules.effectiveEnabled else { continue }
             for snippet in group.snippets {
                 // Secrets and `.searchOnly` snippets never reach the matcher (`EventTapEngine.snippets`
                 // filters on `isTypedTriggerExpandable`), so they can neither shadow another trigger
@@ -295,34 +299,41 @@ extension SnippetStore {
                           || (!snippet.isSecret && snippet.invocationMode != .searchOnly && snippet.triggerKeyword.isEmpty) else {
                     continue
                 }
-                guard let scope = Self.effectiveScope(of: snippet, in: group) else { continue }
+                guard let scope = Self.effectiveScope(of: snippet, rules: rules) else { continue }
                 let instanceIndex = nextInstanceIndex
                 nextInstanceIndex += 1
 
+                let effectiveCaseSensitive = snippet.resolvedCaseMode(groupCaseMode: rules.effectiveCaseMode).isCaseSensitive
                 let primaryTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
                 if primaryTrigger.isEmpty {
-                    let resolvedMode = snippet.resolvedDelimiterMode(forTrigger: primaryTrigger, in: group)
+                    let resolvedMode = snippet.resolvedDelimiterMode(
+                        forTrigger: primaryTrigger,
+                        policy: rules.effectiveExpansionPolicy
+                    )
                     empties.append(Entry(
                         id: snippet.id,
                         instanceIndex: instanceIndex,
                         groupName: group.name,
                         trigger: primaryTrigger,
                         slot: .primary,
-                        caseSensitive: snippet.isCaseSensitive,
+                        caseSensitive: effectiveCaseSensitive,
                         firesWithoutTerminator: resolvedMode == .immediate,
                         scope: scope
                     ))
                 } else if !snippet.isRegexTrigger {
                     let triggers = Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
                     for (trigger, slot) in triggers {
-                        let resolvedMode = snippet.resolvedDelimiterMode(forTrigger: trigger, in: group)
+                        let resolvedMode = snippet.resolvedDelimiterMode(
+                            forTrigger: trigger,
+                            policy: rules.effectiveExpansionPolicy
+                        )
                         let entry = Entry(
                             id: snippet.id,
                             instanceIndex: instanceIndex,
                             groupName: group.name,
                             trigger: trigger,
                             slot: slot,
-                            caseSensitive: snippet.isCaseSensitive,
+                            caseSensitive: effectiveCaseSensitive,
                             firesWithoutTerminator: resolvedMode == .immediate,
                             scope: scope
                         )
@@ -499,21 +510,27 @@ extension SnippetStore {
         // the matcher altogether, exactly as `triggerConflicts(in:)` skips disabled groups.
         let tree = SnippetGroupTree(groups: groups)
         let targetGroup = groupID.flatMap { id in groups.first { $0.id == id } }
-        if let targetGroup, !targetGroup.enabled { return nil }
-        let candidateGroup = targetGroup ?? groups.first(where: \.enabled) ?? groups.first
+        if let targetGroup, !(tree.resolvedRules(for: targetGroup.id)?.effectiveEnabled ?? targetGroup.enabled) {
+            return nil
+        }
+        let candidateGroup = targetGroup
+            ?? groups.first(where: { tree.resolvedRules(for: $0.id)?.effectiveEnabled ?? $0.enabled })
+            ?? groups.first
+        let candidateRules = candidateGroup.flatMap { tree.resolvedRules(for: $0.id) }
         let candidateGroupName = candidateGroup?.name ?? SnippetDocument.defaultGroupName
         let candidateTrigger = candidateGroup.map {
             tree.effectiveTrigger(for: candidate, in: $0.id)
         } ?? candidate.triggerKeyword
 
-        guard let candidateScope = Self.effectiveScope(of: candidate, in: candidateGroup) else {
+        guard let candidateScope = Self.effectiveScope(of: candidate, rules: candidateRules) else {
             return nil
         }
 
         if candidateTrigger.isEmpty {
             var emptyIDs: [UUID] = []
             var emptyGroups: [String] = []
-            for group in groups where group.enabled {
+            for group in groups {
+                guard let rules = tree.resolvedRules(for: group.id), rules.effectiveEnabled else { continue }
                 for snippet in group.snippets {
                     guard snippet.enabled,
                           snippet.isTypedTriggerExpandable
@@ -522,7 +539,7 @@ extension SnippetStore {
                     }
                     if let excludingID, snippet.id == excludingID { continue }
                     guard snippet.id != candidate.id else { continue }
-                    guard Self.effectiveScope(of: snippet, in: group) != nil else { continue }
+                    guard Self.effectiveScope(of: snippet, rules: rules) != nil else { continue }
                     if tree.effectiveTrigger(for: snippet, in: group.id).isEmpty {
                         emptyIDs.append(snippet.id)
                         emptyGroups.append(group.name)
@@ -551,19 +568,25 @@ extension SnippetStore {
             let scope: EffectiveAppScope
         }
 
+        let candidateCaseSensitive = candidate.resolvedCaseMode(
+            groupCaseMode: candidateRules?.effectiveCaseMode
+        ).isCaseSensitive
         let candidateTriggers: [CandidateRef] = {
             let rawList: [(trigger: String, slot: TriggerSlot)] = candidateGroup.map {
                 Self.conflictTriggers(for: candidate, in: $0.id, tree: tree)
             } ?? Self.conflictTriggersWithoutGroup(for: candidate)
             return rawList.map { entry in
-                let fires = candidate.resolvedDelimiterMode(forTrigger: entry.trigger, in: candidateGroup) == .immediate
+                let fires = candidate.resolvedDelimiterMode(
+                    forTrigger: entry.trigger,
+                    policy: candidateRules?.effectiveExpansionPolicy
+                ) == .immediate
                 return CandidateRef(
                     id: candidate.id,
                     groupName: candidateGroupName,
                     trigger: entry.trigger,
                     slot: entry.slot,
                     lower: entry.trigger.lowercased(),
-                    caseSensitive: candidate.isCaseSensitive,
+                    caseSensitive: candidateCaseSensitive,
                     firesWithoutTerminator: fires,
                     scope: candidateScope
                 )
@@ -572,25 +595,32 @@ extension SnippetStore {
 
         // Collect all active triggers from other enabled snippets in overlapping scopes.
         var otherEntries: [CandidateRef] = []
-        for group in groups where group.enabled {
+        for group in groups {
+            guard let rules = tree.resolvedRules(for: group.id), rules.effectiveEnabled else { continue }
             for snippet in group.snippets {
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                 if let excludingID, snippet.id == excludingID { continue }
                 guard snippet.id != candidate.id else { continue }
                 guard snippet.isRegexTrigger == candidate.isRegexTrigger else { continue }
-                guard let existingScope = Self.effectiveScope(of: snippet, in: group),
+                guard let existingScope = Self.effectiveScope(of: snippet, rules: rules),
                       candidateScope.overlaps(existingScope) else { continue }
 
+                let existingCaseSensitive = snippet.resolvedCaseMode(
+                    groupCaseMode: rules.effectiveCaseMode
+                ).isCaseSensitive
                 let triggers = Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
                 for (trigger, slot) in triggers where !trigger.isEmpty {
-                    let fires = snippet.resolvedDelimiterMode(forTrigger: trigger, in: group) == .immediate
+                    let fires = snippet.resolvedDelimiterMode(
+                        forTrigger: trigger,
+                        policy: rules.effectiveExpansionPolicy
+                    ) == .immediate
                     otherEntries.append(CandidateRef(
                         id: snippet.id,
                         groupName: group.name,
                         trigger: trigger,
                         slot: slot,
                         lower: trigger.lowercased(),
-                        caseSensitive: snippet.isCaseSensitive,
+                        caseSensitive: existingCaseSensitive,
                         firesWithoutTerminator: fires,
                         scope: existingScope
                     ))
@@ -766,13 +796,17 @@ extension SnippetStore {
 
         if let shadower = bestExistingShadower {
             var blocked: [(id: UUID, groupName: String, trigger: String, slot: TriggerSlot)] = []
-            for group in groups where group.enabled {
+            for group in groups {
+                guard let rules = tree.resolvedRules(for: group.id), rules.effectiveEnabled else { continue }
                 for snippet in group.snippets {
                     guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                     if let excludingID, snippet.id == excludingID { continue }
                     guard snippet.id != candidate.id, snippet.id != shadower.id else { continue }
-                    guard let existingScope = Self.effectiveScope(of: snippet, in: group),
+                    guard let existingScope = Self.effectiveScope(of: snippet, rules: rules),
                           shadower.scope.overlaps(existingScope) else { continue }
+                    let victimCaseSensitive = snippet.resolvedCaseMode(
+                        groupCaseMode: rules.effectiveCaseMode
+                    ).isCaseSensitive
                     for (trigger, slot) in Self.conflictTriggers(for: snippet, in: group.id, tree: tree)
                     where !trigger.isEmpty {
                         if Self.prefixShadows(
@@ -781,7 +815,7 @@ extension SnippetStore {
                             shadowerCaseSensitive: shadower.caseSensitive,
                             victimTrigger: trigger,
                             victimLower: trigger.lowercased(),
-                            victimCaseSensitive: snippet.isCaseSensitive
+                            victimCaseSensitive: victimCaseSensitive
                         ) {
                             blocked.append((id: snippet.id, groupName: group.name, trigger: trigger, slot: slot))
                         }
@@ -856,12 +890,16 @@ extension SnippetStore {
         return result
     }
 
-    /// Computes the folded effective app scope of `snippet` inside `group`, returning `nil` if
-    /// contradictory group + snippet app limits make the snippet unreachable everywhere.
-    private static func effectiveScope(of snippet: SnippetModel, in group: SnippetGroup?) -> EffectiveAppScope? {
+    /// Computes the folded effective app scope of `snippet` using resolved ancestor `rules`,
+    /// returning `nil` if contradictory group + snippet app limits make the snippet unreachable
+    /// everywhere. Callers skip disabled groups themselves: a candidate with no chosen group is
+    /// still checked when every group is disabled.
+    private static func effectiveScope(of snippet: SnippetModel, rules: ResolvedGroupRules?) -> EffectiveAppScope? {
         var copy = snippet
-        if let group {
-            foldGroupScope(of: group, into: &copy)
+        if let rules {
+            for scopeGroup in rules.activeScopeGroups {
+                foldGroupScope(of: scopeGroup, into: &copy)
+            }
         }
         guard copy.enabled else { return nil }
         let scope = EffectiveAppScope(scoped: copy)

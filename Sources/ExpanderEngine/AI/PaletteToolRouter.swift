@@ -118,8 +118,23 @@ public enum PaletteToolRouter {
     }
 
     /// Whether this query is worth a model round trip.
-    public static func shouldAttemptRouting(query: String) -> Bool {
+    public static func shouldAttemptRouting(
+        query: String,
+        sourceAppBundleID: String? = nil,
+        pageHost: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
+        appRuleStore: AppRuleStore = .shared
+    ) -> Bool {
         guard AIPreferences.isEnabled, AIPreferences.isSemanticRoutingEnabled else { return false }
+        if appRuleStore.resolvedAIEgressPolicy(
+            for: sourceAppBundleID,
+            pageHost: pageHost,
+            windowTitle: windowTitle,
+            browserURL: browserURL
+        ) == .blockAI {
+            return false
+        }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 4 else { return false }
         // Past the ranking cap it is a paste, not a question. Refusing here also keeps the
@@ -157,9 +172,24 @@ public enum PaletteToolRouter {
     public static func route(
         query: String,
         engine: RoutingEngine?,
-        timeout: Double = timeoutSeconds
+        timeout: Double = timeoutSeconds,
+        sourceAppBundleID: String? = nil,
+        pageHost: String? = nil,
+        windowTitle: String? = nil,
+        browserURL: String? = nil,
+        appRuleStore: AppRuleStore = .shared
     ) async -> Routed? {
-        guard let engine, shouldAttemptRouting(query: query) else { return nil }
+        guard let engine,
+              shouldAttemptRouting(
+                  query: query,
+                  sourceAppBundleID: sourceAppBundleID,
+                  pageHost: pageHost,
+                  windowTitle: windowTitle,
+                  browserURL: browserURL,
+                  appRuleStore: appRuleStore
+              ) else {
+            return nil
+        }
         let trimmed = CommandPaletteCatalog.boundedQuery(query)
         do {
             let raw: String? = try await latch.run(timeout: timeout) { try await engine(trimmed) }

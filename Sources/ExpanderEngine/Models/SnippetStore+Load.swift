@@ -17,8 +17,12 @@ extension SnippetStore {
         listeners[token] = listener
         let primary = _cachedGroups ?? loadGroupsUnlocked()
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         lock.unlock()
-        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let merged = primary + Self.secondaryGroups(
+            mountCoordinator: coordinator,
+            subscriptionManager: subscriptionManager
+        )
         listener(Self.expandableSnippets(in: merged))
         return token
     }
@@ -30,8 +34,12 @@ extension SnippetStore {
         groupListeners[token] = listener
         let primary = _cachedGroups ?? loadGroupsUnlocked()
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         lock.unlock()
-        let merged = primary + (coordinator?.mountedGroups() ?? [])
+        let merged = primary + Self.secondaryGroups(
+            mountCoordinator: coordinator,
+            subscriptionManager: subscriptionManager
+        )
         listener(merged)
         return token
     }
@@ -99,6 +107,7 @@ extension SnippetStore {
     public static func expandableSnippets(in groups: [SnippetGroup]) -> [SnippetModel] {
         let tree = SnippetGroupTree(groups: groups)
         return groups.flatMap { group -> [SnippetModel] in
+            let rules = tree.resolvedRules(for: group.id)
             let affixes = tree.resolvedAffixes(for: group.id)
             let hasAffixes = !affixes.prefix.isEmpty || !affixes.suffix.isEmpty
             return group.snippets.map { snippet in
@@ -106,10 +115,14 @@ extension SnippetStore {
                 if copy.mountOrigin == nil {
                     copy.mountOrigin = group.mountOrigin
                 }
-                if !group.enabled { copy.enabled = false }
-                foldGroupScope(of: group, into: &copy)
-                foldGroupPolicy(of: group, into: &copy)
-                foldGroupCaseMode(of: group, into: &copy)
+                if let rules {
+                    foldResolvedGroupRules(rules, into: &copy)
+                } else {
+                    if !group.enabled { copy.enabled = false }
+                    foldGroupScope(of: group, into: &copy)
+                    foldGroupPolicy(of: group, into: &copy)
+                    foldGroupCaseMode(of: group, into: &copy)
+                }
                 if hasAffixes,
                    !copy.triggerKeyword.isEmpty,
                    copy.isTypedTriggerExpandable,
@@ -137,12 +150,32 @@ extension SnippetStore {
         }
     }
 
+    /// Folds the mode-aware resolved ancestor rules into a runtime copy of `snippet`.
+    static func foldResolvedGroupRules(_ rules: ResolvedGroupRules, into snippet: inout SnippetModel) {
+        if !rules.effectiveEnabled {
+            snippet.enabled = false
+        }
+        for scopeGroup in rules.activeScopeGroups {
+            foldGroupScope(of: scopeGroup, into: &snippet)
+        }
+        if let policy = rules.effectiveExpansionPolicy {
+            foldGroupPolicy(policy, into: &snippet)
+        }
+        if let caseMode = rules.effectiveCaseMode {
+            foldGroupCaseMode(caseMode, into: &snippet)
+        }
+    }
+
     /// Folds the parent group's `ExpansionPolicy` into the runtime copy of each snippet.
     ///
     /// A snippet's own `delimiterModeOverride` still takes precedence over `policy.delimiterMode`,
     /// while `policy.delimiterSet` always applies when the resolved mode requires a delimiter.
     private static func foldGroupPolicy(of group: SnippetGroup, into snippet: inout SnippetModel) {
         guard let policy = group.expansionPolicy else { return }
+        foldGroupPolicy(policy, into: &snippet)
+    }
+
+    private static func foldGroupPolicy(_ policy: ExpansionPolicy, into snippet: inout SnippetModel) {
         snippet.foldedExpansionPolicy = policy
         if snippet.delimiterModeOverride == nil {
             snippet.requireWordBoundary = policy.delimiterMode.requiresDelimiter
@@ -156,6 +189,10 @@ extension SnippetStore {
     /// `propagateCase` flags untouched.
     private static func foldGroupCaseMode(of group: SnippetGroup, into snippet: inout SnippetModel) {
         guard let groupCaseMode = group.caseMode else { return }
+        foldGroupCaseMode(groupCaseMode, into: &snippet)
+    }
+
+    private static func foldGroupCaseMode(_ groupCaseMode: CaseMatchingMode, into snippet: inout SnippetModel) {
         snippet.foldedGroupCaseMode = groupCaseMode
         if snippet.caseModeOverride == nil {
             snippet.isCaseSensitive = groupCaseMode.isCaseSensitive
@@ -184,16 +221,24 @@ extension SnippetStore {
             if snippet.includeApps.isEmpty {
                 snippet.includeApps = group.includeApps
             } else {
-                let shared = snippet.includeApps.filter { candidate in
-                    group.includeApps.contains { groupRule in
-                        ScopePatternMatcher.matchesBundleID(candidate, rule: groupRule)
-                            || ScopePatternMatcher.matchesBundleID(groupRule, rule: candidate)
+                var narrowed: [String] = []
+                for candidate in snippet.includeApps {
+                    for groupRule in group.includeApps {
+                        if ScopePatternMatcher.matchesBundleID(candidate, rule: groupRule) {
+                            if !narrowed.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                                narrowed.append(candidate)
+                            }
+                        } else if ScopePatternMatcher.matchesBundleID(groupRule, rule: candidate) {
+                            if !narrowed.contains(where: { $0.caseInsensitiveCompare(groupRule) == .orderedSame }) {
+                                narrowed.append(groupRule)
+                            }
+                        }
                     }
                 }
-                if shared.isEmpty {
+                if narrowed.isEmpty {
                     snippet.enabled = false
                 } else {
-                    snippet.includeApps = shared
+                    snippet.includeApps = narrowed
                 }
             }
         }
@@ -203,24 +248,30 @@ extension SnippetStore {
             snippet.excludeWindowTitles.append(blockedTitle)
         }
 
-        if !group.includeWindowTitles.isEmpty {
-            if snippet.includeWindowTitles.isEmpty {
-                snippet.includeWindowTitles = group.includeWindowTitles
-            } else {
-                snippet.foldedGroupIncludeWindowTitles = group.includeWindowTitles
-            }
-        }
-
         for blockedRegex in group.excludeWindowTitleRegexes
         where !snippet.excludeWindowTitleRegexes.contains(blockedRegex) {
             snippet.excludeWindowTitleRegexes.append(blockedRegex)
         }
 
-        if !group.includeWindowTitleRegexes.isEmpty {
-            if snippet.includeWindowTitleRegexes.isEmpty && snippet.includeWindowTitles.isEmpty {
+        let groupHasTitleIncludes = !group.includeWindowTitles.isEmpty || !group.includeWindowTitleRegexes.isEmpty
+        if groupHasTitleIncludes {
+            if snippet.includeWindowTitles.isEmpty && snippet.includeWindowTitleRegexes.isEmpty {
+                snippet.includeWindowTitles = group.includeWindowTitles
                 snippet.includeWindowTitleRegexes = group.includeWindowTitleRegexes
             } else {
-                snippet.foldedGroupIncludeWindowTitleRegexes = group.includeWindowTitleRegexes
+                let layer = FoldedWindowTitleIncludeLayer(
+                    literals: group.includeWindowTitles,
+                    regexes: group.includeWindowTitleRegexes
+                )
+                snippet.foldedGroupIncludeWindowTitleLayers.append(layer)
+                if snippet.foldedGroupIncludeWindowTitleLayers.count == 1 {
+                    if !group.includeWindowTitles.isEmpty {
+                        snippet.foldedGroupIncludeWindowTitles = group.includeWindowTitles
+                    }
+                    if !group.includeWindowTitleRegexes.isEmpty {
+                        snippet.foldedGroupIncludeWindowTitleRegexes = group.includeWindowTitleRegexes
+                    }
+                }
             }
         }
 
@@ -233,7 +284,10 @@ extension SnippetStore {
             if snippet.includeURLs.isEmpty {
                 snippet.includeURLs = group.includeURLs
             } else {
-                snippet.foldedGroupIncludeURLs = group.includeURLs
+                snippet.foldedGroupIncludeURLLayers.append(group.includeURLs)
+                if snippet.foldedGroupIncludeURLLayers.count == 1 {
+                    snippet.foldedGroupIncludeURLs = group.includeURLs
+                }
             }
         }
 
@@ -246,7 +300,10 @@ extension SnippetStore {
             if snippet.includeExecPatterns.isEmpty {
                 snippet.includeExecPatterns = group.includeExecPatterns
             } else {
-                snippet.foldedGroupIncludeExecPatterns = group.includeExecPatterns
+                snippet.foldedGroupIncludeExecPatternLayers.append(group.includeExecPatterns)
+                if snippet.foldedGroupIncludeExecPatternLayers.count == 1 {
+                    snippet.foldedGroupIncludeExecPatterns = group.includeExecPatterns
+                }
             }
         }
     }
@@ -264,6 +321,7 @@ extension SnippetStore {
         let primary: [SnippetGroup]
         let revision: UInt64
         let coordinator = _mountCoordinator
+        let subscriptionManager = _remoteSubscriptionManager
         if let cached = _cachedGroups {
             primary = cached
             revision = _libraryRevision
@@ -279,10 +337,16 @@ extension SnippetStore {
         }
         lock.unlock()
 
-        guard let coordinator else {
+        if coordinator == nil && subscriptionManager == nil {
             return (primary, revision)
         }
-        return (primary + coordinator.mountedGroups(), revision)
+        return (
+            primary + Self.secondaryGroups(
+                mountCoordinator: coordinator,
+                subscriptionManager: subscriptionManager
+            ),
+            revision
+        )
     }
 
     /// Returns only the primary store's own groups without any secondary mounted groups.

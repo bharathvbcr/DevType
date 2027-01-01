@@ -119,6 +119,22 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
 
     // MARK: - RecentSecretFingerprintLedger
 
+    func testLedgerFindsAnEmbeddedSecretAtEveryOffsetWithoutInventingMatches() {
+        let ledger = RecentSecretFingerprintLedger()
+        let secrets = ["p\u{e9} word", "aaaa", "correct horse battery staple"]
+        secrets.forEach(ledger.record(secret:))
+        for secret in secrets {
+            for offset in 0..<40 {
+                let text = String(repeating: "x", count: offset) + secret + "yz"
+                XCTAssertTrue(ledger.containsRecordedSecret(in: text), "offset \(offset)")
+            }
+            XCTAssertFalse(ledger.containsRecordedSecret(in: "xx" + secret.dropLast() + "!yz"))
+        }
+
+        ledger.clear()
+        XCTAssertFalse(ledger.containsRecordedSecret(in: "xx" + secrets[0]))
+    }
+
     func testSecretLedgerMatchesRecordedSecretAndClearsOnLock() {
         let clock = SendableBox(Date(timeIntervalSince1970: 1_700_000_000))
         let ledger = RecentSecretFingerprintLedger(ttl: 900, nowProvider: { clock.value })
@@ -647,7 +663,8 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
         cloud: MockBackend,
         local: MockBackend,
         rules: AppRuleStore,
-        page: String?
+        page: String?,
+        sourceContextReader: AppSourceContextReader = .none
     ) -> AITransformRouter {
         AITransformRouter(
             appleBackend: nil,
@@ -662,7 +679,8 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             pageHostResolver: AISourcePageHostResolver(
                 cached: { _ in AISourcePageHostResolver.host(ofPage: page) },
                 live: { _ in AISourcePageHostResolver.host(ofPage: page) }
-            )
+            ),
+            sourceContextReader: sourceContextReader
         )
     }
 
@@ -728,6 +746,113 @@ final class PreEgressPrivacyGuardTests: XCTestCase {
             source.contains("self.pageHostResolver = .browser"),
             "The production router must look up the page; its test initializer defaults to no lookup."
         )
+        XCTAssertTrue(
+            source.contains("self.sourceContextReader = .system"),
+            "The production router must look up the page and window for site and window rules."
+        )
+    }
+
+    // MARK: - Site and window rules that set an AI policy
+
+    private func contextReader(title: String?, url: String?) -> AppSourceContextReader {
+        AppSourceContextReader(
+            cached: { _ in AppSourceContext(windowTitle: title, browserURL: url) },
+            live: { _ in AppSourceContext(windowTitle: title, browserURL: url) }
+        )
+    }
+
+    func testSiteRuleBlocksAIOnThatSiteAndWhenThePageIsUnknown() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        XCTAssertTrue(rules.upsertContextRule(
+            AppContextRule(urlPattern: "mail.example.com/work/*", rule: AppRule(aiEgressPolicy: .blockAI))
+        ))
+        let chrome = "com.google.Chrome"
+
+        let blockedPages: [String?] = ["https://mail.example.com/work/inbox", nil]
+        for page in blockedPages {
+            let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+            let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+            let router = cloudModeRouter(
+                cloud: cloud, local: local, rules: rules, page: page,
+                sourceContextReader: contextReader(title: "Tab", url: page)
+            )
+            let result = await runTransform(router, input: "Quarterly numbers", sourceAppBundleID: chrome)
+            XCTAssertEqual(result, .failure(.egressBlocked(.appPolicyBlocked)))
+            let proactive = await router.completeProactively(
+                context: ProactiveCompletionContext(
+                    typedTail: "Please review ", effectivePrefix: "Please review ", bundleID: chrome
+                )
+            )
+            XCTAssertEqual(proactive, .failure(.egressBlocked(.appPolicyBlocked)))
+            XCTAssertEqual(router.resolvedDataLocality(appBundleID: chrome), .onDevice)
+            let cloudInputs = await cloud.recordedInputs()
+            let localInputs = await local.recordedInputs()
+            XCTAssertTrue(cloudInputs.isEmpty)
+            XCTAssertTrue(localInputs.isEmpty)
+        }
+
+        let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+        let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+        let page = "https://mail.example.com/home"
+        let router = cloudModeRouter(
+            cloud: cloud, local: local, rules: rules, page: page,
+            sourceContextReader: contextReader(title: "Tab", url: page)
+        )
+        _ = try await runTransform(router, input: "Lunch plans", sourceAppBundleID: chrome).get()
+        let cloudInputs = await cloud.recordedInputs()
+        XCTAssertEqual(cloudInputs.count, 1, "Other pages keep the configured provider")
+    }
+
+    func testWindowTitleRuleKeepsTextOnDevice() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        XCTAssertTrue(rules.upsertContextRule(
+            AppContextRule(
+                bundleID: "com.apple.Notes",
+                windowTitlePattern: "Payroll",
+                rule: AppRule(aiEgressPolicy: .localOnly)
+            )
+        ))
+        let cloud = MockBackend(backendID: "mock.cloud", dataLocality: .cloud)
+        let local = MockBackend(backendID: "mock.local", dataLocality: .onDevice)
+        let router = cloudModeRouter(
+            cloud: cloud, local: local, rules: rules, page: nil,
+            sourceContextReader: contextReader(title: "Payroll 2026", url: nil)
+        )
+        _ = try await runTransform(router, input: "Check this", sourceAppBundleID: "com.apple.Notes").get()
+        let cloudInputs = await cloud.recordedInputs()
+        let localInputs = await local.recordedInputs()
+        XCTAssertTrue(cloudInputs.isEmpty)
+        XCTAssertEqual(localInputs, ["Check this"])
+    }
+
+    func testAIPolicyUsesStrictestRuleThatCouldApply() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rules = AppRuleStore(fileURL: dir.appendingPathComponent(LibraryPackage.appRulesFileName))
+        let safari = "com.apple.Safari"
+        XCTAssertTrue(rules.upsertContextRule(
+            AppContextRule(urlPattern: "open.example.com", rule: AppRule(aiEgressPolicy: .allowCloud))
+        ))
+        rules.setRule(AppRule(aiEgressPolicy: .localOnly), for: safari)
+        XCTAssertEqual(rules.resolvedAIEgressPolicy(for: safari), .localOnly)
+        XCTAssertEqual(
+            rules.resolvedAIEgressPolicy(for: safari, browserURL: "https://open.example.com/x"),
+            .allowCloud
+        )
+        // A host is enough for a host rule, but not for a rule about one path.
+        XCTAssertEqual(rules.resolvedAIEgressPolicy(for: safari, pageHost: "open.example.com"), .allowCloud)
+        XCTAssertTrue(rules.upsertContextRule(
+            AppContextRule(
+                bundleID: safari, urlPattern: "open.example.com/hr/*", rule: AppRule(aiEgressPolicy: .blockAI)
+            )
+        ))
+        XCTAssertEqual(rules.resolvedAIEgressPolicy(for: safari, pageHost: "open.example.com"), .blockAI)
+        XCTAssertEqual(rules.resolvedAIEgressPolicy(for: safari, pageHost: "other.example.com"), .localOnly)
+        XCTAssertFalse(rules.hasAIEgressContextRules(for: "com.apple.Notes"))
     }
 
     func testProactiveCompletionHonorsBlockAIAndNeverUsesCloud() async throws {

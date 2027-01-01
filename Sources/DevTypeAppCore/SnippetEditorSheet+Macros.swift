@@ -115,6 +115,7 @@ extension SnippetEditorController {
         switch descriptor.id {
         case "fill.area": return .area
         case "fill.popup": return .popup
+        case "fill.date": return .date
         case "fill.part": return .part
         default: return .text
         }

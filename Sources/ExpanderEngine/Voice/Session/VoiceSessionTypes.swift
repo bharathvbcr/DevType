@@ -800,6 +800,7 @@ public struct CorrectionRequest: Sendable {
     public let vocabulary: VocabularySnapshot
     public let deadline: Date
     public let privacyRoute: PrivacyRoute
+    public let targetBundleID: String?
 
     public init(
         sessionID: VoiceSessionID,
@@ -811,7 +812,8 @@ public struct CorrectionRequest: Sendable {
         protectedSpans: [ProtectedSpan] = [],
         vocabulary: VocabularySnapshot = VocabularySnapshot(),
         deadline: Date,
-        privacyRoute: PrivacyRoute
+        privacyRoute: PrivacyRoute,
+        targetBundleID: String? = nil
     ) {
         self.sessionID = sessionID
         self.generation = generation
@@ -823,6 +825,7 @@ public struct CorrectionRequest: Sendable {
         self.vocabulary = vocabulary
         self.deadline = deadline
         self.privacyRoute = privacyRoute
+        self.targetBundleID = targetBundleID
     }
 }
 

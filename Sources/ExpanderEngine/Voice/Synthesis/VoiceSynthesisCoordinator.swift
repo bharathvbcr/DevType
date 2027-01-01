@@ -3,8 +3,8 @@ import Foundation
 /// Coordinates local neural speech synthesis, safety gating, playback, and half-duplex audio
 /// ownership through `SpeechOutputCoordinator`.
 ///
-/// Starting dictation or superseding speech preempts any in-flight loopback HTTP readiness probe,
-/// synthesis request, or `AVAudioPlayerNode` playback immediately.
+/// Starting dictation or superseding speech preempts any in-flight loopback HTTP synthesis
+/// request or `AVAudioPlayerNode` playback immediately.
 public actor VoiceSynthesisCoordinator: SpeechOutputEngine {
     public static let shared = VoiceSynthesisCoordinator()
 
@@ -134,8 +134,8 @@ public actor VoiceSynthesisCoordinator: SpeechOutputEngine {
         let playbackEngine = self.player
         let coordinator = self.outputCoordinator
 
-        // Track `activeTask` before the first suspension point (including the 2.0s readiness probe)
-        // so cancellation or dictation preemption aborts immediately and never reaches playback.
+        // Track `activeTask` before the first suspension point so cancellation or dictation
+        // preemption aborts immediately and never reaches playback.
         let task = Task<SynthesisExecutionResult, Error> { [weak self] in
             try Task.checkCancellation()
             guard await coordinator.isCurrentGeneration(activeGen) else {
@@ -143,7 +143,7 @@ public actor VoiceSynthesisCoordinator: SpeechOutputEngine {
             }
 
             let probeStartNs = utteranceStartNs
-            let resolution = await registry.resolveActiveSynthesizer(
+            let resolution = await registry.resolveSynthesizerForExecution(
                 preferredID: preferredProviderID,
                 privacyRoute: privacyRoute,
                 allowOnDeviceFallback: allowOnDeviceFallback

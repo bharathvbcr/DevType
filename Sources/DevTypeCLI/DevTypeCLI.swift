@@ -1060,7 +1060,8 @@ private enum CLICommands {
             if snippet.isImageSnippet {
                 throw CLIFailure.failed("image_snippet", "Image snippets are pasted by the app, not expanded as text.")
             }
-            if (!snippet.enabled || !group.enabled) && !session.allowDisabled {
+            let groupEnabled = SnippetGroupTree(groups: groups).isEffectivelyEnabled(group)
+            if (!snippet.enabled || !groupEnabled) && !session.allowDisabled {
                 throw CLIFailure.failed("disabled", "The snippet is disabled. Pass --allow-disabled to expand it anyway.")
             }
             content = snippet.replacementText
@@ -1103,8 +1104,9 @@ private enum CLICommands {
     }
 
     private static func nestedLookup(_ groups: [SnippetGroup]) -> (String) -> String? {
+        let tree = SnippetGroupTree(groups: groups)
         var table: [String: String] = [:]
-        for group in groups where group.enabled {
+        for group in groups where tree.isEffectivelyEnabled(group) {
             for snippet in group.snippets where snippet.enabled && !snippet.isSecret && !snippet.triggerKeyword.isEmpty {
                 if table[snippet.triggerKeyword] == nil {
                     table[snippet.triggerKeyword] = snippet.replacementText
@@ -1128,6 +1130,9 @@ private enum CLICommands {
         case .popup(let options):
             kind = "popup"
             object["options"] = options
+        case .date(let format):
+            kind = "date"
+            object["format"] = format
         case .conditional(let options):
             kind = "conditional"
             object["options"] = options

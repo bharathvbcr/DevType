@@ -32,7 +32,8 @@ public struct BaselineBenchOptions: Equatable, Sendable {
     public static let usage = """
     DevType macOS Text Replacement baseline benchmark gate.
     Runs interleaved ABBA HID tests against NSUserReplacementItems across AppKit,
-    Safari WebKit, and Chromium-class fields on an isolated macOS GUI runner.
+    Safari WebKit, Chromium, Terminal, and IDE/Electron surfaces on an isolated
+    macOS GUI runner.
 
     usage: Scripts/baseline-bench.sh <command> [options]
 
@@ -48,7 +49,7 @@ public struct BaselineBenchOptions: Equatable, Sendable {
       --seed N                  Deterministic RNG seed for typing-rhythm jitter.
       --trigger T               Benchmark trigger string (default \(BaselineBenchOptions.defaultTrigger)).
       --expansion E             Benchmark replacement text (default \(BaselineBenchOptions.defaultExpansion)).
-      --surfaces LIST           Comma-separated surfaces: appkit,safari-webkit,chromium (default all).
+      --surfaces LIST           Comma-separated surfaces: appkit,safari-webkit,chromium,terminal,ide-electron (default all).
       --output PATH             Write verified JSON report to PATH.
       --markdown-output PATH    Write Markdown summary (docs/BENCHMARKS.md format) to PATH.
       --release-tag TAG         Optional release tag stamped into the JSON report (e.g. v1.5.0).
@@ -111,7 +112,8 @@ public struct BaselineBenchOptions: Equatable, Sendable {
                 var parsed: [BenchmarkSurfaceID] = []
                 for part in parts {
                     guard let surface = BenchmarkSurfaceID(rawValue: part) else {
-                        throw ParseError("unknown surface '\(part)'; expected appkit, safari-webkit, or chromium")
+                        let expected = BenchmarkSurfaceID.allCases.map(\.rawValue).joined(separator: ", ")
+                        throw ParseError("unknown surface '\(part)'; expected one of: \(expected)")
                     }
                     if !parsed.contains(surface) { parsed.append(surface) }
                 }

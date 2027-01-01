@@ -390,6 +390,16 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Transient group exec-path regex includes folded by `SnippetStore.expandableSnippets(in:)`.
     /// Never persisted; excluded from equality.
     public var foldedGroupIncludeExecPatterns: [String]?
+    /// Multi-layer conjunctive window-title allowlists folded from active ancestor groups.
+    /// Every layer must match (within each layer, any literal OR any regex satisfies it).
+    /// Never persisted; excluded from equality.
+    public var foldedGroupIncludeWindowTitleLayers: [FoldedWindowTitleIncludeLayer]
+    /// Multi-layer conjunctive URL allowlists folded from active ancestor groups.
+    /// Never persisted; excluded from equality.
+    public var foldedGroupIncludeURLLayers: [[String]]
+    /// Multi-layer conjunctive executable-path regex allowlists folded from active ancestor groups.
+    /// Never persisted; excluded from equality.
+    public var foldedGroupIncludeExecPatternLayers: [[String]]
     /// On-device AI transform kind id (empty = plain snippet). Backward-compatible via `decodeIfPresent`.
     public var aiTransform: String
     /// When `true`, `triggerKeyword` is compiled as a linear-time NFA/PikeVM regular expression
@@ -519,8 +529,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// Effective delimiter mode for a specific trigger string inside a `SnippetGroup` (before folding).
     public func resolvedDelimiterMode(forTrigger trigger: String, in group: SnippetGroup?) -> ExpansionDelimiterMode {
+        resolvedDelimiterMode(forTrigger: trigger, policy: group?.expansionPolicy)
+    }
+
+    /// Effective delimiter mode for a specific trigger string given an already-resolved ancestor `ExpansionPolicy`.
+    public func resolvedDelimiterMode(forTrigger trigger: String, policy: ExpansionPolicy?) -> ExpansionDelimiterMode {
         if let override = delimiterModeOverride { return override }
-        if let policy = group?.expansionPolicy { return policy.delimiterMode }
+        if let policy { return policy.delimiterMode }
         return legacyDefaultDelimiterMode(forTrigger: trigger)
     }
 
@@ -550,8 +565,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// Effective case-matching mode when evaluated inside a specific `SnippetGroup` (before folding).
     public func resolvedCaseMode(in group: SnippetGroup?) -> CaseMatchingMode {
+        resolvedCaseMode(groupCaseMode: group?.caseMode)
+    }
+
+    /// Effective case-matching mode given an already-resolved ancestor `CaseMatchingMode`.
+    public func resolvedCaseMode(groupCaseMode: CaseMatchingMode?) -> CaseMatchingMode {
         if let override = caseModeOverride { return override }
-        if let groupMode = group?.caseMode { return groupMode }
+        if let groupMode = groupCaseMode { return groupMode }
         return legacyCaseMode
     }
 
@@ -650,6 +670,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.foldedGroupIncludeWindowTitleRegexes = nil
         self.foldedGroupIncludeURLs = nil
         self.foldedGroupIncludeExecPatterns = nil
+        self.foldedGroupIncludeWindowTitleLayers = []
+        self.foldedGroupIncludeURLLayers = []
+        self.foldedGroupIncludeExecPatternLayers = []
         self.aiTransform = aiTransform
         self.isRegexTrigger = isRegexTrigger
         self.ignoreGroupAffixes = isSecret ? false : ignoreGroupAffixes
@@ -923,6 +946,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         foldedGroupIncludeWindowTitleRegexes = nil
         foldedGroupIncludeURLs = nil
         foldedGroupIncludeExecPatterns = nil
+        foldedGroupIncludeWindowTitleLayers = []
+        foldedGroupIncludeURLLayers = []
+        foldedGroupIncludeExecPatternLayers = []
         aiTransform = try c.decodeIfPresent(String.self, forKey: .aiTransform) ?? ""
         isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
@@ -1101,6 +1127,11 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
     /// Composed inner-to-outer along the `SnippetGroupTree` ancestor chain.
     public var triggerSuffix: String
+    /// Controls whether this subgroup inherits and composes ancestor scope restrictions
+    /// (`.inheritAndRestrict`, default) or evaluates its own scope independently
+    /// (`.overrideParentScope`). Never bypasses a disabled ancestor group.
+    /// Backward-compatible via `decodeIfPresent` and omitted on encode when default.
+    public var scopeInheritanceMode: GroupScopeInheritanceMode
     /// Transient runtime metadata for groups originating from a mounted secondary folder.
     /// Never persisted to disk and excluded from `Equatable`/`Hashable`.
     public var mountOrigin: MountOrigin?
@@ -1137,7 +1168,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         parentID: UUID? = nil,
         includeInQuickSearch: Bool = true,
         triggerPrefix: String = "",
-        triggerSuffix: String = ""
+        triggerSuffix: String = "",
+        scopeInheritanceMode: GroupScopeInheritanceMode = .inheritAndRestrict
     ) {
         self.id = id
         self.name = name
@@ -1161,6 +1193,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.includeInQuickSearch = includeInQuickSearch
         self.triggerPrefix = triggerPrefix
         self.triggerSuffix = triggerSuffix
+        self.scopeInheritanceMode = scopeInheritanceMode
         self.mountOrigin = nil
     }
 
@@ -1181,11 +1214,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
             && lhs.includeExecPatterns == rhs.includeExecPatterns
             && lhs.excludeExecPatterns == rhs.excludeExecPatterns
             && lhs.expansionPolicy == rhs.expansionPolicy
+            && lhs.caseMode == rhs.caseMode
             && lhs.snippets == rhs.snippets
             && lhs.parentID == rhs.parentID
             && lhs.includeInQuickSearch == rhs.includeInQuickSearch
             && lhs.triggerPrefix == rhs.triggerPrefix
             && lhs.triggerSuffix == rhs.triggerSuffix
+            && lhs.scopeInheritanceMode == rhs.scopeInheritanceMode
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -1205,11 +1240,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         hasher.combine(includeExecPatterns)
         hasher.combine(excludeExecPatterns)
         hasher.combine(expansionPolicy)
+        hasher.combine(caseMode)
         hasher.combine(snippets)
         hasher.combine(parentID)
         hasher.combine(includeInQuickSearch)
         hasher.combine(triggerPrefix)
         hasher.combine(triggerSuffix)
+        hasher.combine(scopeInheritanceMode)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1218,6 +1255,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeWindowTitleRegexes, excludeWindowTitleRegexes
         case includeExecPatterns, excludeExecPatterns
         case expansionPolicy, caseMode, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
+        case scopeInheritanceMode
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1264,6 +1302,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         if !triggerSuffix.isEmpty {
             try c.encode(triggerSuffix, forKey: .triggerSuffix)
         }
+        if scopeInheritanceMode != .inheritAndRestrict {
+            try c.encode(scopeInheritanceMode, forKey: .scopeInheritanceMode)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -1290,7 +1331,34 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
         triggerPrefix = try c.decodeIfPresent(String.self, forKey: .triggerPrefix) ?? ""
         triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
+        scopeInheritanceMode = try c.decodeIfPresent(GroupScopeInheritanceMode.self, forKey: .scopeInheritanceMode)
+            ?? .inheritAndRestrict
         mountOrigin = nil
+    }
+}
+
+/// Controls how a nested subgroup composes scope restrictions with its ancestor groups.
+public enum GroupScopeInheritanceMode: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
+    /// Inherit all ancestor app, window-title, URL, and executable scope rules and intersect/union
+    /// them with this subgroup's own scope (default, TextExpander-compatible behavior).
+    case inheritAndRestrict
+    /// Ignore ancestor scope restrictions and evaluate only this subgroup's own scope (and any
+    /// descendant scopes). Disabled ancestors still suppress the entire subtree.
+    case overrideParentScope
+}
+
+/// One conjunctive window-title allowlist layer folded from an active ancestor group.
+/// Within a single layer, matching any literal OR any regex satisfies the layer;
+/// across multiple layers, every layer must match.
+public struct FoldedWindowTitleIncludeLayer: Equatable, Sendable {
+    public let literals: [String]
+    public let regexes: [String]
+
+    public var isEmpty: Bool { literals.isEmpty && regexes.isEmpty }
+
+    public init(literals: [String] = [], regexes: [String] = []) {
+        self.literals = literals
+        self.regexes = regexes
     }
 }
 
@@ -1315,6 +1383,9 @@ public protocol AppScoped {
     var foldedGroupIncludeWindowTitleRegexes: [String]? { get }
     var foldedGroupIncludeURLs: [String]? { get }
     var foldedGroupIncludeExecPatterns: [String]? { get }
+    var foldedGroupIncludeWindowTitleLayers: [FoldedWindowTitleIncludeLayer] { get }
+    var foldedGroupIncludeURLLayers: [[String]] { get }
+    var foldedGroupIncludeExecPatternLayers: [[String]] { get }
 }
 
 extension AppScoped {
@@ -1326,6 +1397,9 @@ extension AppScoped {
     public var foldedGroupIncludeWindowTitleRegexes: [String]? { nil }
     public var foldedGroupIncludeURLs: [String]? { nil }
     public var foldedGroupIncludeExecPatterns: [String]? { nil }
+    public var foldedGroupIncludeWindowTitleLayers: [FoldedWindowTitleIncludeLayer] { [] }
+    public var foldedGroupIncludeURLLayers: [[String]] { [] }
+    public var foldedGroupIncludeExecPatternLayers: [[String]] { [] }
 
     public var hasAppScope: Bool {
         !includeApps.isEmpty || !excludeApps.isEmpty
@@ -1336,16 +1410,19 @@ extension AppScoped {
             || !includeWindowTitleRegexes.isEmpty || !excludeWindowTitleRegexes.isEmpty
             || !(foldedGroupIncludeWindowTitles?.isEmpty ?? true)
             || !(foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+            || foldedGroupIncludeWindowTitleLayers.contains(where: { !$0.isEmpty })
     }
 
     public var hasURLScope: Bool {
         !includeURLs.isEmpty || !excludeURLs.isEmpty
             || !(foldedGroupIncludeURLs?.isEmpty ?? true)
+            || foldedGroupIncludeURLLayers.contains(where: { !$0.isEmpty })
     }
 
     public var hasExecScope: Bool {
         !includeExecPatterns.isEmpty || !excludeExecPatterns.isEmpty
             || !(foldedGroupIncludeExecPatterns?.isEmpty ?? true)
+            || foldedGroupIncludeExecPatternLayers.contains(where: { !$0.isEmpty })
     }
 
     public var hasAnyScope: Bool {
@@ -1392,17 +1469,31 @@ extension AppScoped {
                 })
                 guard matchedLiteral || matchedRegex else { return false }
             }
-            let hasFoldedTitleLiterals = !(compiled.foldedGroupIncludeWindowTitleLiterals?.isEmpty ?? true)
-            let hasFoldedTitleRegexes = !(compiled.foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
-            if hasFoldedTitleLiterals || hasFoldedTitleRegexes {
-                guard let windowTitle, !windowTitle.isEmpty else { return false }
-                let matchedLiteral = compiled.foldedGroupIncludeWindowTitleLiterals?.contains(where: {
-                    ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
-                }) ?? false
-                let matchedRegex = compiled.foldedGroupIncludeWindowTitleRegexes?.contains(where: {
-                    ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
-                }) ?? false
-                guard matchedLiteral || matchedRegex else { return false }
+            if !compiled.foldedGroupIncludeWindowTitleLayers.isEmpty {
+                for layer in compiled.foldedGroupIncludeWindowTitleLayers
+                    where !layer.literals.isEmpty || !layer.regexes.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = layer.literals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    })
+                    let matchedRegex = layer.regexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    })
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
+            } else {
+                let hasFoldedTitleLiterals = !(compiled.foldedGroupIncludeWindowTitleLiterals?.isEmpty ?? true)
+                let hasFoldedTitleRegexes = !(compiled.foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+                if hasFoldedTitleLiterals || hasFoldedTitleRegexes {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedLiteral = compiled.foldedGroupIncludeWindowTitleLiterals?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) ?? false
+                    let matchedRegex = compiled.foldedGroupIncludeWindowTitleRegexes?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, compiledRegex: $0)
+                    }) ?? false
+                    guard matchedLiteral || matchedRegex else { return false }
+                }
             }
 
             if !compiled.excludeExecRegexes.isEmpty, let executablePath, !executablePath.isEmpty {
@@ -1420,7 +1511,16 @@ extension AppScoped {
                     return false
                 }
             }
-            if let foldedExec = compiled.foldedGroupIncludeExecRegexes, !foldedExec.isEmpty {
+            if !compiled.foldedGroupIncludeExecRegexLayers.isEmpty {
+                for layer in compiled.foldedGroupIncludeExecRegexLayers where !layer.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard layer.contains(where: {
+                        ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
+                    }) else {
+                        return false
+                    }
+                }
+            } else if let foldedExec = compiled.foldedGroupIncludeExecRegexes, !foldedExec.isEmpty {
                 guard let executablePath, !executablePath.isEmpty else { return false }
                 guard foldedExec.contains(where: {
                     ScopePatternMatcher.matchesExecutablePath(executablePath, compiledRegex: $0)
@@ -1447,18 +1547,33 @@ extension AppScoped {
                     return false
                 }
             }
-            let hasFoldedTitles = !(foldedGroupIncludeWindowTitles?.isEmpty ?? true)
-            let hasFoldedRegexes = !(foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
-            if hasFoldedTitles || hasFoldedRegexes {
-                guard let windowTitle, !windowTitle.isEmpty else { return false }
-                let matchedTitle = foldedGroupIncludeWindowTitles?.contains(where: {
-                    ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
-                }) ?? false
-                let matchedRegex = foldedGroupIncludeWindowTitleRegexes?.contains(where: {
-                    ScopePatternMatcher.matchesWindowTitleRegex(windowTitle, pattern: $0)
-                }) ?? false
-                guard matchedTitle || matchedRegex else {
-                    return false
+            if !foldedGroupIncludeWindowTitleLayers.isEmpty {
+                for layer in foldedGroupIncludeWindowTitleLayers where !layer.isEmpty {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedTitle = layer.literals.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    })
+                    let matchedRegex = layer.regexes.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitleRegex(windowTitle, pattern: $0)
+                    })
+                    guard matchedTitle || matchedRegex else {
+                        return false
+                    }
+                }
+            } else {
+                let hasFoldedTitles = !(foldedGroupIncludeWindowTitles?.isEmpty ?? true)
+                let hasFoldedRegexes = !(foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+                if hasFoldedTitles || hasFoldedRegexes {
+                    guard let windowTitle, !windowTitle.isEmpty else { return false }
+                    let matchedTitle = foldedGroupIncludeWindowTitles?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0)
+                    }) ?? false
+                    let matchedRegex = foldedGroupIncludeWindowTitleRegexes?.contains(where: {
+                        ScopePatternMatcher.matchesWindowTitleRegex(windowTitle, pattern: $0)
+                    }) ?? false
+                    guard matchedTitle || matchedRegex else {
+                        return false
+                    }
                 }
             }
 
@@ -1473,7 +1588,14 @@ extension AppScoped {
                     return false
                 }
             }
-            if let groupExec = foldedGroupIncludeExecPatterns, !groupExec.isEmpty {
+            if !foldedGroupIncludeExecPatternLayers.isEmpty {
+                for layer in foldedGroupIncludeExecPatternLayers where !layer.isEmpty {
+                    guard let executablePath, !executablePath.isEmpty else { return false }
+                    guard layer.contains(where: { ScopePatternMatcher.matchesExecutablePath(executablePath, pattern: $0) }) else {
+                        return false
+                    }
+                }
+            } else if let groupExec = foldedGroupIncludeExecPatterns, !groupExec.isEmpty {
                 guard let executablePath, !executablePath.isEmpty else { return false }
                 guard groupExec.contains(where: { ScopePatternMatcher.matchesExecutablePath(executablePath, pattern: $0) }) else {
                     return false
@@ -1495,7 +1617,17 @@ extension AppScoped {
                 return allowPendingURL
             }
         }
-        if let groupURLs = foldedGroupIncludeURLs, !groupURLs.isEmpty {
+        if !foldedGroupIncludeURLLayers.isEmpty {
+            for layer in foldedGroupIncludeURLLayers where !layer.isEmpty {
+                if let browserURL, !browserURL.isEmpty {
+                    guard layer.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
+                        return false
+                    }
+                } else {
+                    return allowPendingURL
+                }
+            }
+        } else if let groupURLs = foldedGroupIncludeURLs, !groupURLs.isEmpty {
             if let browserURL, !browserURL.isEmpty {
                 guard groupURLs.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
                     return false

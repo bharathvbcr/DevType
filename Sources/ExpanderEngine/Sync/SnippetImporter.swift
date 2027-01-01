@@ -405,18 +405,68 @@ public enum SnippetImporter {
 
         public var groupCount: Int { groups.count }
 
-        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit.
+        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit
+        /// (whole-app rules without a window-title filter).
         public var approvedGlobalMuteBundleIDs: [String] {
             var seen: Set<String> = []
             var ordered: [String] = []
             for proposal in appRuleProposals
-            where proposal.disablesExpansion && proposal.applyGlobalMute && proposal.status == .resolved {
+            where proposal.disablesExpansion
+                && proposal.applyGlobalMute
+                && proposal.status == .resolved
+                && (proposal.filterTitleRegex?.isEmpty ?? true) {
                 for bundleID in proposal.resolvedBundleIDs {
                     let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { continue }
                     let key = trimmed.lowercased()
                     if seen.insert(key).inserted {
                         ordered.append(trimmed)
+                    }
+                }
+            }
+            return ordered
+        }
+
+        /// Deduplicated global `AppContextRule` entries approved for `AppRuleStore` on commit
+        /// (e.g. Espanso `enable: false` rules with `filter_title`).
+        public var approvedGlobalContextRules: [AppContextRule] {
+            var seen: Set<String> = []
+            var ordered: [AppContextRule] = []
+            for proposal in appRuleProposals
+            where proposal.disablesExpansion
+                && proposal.applyGlobalMute
+                && proposal.status == .resolved {
+                guard let rawTitleRegex = proposal.filterTitleRegex?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawTitleRegex.isEmpty else {
+                    continue
+                }
+                let titlePattern = rawTitleRegex.lowercased().hasPrefix(ScopePatternMatcher.regexPrefix)
+                    ? rawTitleRegex
+                    : "\(ScopePatternMatcher.regexPrefix)\(rawTitleRegex)"
+                let bundles = proposal.resolvedBundleIDs
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if bundles.isEmpty {
+                    let key = "|\(titlePattern.lowercased())"
+                    if seen.insert(key).inserted {
+                        ordered.append(AppContextRule(
+                            bundleID: nil,
+                            urlPattern: nil,
+                            windowTitlePattern: titlePattern,
+                            rule: AppRule(enabled: false)
+                        ))
+                    }
+                } else {
+                    for bundleID in bundles {
+                        let key = "\(bundleID.lowercased())|\(titlePattern.lowercased())"
+                        if seen.insert(key).inserted {
+                            ordered.append(AppContextRule(
+                                bundleID: bundleID,
+                                urlPattern: nil,
+                                windowTitlePattern: titlePattern,
+                                rule: AppRule(enabled: false)
+                            ))
+                        }
                     }
                 }
             }
@@ -541,6 +591,7 @@ public enum SnippetImporter {
         }
         public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
         public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
+        public var approvedGlobalContextRules: [AppContextRule] { result.approvedGlobalContextRules }
 
         /// Returns the merge field capabilities for the imported group at `index`.
         public func mergeCapabilities(forGroupAt index: Int) -> MergeFieldCapabilities {
@@ -768,8 +819,7 @@ public enum SnippetImporter {
 
                 let canMuteGlobally = proposal.disablesExpansion
                     && effectiveStatus == .resolved
-                    && !effectiveBundles.isEmpty
-                    && proposal.filterTitleRegex == nil
+                    && (!effectiveBundles.isEmpty || !(proposal.filterTitleRegex?.isEmpty ?? true))
                 let effectiveGlobalMute: Bool
                 if remediation.isSkipped || !canMuteGlobally {
                     effectiveGlobalMute = false

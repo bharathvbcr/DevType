@@ -20,6 +20,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var mountCoordinatorObserverToken: UUID?
     private var mountRowActionTargets: [NSObject] = []
     private let mountedFoldersListStack = NSStackView()
+    var mountedFoldersListStackForTesting: NSStackView { mountedFoldersListStack }
+    private var remoteSubscriptionObserverToken: UUID?
+    private var subscriptionRowActionTargets: [NSObject] = []
+    private let remoteSubscriptionsListStack = NSStackView()
+    private var refreshAllSubscriptionsButton: CapsuleButton?
     let restoreProgressRow: AsyncProgressRowView
 
     private let settingsOpener: SystemSettingsPaneOpener
@@ -83,6 +88,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let repetitionSwitch = NSSwitch()
     private let triggerConflictPickerSwitch = NSSwitch()
     var triggerConflictPickerSwitchForTesting: NSSwitch { triggerConflictPickerSwitch }
+    private let triggerAutocompleteEnabledSwitch = NSSwitch()
+    private let triggerAutocompleteMinPrefixPopup = DevTypeTheme.makePopUpButton()
+    private let triggerAutocompleteAcceptKeyPopup = DevTypeTheme.makePopUpButton()
+    private let triggerAutocompleteNumberShortcutsSwitch = NSSwitch()
+    var triggerAutocompleteEnabledSwitchForTesting: NSSwitch { triggerAutocompleteEnabledSwitch }
+    var triggerAutocompleteMinPrefixPopupForTesting: NSPopUpButton { triggerAutocompleteMinPrefixPopup }
+    var triggerAutocompleteAcceptKeyPopupForTesting: NSPopUpButton { triggerAutocompleteAcceptKeyPopup }
+    var triggerAutocompleteNumberShortcutsSwitchForTesting: NSSwitch { triggerAutocompleteNumberShortcutsSwitch }
+    private static let autocompleteMinPrefixOptions: [Int] = [1, 2, 3, 4, 5, 6]
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -191,6 +205,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 self.refreshMountedFoldersList()
                 self.rescanConflicts()
             }
+        remoteSubscriptionObserverToken = (store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared)
+            .addChangeListener { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.isViewLoaded else { return }
+                    self.refreshRemoteSubscriptionsList()
+                    self.rescanConflicts()
+                }
+            }
     }
 
     @available(*, unavailable)
@@ -200,6 +222,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         if let mountCoordinatorObserverToken {
             (store.mountCoordinator ?? LibraryMountCoordinator.shared)
                 .removeChangeListener(token: mountCoordinatorObserverToken)
+        }
+        if let remoteSubscriptionObserverToken {
+            (store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared)
+                .removeChangeListener(token: remoteSubscriptionObserverToken)
         }
         if let vaultStateObserverToken {
             vaultCoordinator.removeStateObserver(vaultStateObserverToken)
@@ -316,6 +342,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         stackInCard(libraryCard, views: [libraryPathLabel, ioButtons, restoreProgressRow, locationNote, locationButtons])
 
         let mountedCard = buildMountedFoldersCard()
+        let remoteSubscriptionsCard = buildRemoteSubscriptionsCard()
 
         let repetitionCard = makeCard(title: loc.s("prefs.snippets.repetition.card"), symbol: "repeat")
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
@@ -384,22 +411,28 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             views: [conflictPickerRow, conflictPickerHint, conflictsLabel, conflictButtons]
         )
 
+        let autocompleteCard = buildTriggerAutocompleteCard()
+
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(mountedCard)
+        stack.addArrangedSubview(remoteSubscriptionsCard)
         stack.addArrangedSubview(repetitionCard)
+        stack.addArrangedSubview(autocompleteCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, mountedCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, remoteSubscriptionsCard, repetitionCard, autocompleteCard, conflictCard], to: stack)
     }
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
+        refreshTriggerAutocompleteCard()
         refreshScriptMacrosCard()
         refreshSecretProtectionControls()
         refreshSecretCount()
         refreshRetainedDeletedSecretsControls()
         refreshLibraryLocation()
         refreshMountedFoldersList()
+        refreshRemoteSubscriptionsList()
         refreshTriggerConflicts(announceResult: false)
     }
 
@@ -577,28 +610,56 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
 
         var controlViews: [NSView] = [modePopup]
-        if record.isEnabled && !state.status.isHealthy {
-            let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
-                self?.activeMountCoordinator.reloadMount(id: id)
+        if record.isEnabled {
+            if case .conflicted = state.status {
+                let resolveTarget = MountRowActionTarget(mountID: record.id) { [weak self] _, _ in
+                    self?.resolveMountedFolderConflicts(for: state)
+                }
+                mountRowActionTargets.append(resolveTarget)
+                let resolveButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.resolveConflicts"),
+                    symbol: "exclamationmark.triangle",
+                    style: .primary,
+                    target: resolveTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(resolveButton)
             }
-            mountRowActionTargets.append(retryTarget)
-            let retryButton = CapsuleButton(
-                title: loc.s("prefs.mounts.retry"),
-                symbol: "arrow.clockwise",
-                style: .secondary,
-                target: retryTarget,
-                action: #selector(MountRowActionTarget.invoke(_:))
-            )
-            controlViews.append(retryButton)
+            if activeMountCoordinator.hasBackingStore(forMountID: record.id) {
+                let restoreTarget = MountRowActionTarget(mountID: record.id) { [weak self] _, _ in
+                    self?.restoreMountedFolderBackupClicked(for: state)
+                }
+                mountRowActionTargets.append(restoreTarget)
+                let restoreButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.restoreBackup"),
+                    symbol: "clock.arrow.circlepath",
+                    style: .secondary,
+                    target: restoreTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(restoreButton)
+            }
+            if !state.status.isHealthy {
+                let retryTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+                    self?.activeMountCoordinator.reloadMount(id: id)
+                }
+                mountRowActionTargets.append(retryTarget)
+                let retryButton = CapsuleButton(
+                    title: loc.s("prefs.mounts.retry"),
+                    symbol: "arrow.clockwise",
+                    style: .secondary,
+                    target: retryTarget,
+                    action: #selector(MountRowActionTarget.invoke(_:))
+                )
+                controlViews.append(retryButton)
+            }
         }
         controlViews.append(unmountButton)
 
-        let controlsRow = NSStackView(views: controlViews)
-        controlsRow.orientation = .horizontal
-        controlsRow.alignment = .centerY
-        controlsRow.spacing = 8
+        let controlsRow = AdaptiveButtonBar(buttons: controlViews)
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
         rowStack.addArrangedSubview(controlsRow)
+        controlsRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
 
         return container
     }
@@ -706,6 +767,602 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         } catch {
             DevTypeAlert.warn(
                 title: loc.s("mount.unmount.title"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+        }
+    }
+
+    private func resolveMountedFolderConflicts(for state: MountedLibraryState) {
+        LibraryHealthPresenter.presentMountedConflicts(
+            mountID: state.record.id,
+            displayName: state.record.displayName,
+            isReadOnly: state.record.accessMode.isReadOnly,
+            window: view.window,
+            mountCoordinator: activeMountCoordinator,
+            onResolved: { [weak self] in
+                self?.refreshMountedFoldersList()
+                self?.rescanConflicts()
+            }
+        )
+    }
+
+    private func restoreMountedFolderBackupClicked(for state: MountedLibraryState) {
+        let coordinator = activeMountCoordinator
+        let mountID = state.record.id
+        let displayName = state.record.displayName
+        enumerateBackupsForRestore(
+            enumerate: { coordinator.libraryBackups(forMountID: mountID) },
+            onLoaded: { [weak self] backups in
+                guard let self else { return }
+                self.presentMountedRestoreChooser(
+                    backups,
+                    mountID: mountID,
+                    displayName: displayName,
+                    coordinator: coordinator
+                )
+            }
+        )
+    }
+
+    @discardableResult
+    func presentMountedRestoreChooser(
+        _ backups: [SnippetStore.LibraryBackup],
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator? = nil,
+        onConfirmBackup: ((SnippetStore.LibraryBackup) -> Void)? = nil,
+        onRevealBackups: ((URL) -> Void)? = nil
+    ) -> BackupRestoreChooserSheet? {
+        let resolvedCoordinator = coordinator ?? activeMountCoordinator
+        return presentRestoreChooser(
+            backups,
+            title: loc.s("prefs.mounts.restore.title", displayName),
+            backupDirectory: resolvedCoordinator.backupDirectory(forMountID: mountID),
+            onConfirmBackup: onConfirmBackup ?? { [weak self] backup in
+                self?.previewAndRestoreMountedBackup(
+                    backup,
+                    mountID: mountID,
+                    displayName: displayName,
+                    coordinator: resolvedCoordinator
+                )
+            },
+            onRevealBackups: onRevealBackups
+        )
+    }
+
+    private func previewAndRestoreMountedBackup(
+        _ backup: SnippetStore.LibraryBackup,
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let diffResult = coordinator.previewBackupRestoreDiff(forMountID: mountID, fromBackup: backup.url)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch diffResult {
+                case .success(let diff):
+                    LibraryDiffReviewSheet.present(
+                        from: self.view.window,
+                        mode: .backupRestore(backup: backup),
+                        diff: diff,
+                        targetDisplayName: displayName
+                    ) { [weak self] action in
+                        guard let self else { return }
+                        switch action {
+                        case .restore:
+                            self.confirmWritableAndRestoreMountedBackup(
+                                backup,
+                                snippetIDs: nil,
+                                mountID: mountID,
+                                displayName: displayName,
+                                coordinator: coordinator
+                            )
+                        case .restoreSelected(let snippetIDs):
+                            self.confirmWritableAndRestoreMountedBackup(
+                                backup,
+                                snippetIDs: snippetIDs,
+                                mountID: mountID,
+                                displayName: displayName,
+                                coordinator: coordinator
+                            )
+                        case .keepLocal, .keepRemote, .merge, .resolveSelective, .cancel:
+                            return
+                        }
+                    }
+                case .failure(let error):
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.snippets.restore.failed.title"),
+                        message: error.localizedDescription,
+                        window: self.view.window
+                    )
+                }
+            }
+        }
+    }
+
+    private func confirmWritableAndRestoreMountedBackup(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>?,
+        mountID: UUID,
+        displayName: String,
+        coordinator: LibraryMountCoordinator
+    ) {
+        let isReadOnly = coordinator.mountStates()
+            .first(where: { $0.record.id == mountID })?
+            .record.accessMode.isReadOnly ?? false
+        guard isReadOnly else {
+            executeMountedBackupRestore(
+                backup,
+                snippetIDs: snippetIDs,
+                mountID: mountID,
+                coordinator: coordinator
+            )
+            return
+        }
+        DevTypeAlert.present(
+            title: loc.s("mount.readOnly.restorePrompt.title"),
+            message: loc.s("mount.readOnly.restorePrompt.message", displayName),
+            style: .warning,
+            buttons: [
+                loc.s("mount.readOnly.restorePrompt.action"),
+                loc.s("common.cancel")
+            ],
+            window: view.window
+        ) { [weak self] index in
+            guard let self, index == 0 else { return }
+            do {
+                try coordinator.setAccessMode(.readWrite, for: mountID)
+                self.refreshMountedFoldersList()
+                self.executeMountedBackupRestore(
+                    backup,
+                    snippetIDs: snippetIDs,
+                    mountID: mountID,
+                    coordinator: coordinator
+                )
+            } catch {
+                DevTypeAlert.warn(
+                    title: self.loc.s("mount.readOnly.restorePrompt.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+            }
+        }
+    }
+
+    private func executeMountedBackupRestore(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>?,
+        mountID: UUID,
+        coordinator: LibraryMountCoordinator
+    ) {
+        performBackupRestore(backup) {
+            if let snippetIDs {
+                return coordinator.restoreSnippets(
+                    forMountID: mountID,
+                    fromBackup: backup.url,
+                    snippetIDs: snippetIDs
+                )
+            }
+            return coordinator.restoreLibrary(forMountID: mountID, fromBackup: backup.url)
+        }
+    }
+
+    // MARK: - URL Subscriptions
+
+    private var activeRemoteSubscriptionManager: RemoteSubscriptionManager {
+        store.remoteSubscriptionManager ?? RemoteSubscriptionManager.shared
+    }
+
+    private func buildRemoteSubscriptionsCard() -> NSView {
+        let card = makeCard(title: loc.s("prefs.subscriptions.card"), symbol: "globe")
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.note"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        remoteSubscriptionsListStack.orientation = .vertical
+        remoteSubscriptionsListStack.alignment = .leading
+        remoteSubscriptionsListStack.spacing = 10
+        remoteSubscriptionsListStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let addURLButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.add"),
+            symbol: "plus.circle",
+            style: .primary,
+            target: self,
+            action: #selector(addSubscriptionURLClicked)
+        )
+        let refreshAllButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.refreshAll"),
+            symbol: "arrow.clockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(refreshAllSubscriptionsClicked)
+        )
+        refreshAllSubscriptionsButton = refreshAllButton
+
+        let actionsRow = NSStackView(views: [addURLButton, refreshAllButton])
+        actionsRow.orientation = .horizontal
+        actionsRow.alignment = .centerY
+        actionsRow.spacing = 8
+        actionsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(card, views: [note, remoteSubscriptionsListStack, actionsRow])
+        refreshRemoteSubscriptionsList()
+        return card
+    }
+
+    private func refreshRemoteSubscriptionsList() {
+        subscriptionRowActionTargets.removeAll()
+        for subview in remoteSubscriptionsListStack.arrangedSubviews {
+            remoteSubscriptionsListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let states = activeRemoteSubscriptionManager.subscriptionStates()
+        refreshAllSubscriptionsButton?.isHidden = states.isEmpty
+
+        if states.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.subscriptions.empty"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            remoteSubscriptionsListStack.addArrangedSubview(emptyLabel)
+            return
+        }
+
+        for state in states {
+            let rowView = makeRemoteSubscriptionRow(for: state)
+            remoteSubscriptionsListStack.addArrangedSubview(rowView)
+            rowView.widthAnchor.constraint(equalTo: remoteSubscriptionsListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeRemoteSubscriptionRow(for state: RemoteSubscriptionState) -> NSView {
+        let record = state.record
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            border: { DevTypeTheme.cardBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let rowStack = NSStackView()
+        rowStack.orientation = .vertical
+        rowStack.alignment = .leading
+        rowStack.spacing = 6
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
+        ])
+
+        let nameLabel = DevTypeTheme.makeLabel(
+            record.displayName,
+            style: .callout,
+            weight: .semibold,
+            color: record.isEnabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
+        )
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        var headerViews: [NSView] = [nameLabel]
+        if let sourceKind = record.sourceKind {
+            let formatBadge = PillBadgeView(
+                text: sourceKind.displayLabel,
+                tint: DevTypeTheme.accent,
+                style: .micro,
+                weight: .semibold
+            )
+            headerViews.append(formatBadge)
+        }
+
+        let (statusText, statusTint) = subscriptionStatusPresentation(for: state)
+        let statusBadge = PillBadgeView(
+            text: statusText,
+            tint: statusTint,
+            style: .micro,
+            weight: .semibold
+        )
+        headerViews.append(statusBadge)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headerViews.append(spacer)
+
+        let enableTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let toggle = sender as? NSSwitch else { return }
+            self.setSubscriptionEnabled(toggle.state == .on, for: id)
+        }
+        subscriptionRowActionTargets.append(enableTarget)
+        let enableSwitch = NSSwitch()
+        enableSwitch.controlSize = .small
+        enableSwitch.state = record.isEnabled ? .on : .off
+        enableSwitch.target = enableTarget
+        enableSwitch.action = #selector(MountRowActionTarget.invoke(_:))
+        enableSwitch.setAccessibilityLabel(loc.s("prefs.subscriptions.enable.ax", record.displayName))
+        headerViews.append(enableSwitch)
+
+        let headerRow = NSStackView(views: headerViews)
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+
+        let urlLabel = DevTypeTheme.makeLabel(
+            record.urlString,
+            style: .micro,
+            family: .monospaced,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(urlLabel)
+
+        let detailText: String
+        let detailColor: NSColor
+        if let errorText = record.lastError, !errorText.isEmpty {
+            if state.hasCachedSnapshot {
+                detailText = loc.s("prefs.subscriptions.errorWithCache", errorText)
+            } else {
+                detailText = errorText
+            }
+            detailColor = DevTypeTheme.statusOrange
+        } else {
+            detailText = loc.s("prefs.mounts.counts", state.groupCount, state.snippetCount)
+            detailColor = DevTypeTheme.textSecondary
+        }
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .micro,
+            color: detailColor,
+            wrapping: true
+        )
+        rowStack.addArrangedSubview(detailLabel)
+
+        let intervalPopup = DevTypeTheme.makePopUpButton()
+        let intervals = RemoteSubscriptionRefreshInterval.allCases
+        for (index, interval) in intervals.enumerated() {
+            intervalPopup.addItem(withTitle: loc.s(interval.localizationKey))
+            intervalPopup.item(at: index)?.tag = index
+        }
+        if let selectedIndex = intervals.firstIndex(of: record.refreshInterval) {
+            intervalPopup.selectItem(withTag: selectedIndex)
+        }
+        let intervalTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, sender in
+            guard let self, let popup = sender as? NSPopUpButton else { return }
+            let idx = popup.selectedTag()
+            guard intervals.indices.contains(idx) else { return }
+            self.setSubscriptionRefreshInterval(intervals[idx], for: id)
+        }
+        subscriptionRowActionTargets.append(intervalTarget)
+        intervalPopup.target = intervalTarget
+        intervalPopup.action = #selector(MountRowActionTarget.invoke(_:))
+
+        let refreshTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.refreshSubscription(id: id)
+        }
+        subscriptionRowActionTargets.append(refreshTarget)
+        let refreshButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.refreshNow"),
+            symbol: "arrow.clockwise",
+            style: .secondary,
+            target: refreshTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+        refreshButton.isEnabled = !state.isRefreshing
+
+        let unsubscribeTarget = MountRowActionTarget(mountID: record.id) { [weak self] id, _ in
+            self?.unsubscribeRemote(id: id)
+        }
+        subscriptionRowActionTargets.append(unsubscribeTarget)
+        let unsubscribeButton = CapsuleButton(
+            title: loc.s("prefs.subscriptions.unsubscribe"),
+            symbol: "trash",
+            style: .destructive,
+            target: unsubscribeTarget,
+            action: #selector(MountRowActionTarget.invoke(_:))
+        )
+
+        let controlsRow = NSStackView(views: [intervalPopup, refreshButton, unsubscribeButton])
+        controlsRow.orientation = .horizontal
+        controlsRow.alignment = .centerY
+        controlsRow.spacing = 8
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.addArrangedSubview(controlsRow)
+
+        return container
+    }
+
+    private func subscriptionStatusPresentation(for state: RemoteSubscriptionState) -> (String, NSColor) {
+        if state.isRefreshing {
+            return (loc.s("prefs.subscriptions.status.syncing"), DevTypeTheme.accent)
+        }
+        if !state.record.isEnabled {
+            return (loc.s("mount.status.disabled"), DevTypeTheme.statusGray)
+        }
+        switch state.record.syncStatus {
+        case .synced, .notModified:
+            return (loc.s("mount.status.live"), DevTypeTheme.statusGreen)
+        case .pending:
+            return (loc.s("prefs.subscriptions.status.syncing"), DevTypeTheme.accent)
+        case .failed:
+            return (loc.s("mount.status.error"), DevTypeTheme.statusOrange)
+        }
+    }
+
+    @objc private func addSubscriptionURLClicked() {
+        let alert = NSAlert()
+        alert.messageText = loc.s("prefs.subscriptions.add.title")
+        alert.informativeText = loc.s("prefs.subscriptions.add.message")
+        alert.addButton(withTitle: loc.s("prefs.subscriptions.add.confirm"))
+        alert.addButton(withTitle: loc.s("common.cancel"))
+
+        let urlField = NSTextField()
+        urlField.placeholderString = "https://example.com/snippets.json"
+        urlField.translatesAutoresizingMaskIntoConstraints = false
+
+        let nameField = NSTextField()
+        nameField.placeholderString = loc.s("prefs.subscriptions.add.namePlaceholder")
+        nameField.translatesAutoresizingMaskIntoConstraints = false
+
+        let intervals = RemoteSubscriptionRefreshInterval.allCases
+        let intervalPopup = DevTypeTheme.makePopUpButton()
+        for (index, interval) in intervals.enumerated() {
+            intervalPopup.addItem(withTitle: loc.s(interval.localizationKey))
+            intervalPopup.item(at: index)?.tag = index
+        }
+        if let dailyIndex = intervals.firstIndex(of: .daily) {
+            intervalPopup.selectItem(withTag: dailyIndex)
+        }
+
+        let urlLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.urlLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let nameLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.nameLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        let intervalLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.subscriptions.add.intervalLabel"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+
+        let accessory = NSStackView(views: [
+            urlLabel,
+            urlField,
+            nameLabel,
+            nameField,
+            intervalLabel,
+            intervalPopup
+        ])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 6
+        accessory.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            accessory.widthAnchor.constraint(equalToConstant: 360),
+            urlField.widthAnchor.constraint(equalTo: accessory.widthAnchor),
+            nameField.widthAnchor.constraint(equalTo: accessory.widthAnchor)
+        ])
+        accessory.layoutSubtreeIfNeeded()
+        accessory.frame = NSRect(origin: .zero, size: accessory.fittingSize)
+        alert.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            let rawURL = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let idx = intervalPopup.selectedTag()
+            let interval = intervals.indices.contains(idx) ? intervals[idx] : .daily
+
+            if case .failure(let error) = RemoteSubscriptionURLValidator.validate(rawURL) {
+                DevTypeAlert.warn(
+                    title: self.loc.s("prefs.subscriptions.add.title"),
+                    message: error.localizedDescription,
+                    window: self.view.window
+                )
+                return
+            }
+
+            Task { @MainActor in
+                do {
+                    _ = try await self.activeRemoteSubscriptionManager.subscribe(
+                        urlString: rawURL,
+                        displayName: rawName.isEmpty ? nil : rawName,
+                        refreshInterval: interval
+                    )
+                    self.refreshRemoteSubscriptionsList()
+                    self.rescanConflicts()
+                } catch {
+                    DevTypeAlert.warn(
+                        title: self.loc.s("prefs.subscriptions.add.title"),
+                        message: error.localizedDescription,
+                        window: self.view.window
+                    )
+                }
+            }
+        }
+
+        if let window = view.window {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
+        }
+    }
+
+    @objc private func refreshAllSubscriptionsClicked() {
+        Task { @MainActor in
+            await self.activeRemoteSubscriptionManager.refreshAllEnabled()
+            self.refreshRemoteSubscriptionsList()
+            self.rescanConflicts()
+        }
+    }
+
+    private func refreshSubscription(id: UUID) {
+        Task { @MainActor in
+            _ = await self.activeRemoteSubscriptionManager.refresh(id: id)
+            self.refreshRemoteSubscriptionsList()
+            self.rescanConflicts()
+        }
+    }
+
+    private func setSubscriptionEnabled(_ enabled: Bool, for id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.setEnabled(enabled, for: id)
+            refreshRemoteSubscriptionsList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshRemoteSubscriptionsList()
+        }
+    }
+
+    private func setSubscriptionRefreshInterval(_ interval: RemoteSubscriptionRefreshInterval, for id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.setRefreshInterval(interval, for: id)
+            refreshRemoteSubscriptionsList()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
+                message: error.localizedDescription,
+                window: view.window
+            )
+            refreshRemoteSubscriptionsList()
+        }
+    }
+
+    private func unsubscribeRemote(id: UUID) {
+        do {
+            try activeRemoteSubscriptionManager.unsubscribe(id: id)
+            refreshRemoteSubscriptionsList()
+            rescanConflicts()
+        } catch {
+            DevTypeAlert.warn(
+                title: loc.s("prefs.subscriptions.card"),
                 message: error.localizedDescription,
                 window: view.window
             )
@@ -1880,9 +2537,29 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         onConfirmBackup: ((SnippetStore.LibraryBackup) -> Void)? = nil,
         onRevealBackups: ((URL) -> Void)? = nil
     ) -> BackupRestoreChooserSheet? {
+        presentRestoreChooser(
+            backups,
+            title: nil,
+            backupDirectory: store.libraryBackupDirectory,
+            onConfirmBackup: onConfirmBackup ?? { [weak self] backup in
+                self?.previewAndRestore(backup, store: store)
+            },
+            onRevealBackups: onRevealBackups
+        )
+    }
+
+    @discardableResult
+    private func presentRestoreChooser(
+        _ backups: [SnippetStore.LibraryBackup],
+        title: String?,
+        backupDirectory: URL?,
+        onConfirmBackup: @escaping (SnippetStore.LibraryBackup) -> Void,
+        onRevealBackups: ((URL) -> Void)?
+    ) -> BackupRestoreChooserSheet? {
+        let alertTitle = title ?? loc.s("prefs.snippets.restore")
         guard !backups.isEmpty else {
             DevTypeAlert.info(
-                title: loc.s("prefs.snippets.restore"),
+                title: alertTitle,
                 message: loc.s("prefs.snippets.restore.none"),
                 window: view.window
             )
@@ -1890,23 +2567,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         }
         return BackupRestoreChooserSheet.present(
             from: view.window,
+            title: title,
             backups: backups,
             itemTitle: { self.restoreItemTitle(for: $0) },
             loc: loc,
-            onAction: { [weak self] action in
-                guard let self else { return }
+            onAction: { action in
                 switch action {
                 case .confirm(let backup):
-                    if let onConfirmBackup {
-                        onConfirmBackup(backup)
-                    } else {
-                        self.previewAndRestore(backup, store: store)
-                    }
+                    onConfirmBackup(backup)
                 case .reveal:
+                    guard let backupDirectory else { return }
                     if let onRevealBackups {
-                        onRevealBackups(store.libraryBackupDirectory)
+                        onRevealBackups(backupDirectory)
                     } else {
-                        NSWorkspace.shared.activateFileViewerSelecting([store.libraryBackupDirectory])
+                        NSWorkspace.shared.activateFileViewerSelecting([backupDirectory])
                     }
                 case .cancel:
                     break
@@ -2105,6 +2779,176 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// off revokes consent and forgets everything rather than merely pausing.
     @objc private func triggerConflictPickerChanged() {
         EventTapEngine.isTriggerConflictPickerEnabled = triggerConflictPickerSwitch.state == .on
+    }
+
+    // MARK: - Inline Trigger Autocomplete
+
+    private func buildTriggerAutocompleteCard() -> NSView {
+        let card = makeCard(
+            title: loc.s("prefs.snippets.autocomplete.card"),
+            symbol: "text.badge.checkmark"
+        )
+
+        let enableRow = makeToggleRow(
+            title: loc.s("prefs.snippets.autocomplete.enable"),
+            toggle: triggerAutocompleteEnabledSwitch,
+            action: #selector(triggerAutocompleteEnabledChanged)
+        )
+
+        triggerAutocompleteMinPrefixPopup.removeAllItems()
+        for length in Self.autocompleteMinPrefixOptions {
+            let title = length == TriggerAutocompletePreferences.defaultMinPrefixLength
+                ? loc.s("prefs.snippets.autocomplete.minPrefix.defaultOption", length)
+                : loc.s("prefs.snippets.autocomplete.minPrefix.option", length)
+            triggerAutocompleteMinPrefixPopup.addItem(withTitle: title)
+            triggerAutocompleteMinPrefixPopup.lastItem?.representedObject = length
+        }
+        triggerAutocompleteMinPrefixPopup.target = self
+        triggerAutocompleteMinPrefixPopup.action = #selector(triggerAutocompleteMinPrefixChanged)
+        triggerAutocompleteMinPrefixPopup.setAccessibilityLabel(loc.s("prefs.snippets.autocomplete.minPrefix"))
+        triggerAutocompleteMinPrefixPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let minPrefixLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.minPrefix"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        minPrefixLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let minPrefixRow = PreferenceRowView()
+        minPrefixRow.translatesAutoresizingMaskIntoConstraints = false
+        minPrefixRow.addSubview(minPrefixLabel)
+        minPrefixRow.addSubview(triggerAutocompleteMinPrefixPopup)
+        NSLayoutConstraint.activate([
+            minPrefixLabel.leadingAnchor.constraint(equalTo: minPrefixRow.leadingAnchor),
+            minPrefixLabel.centerYAnchor.constraint(equalTo: minPrefixRow.centerYAnchor),
+            triggerAutocompleteMinPrefixPopup.leadingAnchor.constraint(
+                greaterThanOrEqualTo: minPrefixLabel.trailingAnchor,
+                constant: 12
+            ),
+            triggerAutocompleteMinPrefixPopup.trailingAnchor.constraint(equalTo: minPrefixRow.trailingAnchor),
+            triggerAutocompleteMinPrefixPopup.topAnchor.constraint(equalTo: minPrefixRow.topAnchor),
+            triggerAutocompleteMinPrefixPopup.bottomAnchor.constraint(equalTo: minPrefixRow.bottomAnchor)
+        ])
+
+        triggerAutocompleteAcceptKeyPopup.removeAllItems()
+        for option in TriggerAutocompleteAcceptKey.allCases {
+            let title: String
+            switch option {
+            case .tab:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.tab")
+            case .returnKey:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.return")
+            case .tabOrReturn:
+                title = loc.s("prefs.snippets.autocomplete.acceptKey.tabOrReturn")
+            }
+            triggerAutocompleteAcceptKeyPopup.addItem(withTitle: title)
+            triggerAutocompleteAcceptKeyPopup.lastItem?.representedObject = option.rawValue
+        }
+        triggerAutocompleteAcceptKeyPopup.target = self
+        triggerAutocompleteAcceptKeyPopup.action = #selector(triggerAutocompleteAcceptKeyChanged)
+        triggerAutocompleteAcceptKeyPopup.setAccessibilityLabel(loc.s("prefs.snippets.autocomplete.acceptKey"))
+        triggerAutocompleteAcceptKeyPopup.translatesAutoresizingMaskIntoConstraints = false
+
+        let acceptKeyLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.acceptKey"),
+            style: .callout,
+            color: DevTypeTheme.textPrimary
+        )
+        acceptKeyLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let acceptKeyRow = PreferenceRowView()
+        acceptKeyRow.translatesAutoresizingMaskIntoConstraints = false
+        acceptKeyRow.addSubview(acceptKeyLabel)
+        acceptKeyRow.addSubview(triggerAutocompleteAcceptKeyPopup)
+        NSLayoutConstraint.activate([
+            acceptKeyLabel.leadingAnchor.constraint(equalTo: acceptKeyRow.leadingAnchor),
+            acceptKeyLabel.centerYAnchor.constraint(equalTo: acceptKeyRow.centerYAnchor),
+            triggerAutocompleteAcceptKeyPopup.leadingAnchor.constraint(
+                greaterThanOrEqualTo: acceptKeyLabel.trailingAnchor,
+                constant: 12
+            ),
+            triggerAutocompleteAcceptKeyPopup.trailingAnchor.constraint(equalTo: acceptKeyRow.trailingAnchor),
+            triggerAutocompleteAcceptKeyPopup.topAnchor.constraint(equalTo: acceptKeyRow.topAnchor),
+            triggerAutocompleteAcceptKeyPopup.bottomAnchor.constraint(equalTo: acceptKeyRow.bottomAnchor)
+        ])
+
+        let numberShortcutsRow = makeToggleRow(
+            title: loc.s("prefs.snippets.autocomplete.numberShortcuts"),
+            toggle: triggerAutocompleteNumberShortcutsSwitch,
+            action: #selector(triggerAutocompleteNumberShortcutsChanged)
+        )
+
+        let note = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.autocomplete.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        note.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshTriggerAutocompleteCard()
+        stackInCard(card, views: [enableRow, minPrefixRow, acceptKeyRow, numberShortcutsRow, note])
+        return card
+    }
+
+    private func refreshTriggerAutocompleteCard() {
+        let enabled = TriggerAutocompletePreferences.storedEnabled(defaults: defaults)
+        triggerAutocompleteEnabledSwitch.state = enabled ? .on : .off
+        triggerAutocompleteMinPrefixPopup.isEnabled = enabled
+        triggerAutocompleteAcceptKeyPopup.isEnabled = enabled
+        triggerAutocompleteNumberShortcutsSwitch.isEnabled = enabled
+        triggerAutocompleteNumberShortcutsSwitch.state =
+            TriggerAutocompletePreferences.storedNumberShortcutsEnabled(defaults: defaults) ? .on : .off
+
+        let currentMin = TriggerAutocompletePreferences.storedMinPrefixLength(defaults: defaults)
+        if let idx = Self.autocompleteMinPrefixOptions.firstIndex(of: currentMin) {
+            triggerAutocompleteMinPrefixPopup.selectItem(at: idx)
+        } else if let defaultIdx = Self.autocompleteMinPrefixOptions.firstIndex(
+            of: TriggerAutocompletePreferences.defaultMinPrefixLength
+        ) {
+            triggerAutocompleteMinPrefixPopup.selectItem(at: defaultIdx)
+        }
+
+        let currentAcceptKey = TriggerAutocompletePreferences.storedAcceptKey(defaults: defaults)
+        if let idx = TriggerAutocompleteAcceptKey.allCases.firstIndex(of: currentAcceptKey) {
+            triggerAutocompleteAcceptKeyPopup.selectItem(at: idx)
+        }
+    }
+
+    @objc private func triggerAutocompleteEnabledChanged() {
+        let enabled = triggerAutocompleteEnabledSwitch.state == .on
+        TriggerAutocompletePreferences.setEnabled(enabled, defaults: defaults)
+        if !enabled {
+            TriggerAutocompleteCoordinator.shared.dismiss(reason: .disabled)
+        }
+        refreshTriggerAutocompleteCard()
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteMinPrefixChanged() {
+        guard let length = triggerAutocompleteMinPrefixPopup.selectedItem?.representedObject as? Int else {
+            return
+        }
+        TriggerAutocompletePreferences.setMinPrefixLength(length, defaults: defaults)
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteAcceptKeyChanged() {
+        guard let raw = triggerAutocompleteAcceptKeyPopup.selectedItem?.representedObject as? String,
+              let key = TriggerAutocompleteAcceptKey(rawValue: raw) else {
+            return
+        }
+        TriggerAutocompletePreferences.setAcceptKey(key, defaults: defaults)
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func triggerAutocompleteNumberShortcutsChanged() {
+        TriggerAutocompletePreferences.setNumberShortcutsEnabled(
+            triggerAutocompleteNumberShortcutsSwitch.state == .on,
+            defaults: defaults
+        )
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc private func repetitionChanged() {
@@ -2411,6 +3255,7 @@ final class BackupRestoreChooserSheet: NSViewController, ThemeReactive {
     @discardableResult
     static func present(
         from hostWindow: NSWindow?,
+        title: String? = nil,
         backups: [SnippetStore.LibraryBackup],
         itemTitle: (SnippetStore.LibraryBackup) -> String,
         loc: LocalizationManager = .shared,
@@ -2428,15 +3273,15 @@ final class BackupRestoreChooserSheet: NSViewController, ThemeReactive {
                 presenter.dismiss(afterDismiss: afterDismiss)
             }
         )
-        let title = loc.s("prefs.snippets.restore")
+        let sheetTitle = title ?? loc.s("prefs.snippets.restore")
         let sheetWindow = ModalSheetWindow(contentViewController: controller)
         sheetWindow.styleMask = [.titled, .closable]
-        sheetWindow.title = title
+        sheetWindow.title = sheetTitle
         sheetWindow.isReleasedWhenClosed = false
-        sheetWindow.setAccessibilityTitle(title)
-        sheetWindow.setAccessibilityLabel(title)
+        sheetWindow.setAccessibilityTitle(sheetTitle)
+        sheetWindow.setAccessibilityLabel(sheetTitle)
         controller.configureSheetWindow(sheetWindow)
-        DevTypeTheme.styleWindow(sheetWindow, title: title)
+        DevTypeTheme.styleWindow(sheetWindow, title: sheetTitle)
         controller.applyTheme(ThemeEngine.shared.snapshot)
         controller.rebuildKeyViewLoop(in: sheetWindow)
 

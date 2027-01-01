@@ -291,7 +291,7 @@ final class SourceContractTests: XCTestCase {
             controller.range(of: "let destination = lock.withLock { sessionSourceApp }"),
             "the dictation's own target app must be captured for the transform"
         )
-        let transform = try XCTUnwrap(controller.range(of: "AITextTransformer.shared.transform("))
+        let transform = try XCTUnwrap(controller.range(of: "AITransformRouter.shared"))
         XCTAssertTrue(
             capture.upperBound <= transform.lowerBound,
             "Reading the destination after the transform completes reads a focus that may have moved"
@@ -618,7 +618,7 @@ final class SourceContractTests: XCTestCase {
     func testInlineSearchPanelReadsSelectionBeforeActivatingDevType() throws {
         let text = try source("Sources/DevTypeAppCore/InlineSearchPanel.swift")
 
-        guard let readOffset = offset(of: "SelectionReader.readSelection {", in: text) else {
+        guard let readOffset = offset(of: "SelectionReader.readSelectionWithSecureFocusSnapshot {", in: text) else {
             return XCTFail(
                 "InlineSearchPanel must capture the selection at panel-open time. "
                     + "Without it, palette commands have no selection to act on."
@@ -655,7 +655,7 @@ final class SourceContractTests: XCTestCase {
             openBody.contains("InteractiveOverlayCoordinator.shared.present("),
             "open must not present the panel; only the read's completion may build and show it."
         )
-        guard let completionOffset = offset(of: "SelectionReader.readSelection {", in: openBody),
+        guard let completionOffset = offset(of: "SelectionReader.readSelectionWithSecureFocusSnapshot {", in: openBody),
               let presentCall = offset(of: "present(", in: openBody) else {
             return XCTFail("open must hand the read's outcome to present from the completion.")
         }

@@ -108,6 +108,9 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     let partContentView = FormMultilineTextView()
     let condBranchesView = FormMultilineTextView()
     let condDefaultField = GlassTextField()
+    let dateFormatPopUp = DevTypeTheme.makePopUpButton()
+    let dateFormatField = GlassTextField()
+    let dateDefaultField = GlassTextField()
     let rememberLastValueSwitch = NSSwitch()
     let textResolvedDefaultLabel = DevTypeTheme.makeLabel(
         "",
@@ -116,6 +119,12 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         wrapping: true
     )
     let areaResolvedDefaultLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .caption2,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    let dateResolvedDefaultLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
         color: DevTypeTheme.textSecondary,
@@ -142,6 +151,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     private var popupSection: NSView!
     private var partSection: NSView!
     private var conditionalSection: NSView!
+    private var dateSection: NSView!
     private var areaBoxBottomToContainer: NSLayoutConstraint?
     private var areaBoxBottomToPreview: NSLayoutConstraint?
     private lazy var validationFeedback = InlineValidationFeedback(
@@ -162,6 +172,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             [popupOptionsView, popupDefaultField],
             [partIncludeSwitch, partContentView],
             [condBranchesView, condDefaultField],
+            [dateFormatPopUp, dateFormatField, dateDefaultField],
             [rememberLastValueSwitch],
             [cancelButton, saveButton]
         ]
@@ -230,6 +241,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         kindControl.setLabel(loc.s("fillin.builder.type.popup"), forSegment: 2)
         kindControl.setLabel(loc.s("fillin.builder.type.part"), forSegment: 3)
         kindControl.setLabel(loc.s("fillin.builder.type.conditional"), forSegment: 4)
+        kindControl.setLabel(loc.s("fillin.builder.type.date"), forSegment: 5)
         kindControl.segmentStyle = .rounded
         kindControl.trackingMode = .selectOne
         kindControl.selectedSegment = FillInSpec.Kind.allCases.firstIndex(of: selectedKind) ?? 0
@@ -260,8 +272,9 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         popupSection = makePopupSection()
         partSection = makePartSection()
         conditionalSection = makeConditionalSection()
+        dateSection = makeDateSection()
 
-        for section in [textSection!, areaSection!, popupSection!, partSection!, conditionalSection!] {
+        for section in [textSection!, areaSection!, popupSection!, partSection!, conditionalSection!, dateSection!] {
             section.translatesAutoresizingMaskIntoConstraints = false
             dynamicHost.addSubview(section)
             NSLayoutConstraint.activate([
@@ -433,7 +446,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             target = partContentView
         case .conditional:
             target = condBranchesView
-        case .text, .area, .popup:
+        case .text, .area, .popup, .date:
             target = nameField
         }
         view.window?.makeFirstResponder(target)
@@ -457,8 +470,11 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         case .popup: defaultVal = popupDefaultField.stringValue
         case .part: defaultVal = ""
         case .conditional: defaultVal = condDefaultField.stringValue
+        case .date: defaultVal = dateDefaultField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let parsedBranches = Self.parseBranches(from: condBranchesView.string)
+        let rawDateFormat = dateFormatField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDateFormat = rawDateFormat.isEmpty ? DateFormatLibrary.defaultFillDateFormat : rawDateFormat
         return FillInSpec(
             kind: selectedKind,
             name: nameField.stringValue,
@@ -467,7 +483,8 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             includeByDefault: partIncludeSwitch.state == .on,
             content: partContentView.string,
             branches: parsedBranches,
-            rememberLastValue: rememberLastValueSwitch.state == .on
+            rememberLastValue: rememberLastValueSwitch.state == .on,
+            dateFormat: resolvedDateFormat
         )
     }
 
@@ -748,6 +765,93 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         return container
     }
 
+    private func makeDateSection() -> NSView {
+        let container = NSView()
+        let formatCaption = makeHiddenCaption(loc.s("fillin.builder.dateFormat"))
+        let initialFormat = initialSpec.dateFormat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? DateFormatLibrary.defaultFillDateFormat
+            : initialSpec.dateFormat
+
+        dateFormatPopUp.translatesAutoresizingMaskIntoConstraints = false
+        dateFormatPopUp.removeAllItems()
+        for preset in DateFormatLibrary.presets {
+            let item = NSMenuItem(
+                title: "\(preset.title) — \(DateFormatLibrary.example(for: preset))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = preset.id
+            dateFormatPopUp.menu?.addItem(item)
+        }
+        let customItem = NSMenuItem(
+            title: loc.s("fillin.builder.dateFormat.custom"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        customItem.representedObject = nil
+        dateFormatPopUp.menu?.addItem(customItem)
+        dateFormatPopUp.target = self
+        dateFormatPopUp.action = #selector(dateFormatPresetChanged(_:))
+        dateFormatPopUp.setAccessibilityLabel(loc.s("fillin.builder.dateFormat"))
+        dateFormatPopUp.identifier = NSUserInterfaceItemIdentifier("fillin.builder.dateFormatPopUp")
+        syncDateFormatPopUpSelection(for: initialFormat)
+
+        dateFormatField.stringValue = initialFormat
+        dateFormatField.placeholderString = loc.s("fillin.builder.dateFormat.placeholder")
+        dateFormatField.delegate = self
+        dateFormatField.setAccessibilityLabel(loc.s("fillin.builder.dateFormat"))
+        dateFormatField.identifier = NSUserInterfaceItemIdentifier("fillin.builder.dateFormatField")
+
+        let defaultCaption = makeHiddenCaption(loc.s("fillin.builder.dateDefault"))
+        dateDefaultField.stringValue = initialSpec.kind == .date ? initialSpec.defaultValue : ""
+        dateDefaultField.placeholderString = loc.s("fillin.builder.dateDefault.placeholder")
+        dateDefaultField.delegate = self
+        dateDefaultField.setAccessibilityLabel(loc.s("fillin.builder.dateDefault"))
+        dateDefaultField.identifier = NSUserInterfaceItemIdentifier("fillin.builder.dateDefaultField")
+
+        configureResolvedDefaultLabel(dateResolvedDefaultLabel, identifier: "fillin.builder.dateResolvedDefaultPreview")
+
+        container.addSubview(formatCaption)
+        container.addSubview(dateFormatPopUp)
+        container.addSubview(dateFormatField)
+        container.addSubview(defaultCaption)
+        container.addSubview(dateDefaultField)
+        container.addSubview(dateResolvedDefaultLabel)
+
+        NSLayoutConstraint.activate([
+            formatCaption.topAnchor.constraint(equalTo: container.topAnchor),
+            formatCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            dateFormatPopUp.topAnchor.constraint(equalTo: formatCaption.bottomAnchor, constant: 4),
+            dateFormatPopUp.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dateFormatPopUp.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            dateFormatField.topAnchor.constraint(equalTo: dateFormatPopUp.bottomAnchor, constant: 6),
+            dateFormatField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dateFormatField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            defaultCaption.topAnchor.constraint(equalTo: dateFormatField.bottomAnchor, constant: 10),
+            defaultCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            dateDefaultField.topAnchor.constraint(equalTo: defaultCaption.bottomAnchor, constant: 4),
+            dateDefaultField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            dateDefaultField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            dateResolvedDefaultLabel.topAnchor.constraint(equalTo: dateDefaultField.bottomAnchor, constant: 6),
+            dateResolvedDefaultLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            dateResolvedDefaultLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -2),
+            dateResolvedDefaultLabel.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func syncDateFormatPopUpSelection(for format: String) {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let index = DateFormatLibrary.presets.firstIndex(where: { $0.id == trimmed }) {
+            dateFormatPopUp.selectItem(at: index)
+        } else {
+            dateFormatPopUp.selectItem(at: DateFormatLibrary.presets.count)
+        }
+    }
+
     private func makeTextViewBox(
         textView: FormMultilineTextView,
         initialText: String,
@@ -790,6 +894,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         setViewVisibility(popupSection, isHidden: selectedKind != .popup)
         setViewVisibility(partSection, isHidden: selectedKind != .part)
         setViewVisibility(conditionalSection, isHidden: selectedKind != .conditional)
+        setViewVisibility(dateSection, isHidden: selectedKind != .date)
         updateKeyViewLoop()
     }
 
@@ -807,7 +912,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             hasReservedMarker = !FillInBuilder.contentIsRepresentable(spec.content)
         case .conditional:
             hasReservedMarker = spec.branches.contains { !FillInBuilder.contentIsRepresentable($0.content) }
-        case .text, .area, .popup:
+        case .text, .area, .popup, .date:
             hasReservedMarker = false
         }
         if hasReservedMarker {
@@ -864,6 +969,22 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             areaResolvedDefaultLabel.isHidden = true
             areaBoxBottomToPreview?.isActive = false
             areaBoxBottomToContainer?.isActive = true
+        }
+
+        if selectedKind == .date {
+            let format = dateFormatField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let defaultSpec = dateDefaultField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedDefault = DateFormatLibrary.parseFillDateDefault(defaultSpec, format: format)
+            if parsedDefault == nil, !defaultSpec.isEmpty {
+                dateResolvedDefaultLabel.stringValue = loc.s("fillin.builder.dateDefault.unreadable")
+            } else {
+                let formatted = DateFormatLibrary.formatFillDate(parsedDefault ?? Date(), format: format)
+                dateResolvedDefaultLabel.stringValue = loc.s("fillin.builder.resolvedPreview", formatted)
+            }
+            dateResolvedDefaultLabel.isHidden = false
+        } else {
+            dateResolvedDefaultLabel.stringValue = ""
+            dateResolvedDefaultLabel.isHidden = true
         }
     }
 
@@ -941,7 +1062,7 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
             let newCaret = min(clampedLocation + (token as NSString).length, updatedLength)
             defaultAreaView.setSelectedRange(NSRange(location: max(0, newCaret), length: 0))
             refreshState()
-        case .popup, .part, .conditional:
+        case .popup, .part, .conditional, .date:
             break
         }
     }
@@ -964,6 +1085,13 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
         refreshState()
     }
 
+    @objc private func dateFormatPresetChanged(_ sender: NSPopUpButton) {
+        if let presetID = sender.selectedItem?.representedObject as? String {
+            dateFormatField.stringValue = presetID
+        }
+        refreshState()
+    }
+
     @objc func saveTapped() {
         let spec = currentSpec
         guard let token = try? spec.buildToken() else {
@@ -979,10 +1107,13 @@ final class FillInBuilderController: AccessiblePanelController, NSTextFieldDeleg
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        if let field = notification.object as? NSTextField,
-           field === defaultTextField,
-           let editor = field.currentEditor() as? NSTextView {
-            lastTextDefaultSelection = editor.selectedRange()
+        if let field = notification.object as? NSTextField {
+            if field === defaultTextField,
+               let editor = field.currentEditor() as? NSTextView {
+                lastTextDefaultSelection = editor.selectedRange()
+            } else if field === dateFormatField {
+                syncDateFormatPopUpSelection(for: field.stringValue)
+            }
         }
         refreshState()
     }

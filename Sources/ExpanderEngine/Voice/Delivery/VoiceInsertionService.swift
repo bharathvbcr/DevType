@@ -32,12 +32,15 @@ public final class VoiceInsertionService {
     typealias InjectionSubmit = (VoiceReconciledEdit, @escaping TextInjectionPipeline.InjectionCompletion) -> Void
     private let submitOverride: InjectionSubmit?
     private let liveModeOverride: VoicePreferences.LiveDeliveryMode?
-
+    private let muteStore: AppMuteStore
+    private let frontmostBundleIdentifierProvider: () -> String?
     private let focusedField: (pid_t) -> AXElementHandle?
 
-    private init() {
+    private init(muteStore: AppMuteStore = .shared) {
         submitOverride = nil
         liveModeOverride = nil
+        self.muteStore = muteStore
+        frontmostBundleIdentifierProvider = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
         focusedField = { VoiceInsertionField.forInsertion(in: $0) }
     }
 
@@ -45,10 +48,16 @@ public final class VoiceInsertionService {
     init(
         submit: @escaping InjectionSubmit,
         liveMode: VoicePreferences.LiveDeliveryMode = .insertAtEnd,
+        muteStore: AppMuteStore = .shared,
+        frontmostBundleIdentifierProvider: @escaping () -> String? = {
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        },
         focusedField: @escaping (pid_t) -> AXElementHandle? = { _ in nil }
     ) {
         submitOverride = submit
         liveModeOverride = liveMode
+        self.muteStore = muteStore
+        self.frontmostBundleIdentifierProvider = frontmostBundleIdentifierProvider
         self.focusedField = focusedField
     }
 
@@ -125,6 +134,11 @@ public final class VoiceInsertionService {
         text.reduce(into: 0) { count, character in
             if character.isLetter || character.isNumber { count += 1 }
         }
+    }
+
+    private func isTargetOrFrontmostMuted(leaseBundleID: String?) -> Bool {
+        muteStore.isMutedInCurrentContext(leaseBundleID)
+            || muteStore.isMutedInCurrentContext(frontmostBundleIdentifierProvider())
     }
 
     /// What the last finished dictation put into a document.
@@ -251,6 +265,13 @@ public final class VoiceInsertionService {
             VoiceDiagnosticsRecorder.shared.record("segment.withheldTargetMismatch")
             return
         }
+        if isTargetOrFrontmostMuted(leaseBundleID: targetLease?.bundleIdentifier) {
+            DevTypeLog.voice.notice(
+                "[Voice] live segment withheld — target or frontmost app is muted"
+            )
+            VoiceDiagnosticsRecorder.shared.record("segment.withheldMutedApp")
+            return
+        }
 
         let target = assembler.cumulativeText
         let settled = assembler.settledText
@@ -290,7 +311,7 @@ public final class VoiceInsertionService {
             return
         }
         liveWriteInFlight = true
-        inject(edit) { [weak self] outcome in
+        inject(edit, leaseBundleID: targetLease?.bundleIdentifier) { [weak self] outcome in
             Task { @MainActor in
                 guard let self, self.session === currentSession else { return }
                 self.liveWriteInFlight = false
@@ -354,7 +375,9 @@ public final class VoiceInsertionService {
         if Self.shouldWithholdLiveSegment(
             leasePID: targetLease.processIdentifier,
             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
-        ) { return result(.targetMismatch) }
+        ) || isTargetOrFrontmostMuted(leaseBundleID: targetLease.bundleIdentifier) {
+            return result(.targetMismatch)
+        }
         if let boundSession,
            boundSession.id != sessionID || boundSession.generation != generation || self.targetLease != targetLease {
             return result(.cancelled)
@@ -369,7 +392,9 @@ public final class VoiceInsertionService {
         if Self.shouldWithholdLiveSegment(
             leasePID: targetLease.processIdentifier,
             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
-        ) { return result(.targetMismatch) }
+        ) || isTargetOrFrontmostMuted(leaseBundleID: targetLease.bundleIdentifier) {
+            return result(.targetMismatch)
+        }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.utf8.count <= SpeechSegment.maximumTranscriptBytes else { return result(.failed) }
@@ -403,7 +428,7 @@ public final class VoiceInsertionService {
         VoiceDiagnosticsRecorder.shared.record("deliver.final", cumulative: trimmed,
                                                erase: edit.eraseCount, inject: edit.textToInject)
         let outcome = await withCheckedContinuation { continuation in
-            inject(edit) { continuation.resume(returning: $0) }
+            inject(edit, leaseBundleID: targetLease.bundleIdentifier) { continuation.resume(returning: $0) }
         }
         guard session === currentSession, !Task.isCancelled, sessionIsCurrent() else { return result(.cancelled) }
         switch outcome {
@@ -428,6 +453,7 @@ public final class VoiceInsertionService {
         let mayErase = !liveWriteInFlight && deliveryPhase != .finalizing && !deliveryFailed
             && !Self.shouldWithholdLiveSegment(leasePID: targetLease?.processIdentifier,
                 frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+            && !isTargetOrFrontmostMuted(leaseBundleID: targetLease?.bundleIdentifier)
         _ = session.advanceGenerationAndCancelAll()
         session = SessionTaskBag(sessionID: VoiceSessionID())
         sessionIsCurrent = { true }
@@ -443,7 +469,7 @@ public final class VoiceInsertionService {
             return 0
         }
         VoiceDiagnosticsRecorder.shared.record("rollback", erase: edit.eraseCount)
-        inject(edit) { _ in }
+        inject(edit, leaseBundleID: targetLease?.bundleIdentifier) { _ in }
         return edit.eraseCount
     }
 
@@ -458,8 +484,16 @@ public final class VoiceInsertionService {
     /// the host moved, those backspaces land on the user's own content. A verified plan lets
     /// the precondition refuse instead, and `ErasePlan(text:)` also derives the UTF-16 width
     /// from the text rather than reusing a grapheme count for both units.
-    private func inject(_ edit: VoiceReconciledEdit, completion: @escaping TextInjectionPipeline.InjectionCompletion) {
+    private func inject(
+        _ edit: VoiceReconciledEdit,
+        leaseBundleID: String?,
+        completion: @escaping TextInjectionPipeline.InjectionCompletion
+    ) {
         guard !edit.isNoop else { completion(.succeeded); return }
+        guard !isTargetOrFrontmostMuted(leaseBundleID: leaseBundleID) else {
+            completion(.refused("Target or frontmost app is muted"))
+            return
+        }
         let currentSession = session
         let generation = currentSession.generation
         let externalValidity = sessionIsCurrent
