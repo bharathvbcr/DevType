@@ -16,6 +16,7 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 - **Suggestions** no longer repeat what you typed, and they keep the space before the next word.
 - **Long selections with Ollama** are no longer cut short without notice. DevType asks for a larger context when it needs one, and says so when the text is too long.
 - **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly.
+- **Anthropic works again.** The default model, Claude 3.5 Haiku, was retired by Anthropic. The default is now Claude Haiku 5.5, and requests no longer include a setting that current Claude models refuse.
 - **Dictation cleanup** no longer answers what you said, removes real words after "sorry", or types text when nothing was said.
 - **"Proofread final insertion"** stops when it can tell that you moved to a different field.
 - **Typed AI triggers** no longer use text you had selected but have since sent or typed over.

@@ -87,17 +87,26 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
     static let apiVersion = "2023-06-01"
     static let defaultMaxTokens = 4_096
 
+    /// The largest answer to ask for, below the output limit of every model still served.
+    private static let maximumAnswerTokens = 32_000
+    /// Room for the thinking that newer models do first, which also counts toward `max_tokens`.
+    private static let thinkingAllowance = 8_192
+
+    /// Models still served that take a `temperature` and do not think unless asked. Every newer
+    /// model refuses a custom temperature, so a model that is not listed here is treated as new.
+    private static let samplingModelPrefixes = [
+        "claude-haiku-4-5", "claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6"
+    ]
+
+    static func acceptsTemperature(_ model: String) -> Bool {
+        samplingModelPrefixes.contains { model.hasPrefix($0) }
+    }
+
     /// `max_tokens` is mandatory and cuts the answer off, so a long selection has to ask for more.
     static func maxTokens(forPrompt userPrompt: String, model: String) -> Int {
         let needed = 2 * LocalHTTPTransformBackend.estimatedTokens(userPrompt)
-        return min(max(defaultMaxTokens, needed), outputLimit(of: model))
-    }
-
-    /// A request above the model's own output limit is refused outright.
-    private static func outputLimit(of model: String) -> Int {
-        if model.hasPrefix("claude-3-5-") { return 8_192 }
-        if model.hasPrefix("claude-3-"), !model.hasPrefix("claude-3-7-") { return 4_096 }
-        return 32_000
+        let answer = min(max(defaultMaxTokens, needed), maximumAnswerTokens)
+        return acceptsTemperature(model) ? answer : answer + thinkingAllowance
     }
 
     private static let transformURL = URL(string: "https://api.anthropic.com/v1/messages")!
@@ -112,16 +121,21 @@ struct AnthropicCloudAdapter: CloudAIProviderAdapter {
         apiKey: String,
         timeout: TimeInterval
     ) throws -> URLRequest {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": model,
             "max_tokens": Self.maxTokens(forPrompt: userPrompt, model: model),
             "system": systemInstructions,
             "messages": [
                 ["role": "user", "content": userPrompt]
             ],
-            "temperature": temperature,
             "stream": stream
         ]
+        if Self.acceptsTemperature(model) {
+            body["temperature"] = temperature
+        } else {
+            // Rewriting a selection is a short task, so little thinking keeps it quick.
+            body["output_config"] = ["effort": "low"]
+        }
         var request = URLRequest(url: Self.transformURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
