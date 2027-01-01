@@ -477,12 +477,14 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) -> Bool {
         let scopeContext = InlineSearchPanel.capturedScopeContext(sourceApp: sourceApp)
-        let parentGroup = SnippetStore.shared.loadGroups().first { group in
+        let groups = SnippetStore.shared.loadGroups()
+        let parentGroup = groups.first { group in
             group.snippets.contains(where: { $0.id == snippet.id })
         }
         switch SearchExpansionDeliveryGuard.evaluate(
             snippet: snippet,
             group: parentGroup,
+            groups: groups,
             scopeContext: scopeContext,
             muteStore: .shared
         ) {
@@ -526,14 +528,28 @@ enum SearchExpansionDeliveryGuard {
     static func evaluate(
         snippet: SnippetModel,
         group: SnippetGroup?,
+        groups: [SnippetGroup]? = nil,
         scopeContext: ScopeMatchContext?,
         muteStore: AppMuteStore = .shared
     ) -> SearchExpansionDeliveryDecision {
         if let bundleID = scopeContext?.bundleID, !bundleID.isEmpty, muteStore.isMuted(bundleID) {
             return .refuseMutedApp(bundleID: bundleID)
         }
+        let resolvedRules: ResolvedGroupRules?
+        if let groups {
+            let tree = SnippetGroupTree(groups: groups)
+            let targetGroupID = group?.id ?? tree.groupID(forSnippetID: snippet.id)
+            resolvedRules = targetGroupID.flatMap { tree.resolvedRules(for: $0) }
+        } else if let group {
+            resolvedRules = SnippetGroupTree(groups: [group]).resolvedRules(for: group.id)
+        } else {
+            resolvedRules = nil
+        }
+        if let resolvedRules, !resolvedRules.effectiveEnabled {
+            return .refuseOutOfScope(bundleID: scopeContext?.bundleID)
+        }
         if let scopeContext {
-            let groupApplies = group?.appliesTo(context: scopeContext) ?? true
+            let groupApplies = resolvedRules?.appliesTo(context: scopeContext) ?? true
             let snippetApplies = snippet.appliesTo(context: scopeContext)
             if !groupApplies || !snippetApplies {
                 return .refuseOutOfScope(bundleID: scopeContext.bundleID)

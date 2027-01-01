@@ -284,15 +284,27 @@ public enum ScopePatternMatcher {
 /// Precompiled `LinearRegex` scope rules for one `SnippetModel`, built once when
 /// `SnippetMatchSnapshot` is constructed so the `CGEventTap` keystroke path never compiles regexes.
 public struct CompiledScopeRules: Equatable, Sendable {
+    public struct CompiledWindowTitleLayer: Equatable, Sendable {
+        public let literals: [String]
+        public let regexes: [LinearRegex]
+
+        public init(literals: [String], regexes: [LinearRegex]) {
+            self.literals = literals
+            self.regexes = regexes
+        }
+    }
+
     public let includeWindowTitleRegexes: [LinearRegex]
     public let excludeWindowTitleRegexes: [LinearRegex]
     public let foldedGroupIncludeWindowTitleRegexes: [LinearRegex]?
     public let includeWindowTitleLiterals: [String]
     public let excludeWindowTitleLiterals: [String]
     public let foldedGroupIncludeWindowTitleLiterals: [String]?
+    public let foldedGroupIncludeWindowTitleLayers: [CompiledWindowTitleLayer]
     public let includeExecRegexes: [LinearRegex]
     public let excludeExecRegexes: [LinearRegex]
     public let foldedGroupIncludeExecRegexes: [LinearRegex]?
+    public let foldedGroupIncludeExecRegexLayers: [[LinearRegex]]
     /// True when a non-empty required include-regex list had zero valid compiled patterns,
     /// forcing evaluation to fail closed rather than treating the rule as unrestricted.
     public let failsClosed: Bool
@@ -337,6 +349,38 @@ public struct CompiledScopeRules: Equatable, Sendable {
             foldedIncTitleRegexSources = (foldedIncTitleRegexSources ?? []) + foldedRegexes
         }
 
+        var compiledTitleLayers: [CompiledWindowTitleLayer] = []
+        var titleLayerFailedClosed = false
+        for layer in snippet.foldedGroupIncludeWindowTitleLayers where !layer.isEmpty {
+            var literals: [String] = []
+            var regexSources: [String] = layer.regexes
+            for raw in layer.literals {
+                if let regexSource = ScopePatternMatcher.extractRegexPattern(from: raw) {
+                    regexSources.append(regexSource)
+                } else {
+                    literals.append(raw)
+                }
+            }
+            let compiledLayerRegexes = Self.compileAll(regexSources)
+            if !regexSources.isEmpty && compiledLayerRegexes.isEmpty && literals.isEmpty {
+                titleLayerFailedClosed = true
+            }
+            compiledTitleLayers.append(CompiledWindowTitleLayer(
+                literals: literals,
+                regexes: compiledLayerRegexes
+            ))
+        }
+
+        var compiledExecLayers: [[LinearRegex]] = []
+        var execLayerFailedClosed = false
+        for layer in snippet.foldedGroupIncludeExecPatternLayers where !layer.isEmpty {
+            let compiledLayer = Self.compileAll(layer)
+            if compiledLayer.isEmpty {
+                execLayerFailedClosed = true
+            }
+            compiledExecLayers.append(compiledLayer)
+        }
+
         let compiledIncTitles = Self.compileAll(incTitleRegexSources)
         let compiledExcTitles = Self.compileAll(excTitleRegexSources)
         let compiledFoldedIncTitles = foldedIncTitleRegexSources.map(Self.compileAll)
@@ -358,27 +402,36 @@ public struct CompiledScopeRules: Equatable, Sendable {
         self.includeWindowTitleLiterals = incTitleLiterals
         self.excludeWindowTitleLiterals = excTitleLiterals
         self.foldedGroupIncludeWindowTitleLiterals = foldedIncTitleLiterals
+        self.foldedGroupIncludeWindowTitleLayers = compiledTitleLayers
         self.includeExecRegexes = compiledIncExec
         self.excludeExecRegexes = compiledExcExec
         self.foldedGroupIncludeExecRegexes = compiledFoldedIncExec
+        self.foldedGroupIncludeExecRegexLayers = compiledExecLayers
         self.failsClosed = titleIncludeFailedClosed
             || foldedTitleFailedClosed
+            || titleLayerFailedClosed
             || execIncludeFailedClosed
             || foldedExecFailedClosed
+            || execLayerFailedClosed
     }
 
     public static func needsCompilation(for snippet: SnippetModel) -> Bool {
         if !snippet.includeWindowTitleRegexes.isEmpty
             || !snippet.excludeWindowTitleRegexes.isEmpty
             || !(snippet.foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+            || snippet.foldedGroupIncludeWindowTitleLayers.contains(where: { !$0.regexes.isEmpty })
             || !snippet.includeExecPatterns.isEmpty
             || !snippet.excludeExecPatterns.isEmpty
-            || !(snippet.foldedGroupIncludeExecPatterns?.isEmpty ?? true) {
+            || !(snippet.foldedGroupIncludeExecPatterns?.isEmpty ?? true)
+            || snippet.foldedGroupIncludeExecPatternLayers.contains(where: { !$0.isEmpty }) {
             return true
         }
         return snippet.includeWindowTitles.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil })
             || snippet.excludeWindowTitles.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil })
             || (snippet.foldedGroupIncludeWindowTitles?.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil }) ?? false)
+            || snippet.foldedGroupIncludeWindowTitleLayers.contains(where: { layer in
+                layer.literals.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil })
+            })
     }
 
     public static func buildTable(for snippets: [SnippetModel]) -> [UUID: CompiledScopeRules] {

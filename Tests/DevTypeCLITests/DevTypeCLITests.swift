@@ -416,19 +416,25 @@ final class DevTypeCLITests: XCTestCase {
 
     func testExpandRefusesImageAndDisabledGroup() throws {
         let store = scratchStore()
+        let paused = SnippetGroup(name: "Paused", enabled: false, snippets: [
+            SnippetModel(title: "Off", triggerKeyword: ":off", replacementText: "nope"),
+        ])
         let outcome = store.saveGroups([
             SnippetGroup(name: "General", snippets: [
                 SnippetModel(title: "Shot", triggerKeyword: ":img", replacementText: "", imagePath: "/tmp/shot.png"),
             ]),
-            SnippetGroup(name: "Paused", enabled: false, snippets: [
-                SnippetModel(title: "Off", triggerKeyword: ":off", replacementText: "nope"),
-            ]),
+            paused,
+            SnippetGroup(name: "Nested", snippets: [
+                SnippetModel(title: "Nested", triggerKeyword: ":nested", replacementText: "nope"),
+            ], parentID: paused.id),
         ])
         XCTAssertTrue(outcome.didSave, String(describing: outcome))
         let image = run(["--json", "expand", "--trigger", ":img"], store: store)
         XCTAssertEqual((try jsonObject(image.out))["error"] as? String, "image_snippet")
         let hidden = run(["--json", "expand", "--trigger", ":off"], store: store)
         XCTAssertEqual((try jsonObject(hidden.out))["error"] as? String, "disabled")
+        let nested = run(["--json", "expand", "--trigger", ":nested"], store: store)
+        XCTAssertEqual((try jsonObject(nested.out))["error"] as? String, "disabled")
         let allowed = run(["--json", "--allow-disabled", "expand", "--trigger", ":off"], store: store)
         XCTAssertEqual((try jsonObject(allowed.out))["text"] as? String, "nope")
     }
