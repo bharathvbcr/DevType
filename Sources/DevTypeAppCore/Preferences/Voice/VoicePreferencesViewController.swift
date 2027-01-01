@@ -182,6 +182,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceSpeechEnabledSwitch = NSSwitch()
     var voiceSpeechStatusPill: PillBadgeView?
     let speechControlsContainer = NSStackView()
+    let appleSpeechControlsContainer = NSStackView()
     let speechDisabledNoticeLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,

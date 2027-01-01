@@ -233,6 +233,7 @@ extension VoicePreferencesViewController {
         ) {
             voiceSpeechProviderControl.selectedSegment = index
         }
+        applySpeechProviderPresentation()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         restartSpeechPreviewIfActive(debounced: false)
     }
