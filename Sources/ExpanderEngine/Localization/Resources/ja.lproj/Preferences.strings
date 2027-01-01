@@ -802,6 +802,9 @@
 "prefs.mounts.mode.readOnly" = "読み取り専用（購読）";
 "prefs.mounts.mode.readWrite" = "読み書き可能（共有）";
 "prefs.mounts.retry" = "再読み込み";
+"prefs.mounts.resolveConflicts" = "競合を解決…";
+"prefs.mounts.restoreBackup" = "バックアップを復元…";
+"prefs.mounts.restore.title" = "バックアップを復元 — %@";
 "prefs.mounts.panel.title" = "共有または購読フォルダをマウント";
 "prefs.mounts.panel.message" = ".devtype パッケージ、グループ別ライブラリディレクトリ、または単体スニペット JSON ファイルを選択してください。";
 "prefs.mounts.panel.prompt" = "マウント";

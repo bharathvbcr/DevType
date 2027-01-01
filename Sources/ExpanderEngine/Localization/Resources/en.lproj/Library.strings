@@ -604,6 +604,13 @@
 "library.diff.conflict.twoWayNotice" = "No prior sync snapshot found; choose Local, Remote, or Keep Both for each item.";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
+"library.banner.resolve" = "Resolve…";
+"library.mountConflict.banner.single" = "Sync conflict in “%@” — %d unresolved version(s).";
+"library.mountConflict.banner.multiple" = "Sync conflicts in “%@” and %d other mounted folder(s).";
+"library.mountConflict.title" = "Sync Conflict — %@";
+"library.mountConflict.body" = "“%@” has %d unresolved sync conflict version(s). Choose which copy wins.";
+"library.diff.conflict.title.mount" = "Review Sync Conflict — %@";
+"library.diff.restore.title.mount" = "Review Backup Restore — %@";
 
 /* §0.4: export. */
 "export.title" = "Export Snippets";
@@ -1141,6 +1148,7 @@
 /* MARK: - Mounted Shared & Subscribed Folders */
 "manager.sidebar.section.mountedFolders" = "Shared & Subscribed";
 "mount.action.publishGroup" = "Publish Group to Shared Folder…";
+"mount.action.openPreferences" = "Manage Mounted Folders in Preferences…";
 "mount.action.unmount" = "Unmount Folder";
 "mount.badge.readOnly.tooltip" = "Read-only subscribed folder: %@";
 "mount.error.readOnly" = "\"%@\" is mounted read-only. Switch it to Read-Write in Preferences to make changes.";
@@ -1157,6 +1165,12 @@
 "mount.publish.secretsOmitted.title" = "Secrets Omitted";
 "mount.publish.title" = "Publish Group to Shared Folder";
 "mount.readOnly.title" = "Read-Only Subscribed Folder";
+"mount.readOnly.resolvePrompt.title" = "Write Access Required";
+"mount.readOnly.resolvePrompt.message" = "“%@” is mounted read-only. Switch it to Read-Write mode to resolve sync conflicts and write the resolved files to disk.";
+"mount.readOnly.resolvePrompt.action" = "Switch to Read-Write & Resolve";
+"mount.readOnly.restorePrompt.title" = "Write Access Required";
+"mount.readOnly.restorePrompt.message" = "“%@” is mounted read-only. Switch it to Read-Write mode to restore this backup to disk.";
+"mount.readOnly.restorePrompt.action" = "Switch to Read-Write & Restore";
 "mount.status.conflicted" = "%d unresolved sync conflict(s)";
 "mount.status.disabled" = "Disabled";
 "mount.status.error" = "Error";

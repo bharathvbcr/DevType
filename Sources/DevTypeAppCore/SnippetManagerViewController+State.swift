@@ -112,7 +112,15 @@ extension SnippetManagerViewController {
             condition,
             onAction: { [weak self] in
                 guard let self, let condition = LibraryHealthMonitor.shared.condition else { return }
-                LibraryHealthPresenter.present(condition, window: self.view.window)
+                LibraryHealthPresenter.present(
+                    condition,
+                    window: self.view.window,
+                    store: self.library,
+                    mountCoordinator: self.library.mountCoordinator ?? .shared,
+                    onResolved: { [weak self] in
+                        self?.reloadGroups()
+                    }
+                )
             },
             onDismiss: {
                 LibraryHealthMonitor.shared.dismiss()
