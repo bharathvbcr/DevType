@@ -56,15 +56,68 @@
     });
   }
 
+  var SAFE_SVG_URI_PROTOCOLS = {
+    "https:": true,
+    "http:": true,
+    "mailto:": true
+  };
+
+  function getSafeMermaidSvgUri(rawUrl) {
+    if (typeof rawUrl !== "string") {
+      return null;
+    }
+    for (var i = 0; i < rawUrl.length; i++) {
+      var code = rawUrl.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        return null;
+      }
+    }
+    var trimmed = rawUrl.trim();
+    if (!trimmed || /^(?:[/\\]{2}|\\)/.test(trimmed)) {
+      return null;
+    }
+    if (trimmed.charAt(0) === "#") {
+      return trimmed;
+    }
+    try {
+      var parsed = new URL(trimmed);
+      return SAFE_SVG_URI_PROTOCOLS[parsed.protocol] ? parsed.href : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function sanitizeSVG(rawSVG) {
     if (typeof window.DOMPurify === "undefined") {
       return "";
     }
-    return window.DOMPurify.sanitize(rawSVG, {
-      USE_PROFILES: { svg: true, svgFilters: true },
-      FORBID_TAGS: ["script", "foreignObject", "iframe", "object", "embed"],
-      FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"]
-    });
+    if (typeof rawSVG !== "string" || !rawSVG.trim()) {
+      return "";
+    }
+    var enforceSvgUriHook = function (_currentNode, data) {
+      var attrName = (data.attrName || "").toLowerCase();
+      if (attrName !== "href" && attrName !== "xlink:href" && attrName !== "src") {
+        return;
+      }
+      var safeUri = getSafeMermaidSvgUri(data.attrValue);
+      if (safeUri === null) {
+        data.keepAttr = false;
+        data.attrValue = "";
+        return;
+      }
+      data.attrValue = safeUri;
+    };
+
+    window.DOMPurify.addHook("uponSanitizeAttribute", enforceSvgUriHook);
+    try {
+      return window.DOMPurify.sanitize(rawSVG, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        FORBID_TAGS: ["script", "foreignObject", "iframe", "object", "embed", "image", "feImage"],
+        FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"]
+      });
+    } finally {
+      window.DOMPurify.removeHook("uponSanitizeAttribute", enforceSvgUriHook);
+    }
   }
 
   function buildMermaidFallback(sourceText, errorMessage) {
@@ -213,5 +266,6 @@
     }
   };
 
+  window.devtypeSanitizeSVG = sanitizeSVG;
   document.documentElement.dataset.renderState = "loaded";
 })();

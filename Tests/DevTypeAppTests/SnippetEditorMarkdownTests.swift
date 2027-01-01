@@ -744,4 +744,113 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         }
         XCTAssertNil(controller.markdownPreviewController.webView)
     }
+
+    func testMermaidSVGSanitizerEnforcesURIHooksForbidsImageTagsAndCleansUpHooks() throws {
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML("Ready")
+        controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: true, fontSize: 13)
+        let webView = try XCTUnwrap(controller.webView)
+        try waitForPreviewRender(in: webView)
+
+        let script = """
+        (function() {
+          var payload = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            + '<image href="https://evil.example/pixel.png" />'
+            + '<filter id="f1"><feImage href="data:image/png;base64,AA==" /><feGaussianBlur stdDeviation="1" /></filter>'
+            + '<foreignObject><div><script>alert(1)</script></div></foreignObject>'
+            + '<a href="javascript:alert(1)"><text>js</text></a>'
+            + '<a href="java&#x09;script:alert(2)"><text>tab</text></a>'
+            + '<a href="data:text/html,<script>alert(3)</script>"><text>data</text></a>'
+            + '<a href="vbscript:msgbox(1)"><text>vbs</text></a>'
+            + '<a href="ftp://evil.example/file"><text>ftp</text></a>'
+            + '<a href="//evil.example/proto"><text>proto</text></a>'
+            + '<a href="#internal-node"><text>frag</text></a>'
+            + '<a href="https://example.com/docs"><text>docs</text></a>'
+            + '</svg>';
+
+          var origAdd = window.DOMPurify.addHook;
+          var origRemove = window.DOMPurify.removeHook;
+          var origSanitize = window.DOMPurify.sanitize;
+          var activeHooks = [];
+          window.DOMPurify.addHook = function(entry, fn) {
+            activeHooks.push({ entry: entry, fn: fn });
+            return origAdd.apply(this, arguments);
+          };
+          window.DOMPurify.removeHook = function(entry, fn) {
+            for (var i = activeHooks.length - 1; i >= 0; i--) {
+              if (activeHooks[i].entry === entry && (fn === undefined || activeHooks[i].fn === fn)) {
+                activeHooks.splice(i, 1);
+                break;
+              }
+            }
+            return origRemove.apply(this, arguments);
+          };
+
+          try {
+            var cleaned = window.devtypeSanitizeSVG(payload);
+            var hooksAfterNormal = activeHooks.length;
+            var host = document.createElement('div');
+            host.innerHTML = cleaned;
+            var forbiddenCount = host.querySelectorAll('script, foreignObject, iframe, object, embed, image, feImage').length;
+            var hrefs = Array.prototype.map.call(host.querySelectorAll('a[href]'), function(a) {
+              return a.getAttribute('href');
+            });
+
+            window.DOMPurify.sanitize = function() { throw new Error('boom'); };
+            var threw = false;
+            try {
+              window.devtypeSanitizeSVG('<svg></svg>');
+            } catch (_err) {
+              threw = true;
+            }
+            var hooksAfterThrow = activeHooks.length;
+
+            return JSON.stringify({
+              forbiddenCount: forbiddenCount,
+              hrefs: hrefs,
+              hasFilter: Boolean(host.querySelector('filter')),
+              hooksAfterNormal: hooksAfterNormal,
+              threw: threw,
+              hooksAfterThrow: hooksAfterThrow
+            });
+          } finally {
+            window.DOMPurify.addHook = origAdd;
+            window.DOMPurify.removeHook = origRemove;
+            window.DOMPurify.sanitize = origSanitize;
+          }
+        })()
+        """
+
+        let rawJSON = try XCTUnwrap(try evaluateJS(script, in: webView) as? String)
+        struct SanitizerReport: Decodable {
+            let forbiddenCount: Int
+            let hrefs: [String]
+            let hasFilter: Bool
+            let hooksAfterNormal: Int
+            let threw: Bool
+            let hooksAfterThrow: Int
+        }
+        let report = try JSONDecoder().decode(SanitizerReport.self, from: Data(rawJSON.utf8))
+        XCTAssertEqual(report.forbiddenCount, 0)
+        XCTAssertEqual(report.hrefs, ["#internal-node", "https://example.com/docs"])
+        XCTAssertTrue(report.hasFilter)
+        XCTAssertEqual(report.hooksAfterNormal, 0)
+        XCTAssertTrue(report.threw)
+        XCTAssertEqual(report.hooksAfterThrow, 0)
+    }
 }

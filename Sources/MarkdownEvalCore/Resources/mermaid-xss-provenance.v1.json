@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.0.0",
+  "corpusVersion": "1.0.0",
+  "suite": "mermaid-xss",
+  "file": "mermaid-xss-fixtures.v1.json",
+  "caseCount": 14,
+  "sha256": "8e7d2a17024d4137b7f347f429e04c4149079ac7e6245bffc87bfd19c117152c",
+  "sharedRepos": [
+    "bharathvbcr/DevType",
+    "bharathvbcr/Portfolio-VBCR"
+  ]
+}

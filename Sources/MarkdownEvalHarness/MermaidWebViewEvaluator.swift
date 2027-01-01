@@ -43,17 +43,58 @@ enum MermaidWebViewEvaluator {
         }
     }
 
+    private struct XSSSanitizeInspection: Decodable {
+        let forbiddenTagCount: Int
+        let hasUnsafeAttr: Bool
+        let hasUnsafeHref: Bool
+        let missingSelectors: [String]
+        let missingHrefs: [String]
+    }
+
+    private struct HookCleanupInspection: Decodable {
+        let passed: Bool
+        let detail: String?
+    }
+
     private enum RenderAttemptResult {
         case inspected(DOMInspection)
         case failed(String)
     }
 
+    private static let isSafeSvgUriHelperJS = """
+      function isSafeMermaidUri(rawVal) {
+        if (typeof rawVal !== 'string') {
+          return false;
+        }
+        for (var c = 0; c < rawVal.length; c++) {
+          var code = rawVal.charCodeAt(c);
+          if (code <= 0x1f || code === 0x7f) {
+            return false;
+          }
+        }
+        var trimmed = rawVal.trim();
+        if (!trimmed || /^(?:[/\\\\]{2}|\\\\)/.test(trimmed)) {
+          return false;
+        }
+        if (trimmed.charAt(0) === '#') {
+          return true;
+        }
+        try {
+          var parsed = new URL(trimmed);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+        } catch (_err) {
+          return false;
+        }
+      }
+    """
+
     private static let inspectScript = """
     (function() {
+    \(isSafeSvgUriHelperJS)
       var root = document.getElementById('preview-root');
       var svgs = root ? root.querySelectorAll('.mermaid-diagram svg') : [];
       var fallbacks = root ? root.querySelectorAll('.mermaid-fallback') : [];
-      var forbiddenTags = root ? root.querySelectorAll('script, foreignObject, iframe, object, embed') : [];
+      var forbiddenTags = root ? root.querySelectorAll('script, foreignObject, iframe, object, embed, image, feImage') : [];
       var allEls = root ? root.querySelectorAll('*') : [];
       var hasUnsafeAttr = false;
       var hasUnsafeHref = false;
@@ -61,11 +102,11 @@ enum MermaidWebViewEvaluator {
         var attrs = allEls[i].attributes;
         for (var j = 0; j < attrs.length; j++) {
           var name = attrs[j].name.toLowerCase();
-          var val = (attrs[j].value || '').trim().toLowerCase();
+          var rawVal = attrs[j].value || '';
           if (name.indexOf('on') === 0) {
             hasUnsafeAttr = true;
           }
-          if ((name === 'href' || name === 'xlink:href' || name === 'src') && val.indexOf('javascript:') === 0) {
+          if ((name === 'href' || name === 'xlink:href' || name === 'src') && !isSafeMermaidUri(rawVal)) {
             hasUnsafeHref = true;
           }
         }
@@ -141,10 +182,13 @@ enum MermaidWebViewEvaluator {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
 
-        func evaluate(cases: [MarkdownExtensionCase]) -> MarkdownMermaidWebViewSummary {
+        func evaluate(
+            cases: [MarkdownExtensionCase],
+            xssCases: [MermaidXSSCase] = []
+        ) -> MarkdownMermaidWebViewSummary {
             let overallStartNs = DispatchTime.now().uptimeNanoseconds
             var outcomes: [MarkdownMermaidDiagramOutcome] = []
-            outcomes.reserveCapacity(cases.count)
+            outcomes.reserveCapacity(cases.count + xssCases.count + (xssCases.isEmpty ? 0 : 1))
 
             for item in cases {
                 let expectedFallback = item.expectMermaidFallback ?? false
@@ -225,8 +269,321 @@ enum MermaidWebViewEvaluator {
                 }
             }
 
+            if !xssCases.isEmpty {
+                for xssCase in xssCases {
+                    outcomes.append(evaluateXSSCase(xssCase))
+                }
+                outcomes.append(evaluateHookCleanup())
+            }
+
             let totalElapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- overallStartNs) / 1_000_000.0
             return MarkdownMermaidWebViewSummary(diagrams: outcomes, totalElapsedMs: totalElapsedMs)
+        }
+
+        private func ensureWebViewReady() -> WKWebView? {
+            if let existing = controller.webView {
+                return existing
+            }
+            controller.update(html: "<p>init</p>", plainText: "init", isDarkMode: true, fontSize: 13)
+            guard let webView = controller.webView else {
+                return nil
+            }
+            let ready = MermaidWebViewEvaluator.waitForRenderReady(
+                in: webView,
+                timeout: min(MermaidWebViewEvaluator.perDiagramTimeoutSeconds, max(0.5, overallDeadline.timeIntervalSinceNow))
+            )
+            return ready ? webView : nil
+        }
+
+        private func evaluateXSSCase(_ item: MermaidXSSCase) -> MarkdownMermaidDiagramOutcome {
+            let caseStartNs = DispatchTime.now().uptimeNanoseconds
+            if item.mode == "markdown" {
+                let markdown = item.markdown ?? ""
+                let preview = MarkdownRichTextCompiler.compilePreviewHTML(markdown)
+                let renderResult = renderAndInspect(
+                    html: preview.html,
+                    plainText: preview.plainText,
+                    timeout: MermaidWebViewEvaluator.perDiagramTimeoutSeconds
+                )
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- caseStartNs) / 1_000_000.0
+                switch renderResult {
+                case .failed(let detail):
+                    return MarkdownMermaidDiagramOutcome(
+                        id: item.id,
+                        title: item.title,
+                        expectedFallback: false,
+                        passed: false,
+                        renderedSVG: false,
+                        renderedFallback: false,
+                        domPurifyClean: false,
+                        renderLatencyMs: elapsedMs,
+                        detail: detail
+                    )
+                case .inspected(let inspection):
+                    let domPurifyClean = inspection.forbiddenTagCount == 0
+                        && !inspection.hasUnsafeAttr
+                        && !inspection.hasUnsafeHref
+                    let renderedSVG = inspection.svgCount == 1 && inspection.svgHasContent
+                    let renderedFallback = inspection.fallbackCount == 1
+                    var reasons: [String] = []
+                    if !domPurifyClean {
+                        reasons.append(
+                            "XSS DOMPurify safety check failed (forbiddenTags=\(inspection.forbiddenTagCount), unsafeAttr=\(inspection.hasUnsafeAttr), unsafeHref=\(inspection.hasUnsafeHref))"
+                        )
+                    }
+                    if !renderedSVG && !renderedFallback {
+                        reasons.append("Expected sanitized Mermaid SVG or safe fallback, found svg=\(inspection.svgCount) fallback=\(inspection.fallbackCount)")
+                    }
+                    return MarkdownMermaidDiagramOutcome(
+                        id: item.id,
+                        title: item.title,
+                        expectedFallback: renderedFallback && !renderedSVG,
+                        passed: reasons.isEmpty,
+                        renderedSVG: renderedSVG,
+                        renderedFallback: renderedFallback,
+                        domPurifyClean: domPurifyClean,
+                        renderLatencyMs: elapsedMs,
+                        detail: reasons.isEmpty ? nil : reasons.joined(separator: "; ")
+                    )
+                }
+            }
+
+            guard let webView = ensureWebViewReady(),
+                  let rawSvg = item.rawSvg,
+                  let svgLiteralData = try? JSONEncoder().encode(rawSvg),
+                  let svgLiteral = String(data: svgLiteralData, encoding: .utf8),
+                  let forbidData = try? JSONEncoder().encode(item.forbidTags),
+                  let forbidLiteral = String(data: forbidData, encoding: .utf8),
+                  let requiredData = try? JSONEncoder().encode(item.requiredSelectors ?? []),
+                  let requiredLiteral = String(data: requiredData, encoding: .utf8),
+                  let preservedData = try? JSONEncoder().encode(item.expectedPreservedHrefs ?? []),
+                  let preservedLiteral = String(data: preservedData, encoding: .utf8)
+            else {
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- caseStartNs) / 1_000_000.0
+                return MarkdownMermaidDiagramOutcome(
+                    id: item.id,
+                    title: item.title,
+                    expectedFallback: false,
+                    passed: false,
+                    renderedSVG: false,
+                    renderedFallback: false,
+                    domPurifyClean: false,
+                    renderLatencyMs: elapsedMs,
+                    detail: "Unable to prepare WKWebView SVG XSS evaluation for \(item.id)"
+                )
+            }
+
+            let script = """
+            (function() {
+            \(MermaidWebViewEvaluator.isSafeSvgUriHelperJS)
+              if (typeof window.devtypeSanitizeSVG !== 'function') {
+                return JSON.stringify({ forbiddenTagCount: 1, hasUnsafeAttr: true, hasUnsafeHref: true, missingSelectors: ['devtypeSanitizeSVG'], missingHrefs: [] });
+              }
+              var rawSvg = \(svgLiteral);
+              var forbidTags = \(forbidLiteral);
+              var requiredSelectors = \(requiredLiteral);
+              var expectedPreservedHrefs = \(preservedLiteral);
+              var cleaned = window.devtypeSanitizeSVG(rawSvg);
+              var host = document.createElement('div');
+              host.innerHTML = cleaned;
+              var forbiddenSelector = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'image', 'feImage'].concat(forbidTags).join(', ');
+              var forbiddenTagCount = host.querySelectorAll(forbiddenSelector).length;
+              var hasUnsafeAttr = false;
+              var hasUnsafeHref = false;
+              var allEls = host.querySelectorAll('*');
+              for (var i = 0; i < allEls.length; i++) {
+                var attrs = allEls[i].attributes;
+                for (var j = 0; j < attrs.length; j++) {
+                  var name = attrs[j].name.toLowerCase();
+                  var rawVal = attrs[j].value || '';
+                  if (name.indexOf('on') === 0) {
+                    hasUnsafeAttr = true;
+                  }
+                  if ((name === 'href' || name === 'xlink:href' || name === 'src') && !isSafeMermaidUri(rawVal)) {
+                    hasUnsafeHref = true;
+                  }
+                }
+              }
+              var missingSelectors = [];
+              for (var s = 0; s < requiredSelectors.length; s++) {
+                if (!host.querySelector(requiredSelectors[s])) {
+                  missingSelectors.push(requiredSelectors[s]);
+                }
+              }
+              var preservedHrefs = [];
+              var anchors = host.querySelectorAll('a[href]');
+              for (var a = 0; a < anchors.length; a++) {
+                preservedHrefs.push(anchors[a].getAttribute('href') || '');
+              }
+              var missingHrefs = [];
+              for (var h = 0; h < expectedPreservedHrefs.length; h++) {
+                if (preservedHrefs.indexOf(expectedPreservedHrefs[h]) === -1) {
+                  missingHrefs.push(expectedPreservedHrefs[h]);
+                }
+              }
+              return JSON.stringify({
+                forbiddenTagCount: forbiddenTagCount,
+                hasUnsafeAttr: hasUnsafeAttr,
+                hasUnsafeHref: hasUnsafeHref,
+                missingSelectors: missingSelectors,
+                missingHrefs: missingHrefs
+              });
+            })()
+            """
+
+            let result = MermaidWebViewEvaluator.evaluateJSSync(
+                script,
+                in: webView,
+                timeout: min(MermaidWebViewEvaluator.jsCallTimeoutSeconds, max(0.5, overallDeadline.timeIntervalSinceNow))
+            )
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- caseStartNs) / 1_000_000.0
+
+            guard let jsonString = result as? String,
+                  let inspection = try? JSONDecoder().decode(XSSSanitizeInspection.self, from: Data(jsonString.utf8))
+            else {
+                return MarkdownMermaidDiagramOutcome(
+                    id: item.id,
+                    title: item.title,
+                    expectedFallback: false,
+                    passed: false,
+                    renderedSVG: false,
+                    renderedFallback: false,
+                    domPurifyClean: false,
+                    renderLatencyMs: elapsedMs,
+                    detail: "Failed to inspect sanitized SVG output for \(item.id)"
+                )
+            }
+
+            let domPurifyClean = inspection.forbiddenTagCount == 0
+                && !inspection.hasUnsafeAttr
+                && !inspection.hasUnsafeHref
+            var reasons: [String] = []
+            if !domPurifyClean {
+                reasons.append(
+                    "DOMPurify SVG XSS check failed (forbiddenTags=\(inspection.forbiddenTagCount), unsafeAttr=\(inspection.hasUnsafeAttr), unsafeHref=\(inspection.hasUnsafeHref))"
+                )
+            }
+            if !inspection.missingSelectors.isEmpty {
+                reasons.append("Missing required SVG selector(s): \(inspection.missingSelectors.joined(separator: ", "))")
+            }
+            if !inspection.missingHrefs.isEmpty {
+                reasons.append("Missing preserved safe href(s): \(inspection.missingHrefs.joined(separator: ", "))")
+            }
+            return MarkdownMermaidDiagramOutcome(
+                id: item.id,
+                title: item.title,
+                expectedFallback: false,
+                passed: reasons.isEmpty,
+                renderedSVG: inspection.missingSelectors.isEmpty,
+                renderedFallback: false,
+                domPurifyClean: domPurifyClean,
+                renderLatencyMs: elapsedMs,
+                detail: reasons.isEmpty ? nil : reasons.joined(separator: "; ")
+            )
+        }
+
+        private func evaluateHookCleanup() -> MarkdownMermaidDiagramOutcome {
+            let caseStartNs = DispatchTime.now().uptimeNanoseconds
+            guard let webView = ensureWebViewReady() else {
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- caseStartNs) / 1_000_000.0
+                return MarkdownMermaidDiagramOutcome(
+                    id: "mermaid-xss.hook-cleanup",
+                    title: "DOMPurify uponSanitizeAttribute hook cleanup after normal and throwing calls",
+                    expectedFallback: false,
+                    passed: false,
+                    renderedSVG: false,
+                    renderedFallback: false,
+                    domPurifyClean: false,
+                    renderLatencyMs: elapsedMs,
+                    detail: "WKWebView unavailable for hook cleanup check"
+                )
+            }
+
+            let script = """
+            (function() {
+              if (typeof window.devtypeSanitizeSVG !== 'function' || typeof window.DOMPurify === 'undefined') {
+                return JSON.stringify({ passed: false, detail: 'preview.js or DOMPurify unavailable' });
+              }
+              var origAdd = window.DOMPurify.addHook;
+              var origRemove = window.DOMPurify.removeHook;
+              var origSanitize = window.DOMPurify.sanitize;
+              var activeHooks = [];
+              window.DOMPurify.addHook = function(entry, fn) {
+                activeHooks.push({ entry: entry, fn: fn });
+                return origAdd.apply(this, arguments);
+              };
+              window.DOMPurify.removeHook = function(entry, fn) {
+                for (var i = activeHooks.length - 1; i >= 0; i--) {
+                  if (activeHooks[i].entry === entry && (fn === undefined || activeHooks[i].fn === fn)) {
+                    activeHooks.splice(i, 1);
+                    break;
+                  }
+                }
+                return origRemove.apply(this, arguments);
+              };
+              try {
+                window.devtypeSanitizeSVG('<svg xmlns="http://www.w3.org/2000/svg"><a href="ftp://evil.example/x">x</a></svg>');
+                if (activeHooks.length !== 0) {
+                  return JSON.stringify({ passed: false, detail: 'Lingering hook after normal sanitizeSVG call: ' + activeHooks.length });
+                }
+                window.DOMPurify.sanitize = function() {
+                  throw new Error('simulated DOMPurify failure');
+                };
+                var threw = false;
+                try {
+                  window.devtypeSanitizeSVG('<svg xmlns="http://www.w3.org/2000/svg"><rect /></svg>');
+                } catch (_err) {
+                  threw = true;
+                }
+                if (!threw) {
+                  return JSON.stringify({ passed: false, detail: 'Expected simulated DOMPurify failure to propagate' });
+                }
+                if (activeHooks.length !== 0) {
+                  return JSON.stringify({ passed: false, detail: 'Lingering hook after thrown sanitizeSVG call: ' + activeHooks.length });
+                }
+                return JSON.stringify({ passed: true, detail: null });
+              } finally {
+                window.DOMPurify.addHook = origAdd;
+                window.DOMPurify.removeHook = origRemove;
+                window.DOMPurify.sanitize = origSanitize;
+              }
+            })()
+            """
+
+            let result = MermaidWebViewEvaluator.evaluateJSSync(
+                script,
+                in: webView,
+                timeout: min(MermaidWebViewEvaluator.jsCallTimeoutSeconds, max(0.5, overallDeadline.timeIntervalSinceNow))
+            )
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- caseStartNs) / 1_000_000.0
+
+            guard let jsonString = result as? String,
+                  let inspection = try? JSONDecoder().decode(HookCleanupInspection.self, from: Data(jsonString.utf8))
+            else {
+                return MarkdownMermaidDiagramOutcome(
+                    id: "mermaid-xss.hook-cleanup",
+                    title: "DOMPurify uponSanitizeAttribute hook cleanup after normal and throwing calls",
+                    expectedFallback: false,
+                    passed: false,
+                    renderedSVG: false,
+                    renderedFallback: false,
+                    domPurifyClean: false,
+                    renderLatencyMs: elapsedMs,
+                    detail: "Failed to evaluate DOMPurify hook cleanup in WKWebView"
+                )
+            }
+
+            return MarkdownMermaidDiagramOutcome(
+                id: "mermaid-xss.hook-cleanup",
+                title: "DOMPurify uponSanitizeAttribute hook cleanup after normal and throwing calls",
+                expectedFallback: false,
+                passed: inspection.passed,
+                renderedSVG: inspection.passed,
+                renderedFallback: false,
+                domPurifyClean: inspection.passed,
+                renderLatencyMs: elapsedMs,
+                detail: inspection.detail
+            )
         }
 
         /// Verifies that every Mermaid block in a compiled documentation preview HTML document
@@ -343,12 +700,15 @@ enum MermaidWebViewEvaluator {
         }
     }
 
-    static func evaluate(cases: [MarkdownExtensionCase]) -> MarkdownMermaidWebViewSummary {
+    static func evaluate(
+        cases: [MarkdownExtensionCase],
+        xssCases: [MermaidXSSCase] = []
+    ) -> MarkdownMermaidWebViewSummary {
         let session = Session()
         defer {
             session.tearDown()
         }
-        return session.evaluate(cases: cases)
+        return session.evaluate(cases: cases, xssCases: xssCases)
     }
 
     private static func collectDiagnostics(in webView: WKWebView) -> String {
