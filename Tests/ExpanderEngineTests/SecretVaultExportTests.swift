@@ -536,4 +536,226 @@ final class SecretVaultExportTests: XCTestCase {
         XCTAssertEqual(store.value(account: secretID), "legacy-value")
         XCTAssertEqual(store.value(account: secondID), "new-v2-value")
     }
+
+    // MARK: - Transactional Preflight & Non-Destructive Rollback
+
+    private final class UnreadableAndFailingBackingStore: SecretBackingStore {
+        private let lock = NSRecursiveLock()
+        private var storage: [String: String]
+        var unreadableAccounts: Set<String>
+        var failSetForAccounts: Set<String>
+        private(set) var setAccounts: [String] = []
+        private(set) var deletedAccounts: [String] = []
+
+        init(
+            seed: [String: String] = [:],
+            unreadableAccounts: Set<String> = [],
+            failSetForAccounts: Set<String> = []
+        ) {
+            storage = seed
+            self.unreadableAccounts = unreadableAccounts
+            self.failSetForAccounts = failSetForAccounts
+        }
+
+        func set(_ value: String, account: String) -> OSStatus {
+            lock.lock(); defer { lock.unlock() }
+            setAccounts.append(account)
+            if failSetForAccounts.contains(account) { return errSecAuthFailed }
+            unreadableAccounts.remove(account)
+            storage[account] = value
+            return errSecSuccess
+        }
+
+        func value(account: String) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            if unreadableAccounts.contains(account) { return nil }
+            return storage[account]
+        }
+
+        func contains(account: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return unreadableAccounts.contains(account) || storage[account] != nil
+        }
+
+        func delete(account: String) -> OSStatus {
+            lock.lock(); defer { lock.unlock() }
+            deletedAccounts.append(account)
+            unreadableAccounts.remove(account)
+            return storage.removeValue(forKey: account) == nil ? errSecItemNotFound : errSecSuccess
+        }
+
+        func accounts() -> Set<String> {
+            lock.lock(); defer { lock.unlock() }
+            return Set(storage.keys).union(unreadableAccounts)
+        }
+    }
+
+    func testSnapshotVaultValuesDistinguishesPresentAbsentAndUnreadable() {
+        let presentID = UUID()
+        let absentID = UUID()
+        let unreadableID = UUID()
+        let backing = UnreadableAndFailingBackingStore(
+            seed: [presentID.uuidString: "present-secret", unreadableID.uuidString: "locked-secret"],
+            unreadableAccounts: [unreadableID.uuidString]
+        )
+        let store = SecretStore(backing: backing)
+
+        let snapshot = store.snapshotVaultValues(for: [presentID, absentID, unreadableID, presentID])
+        XCTAssertEqual(snapshot.values, [presentID: "present-secret"])
+        XCTAssertEqual(snapshot.absentIDs, [absentID])
+        XCTAssertEqual(snapshot.unreadableIDs, [unreadableID])
+    }
+
+    func testOverwriteRestoreReplacesUnreadableSecretWithBackupValue() throws {
+        let existingID = UUID()
+        let backing = UnreadableAndFailingBackingStore(
+            seed: [existingID.uuidString: "damaged"],
+            unreadableAccounts: [existingID.uuidString]
+        )
+        let snippetStore = try makeSnippetStore(
+            subpath: "restore-unreadable-overwrite",
+            secrets: [SecretModel(id: existingID, title: "Existing Secret")],
+            backing: backing
+        )
+
+        let result = try SecretVaultBackup.restore(
+            payload: SecretVaultBackup.VaultPayload(entries: [
+                .init(secret: SecretModel(id: existingID, title: "From Backup"), value: "backup-value")
+            ]),
+            conflictPolicy: .overwriteExisting,
+            snippetStore: snippetStore
+        )
+
+        XCTAssertEqual(result.overwritten, 1)
+        XCTAssertEqual(backing.value(account: existingID.uuidString), "backup-value")
+        XCTAssertEqual(snippetStore.loadSecrets().map(\.title), ["From Backup"])
+    }
+
+    func testOverwriteRestoreSucceedsWhenSecretArchiveIsCorrupt() throws {
+        let firstID = UUID()
+        let secondID = UUID()
+        let (backing, _, archiveURL) = makeConsolidatedStore(subpath: "restore-corrupt-archive-vault")
+        XCTAssertEqual(backing.set("old-a", account: firstID.uuidString), errSecSuccess)
+        XCTAssertEqual(backing.set("old-b", account: secondID.uuidString), errSecSuccess)
+        try Data("not an archive".utf8).write(to: archiveURL)
+        XCTAssertEqual(backing.lookupValue(account: firstID.uuidString), .unreadable)
+
+        let models = [
+            SecretModel(id: firstID, title: "First"),
+            SecretModel(id: secondID, title: "Second")
+        ]
+        let snippetStore = try makeSnippetStore(
+            subpath: "restore-corrupt-archive",
+            secrets: models,
+            backing: backing
+        )
+
+        let result = try SecretVaultBackup.restore(
+            payload: SecretVaultBackup.VaultPayload(entries: [
+                .init(secret: models[0], value: "backup-a"),
+                .init(secret: models[1], value: "backup-b")
+            ]),
+            conflictPolicy: .overwriteExisting,
+            snippetStore: snippetStore
+        )
+
+        XCTAssertEqual(result.overwritten, 2)
+        XCTAssertEqual(backing.value(account: firstID.uuidString), "backup-a")
+        XCTAssertEqual(backing.value(account: secondID.uuidString), "backup-b")
+        XCTAssertEqual(backing.quarantinedArchives().count, 1, "The damaged archive must be kept aside")
+    }
+
+    func testFailedOverwriteRestoreNeverDeletesSecretThatWasUnreadable() throws {
+        let existingID = UUID()
+        let failingID = UUID()
+        let backing = UnreadableAndFailingBackingStore(
+            seed: [existingID.uuidString: "sealed-prior-value"],
+            unreadableAccounts: [existingID.uuidString],
+            failSetForAccounts: [failingID.uuidString]
+        )
+        let snippetStore = try makeSnippetStore(
+            subpath: "restore-unreadable-rollback",
+            secrets: [SecretModel(id: existingID, title: "Existing Secret")],
+            backing: backing
+        )
+
+        let payload = SecretVaultBackup.VaultPayload(entries: [
+            .init(secret: SecretModel(id: existingID, title: "Replacement"), value: "replacement-value"),
+            .init(secret: SecretModel(id: failingID, title: "Failing Insert"), value: "new-value")
+        ])
+
+        XCTAssertThrowsError(
+            try SecretVaultBackup.restore(
+                payload: payload,
+                conflictPolicy: .overwriteExisting,
+                snippetStore: snippetStore
+            )
+        ) { error in
+            XCTAssertEqual(error as? SecretVaultBackup.VaultError, .secretStoreWriteFailed)
+        }
+
+        XCTAssertFalse(backing.deletedAccounts.contains(existingID.uuidString))
+        XCTAssertTrue(backing.contains(account: existingID.uuidString))
+        XCTAssertEqual(snippetStore.loadSecrets().map(\.title), ["Existing Secret"])
+    }
+
+    func testRevertStagedValueLeavesNewerValueAlone() {
+        let id = UUID()
+        let store = SecretStore(backing: InMemorySecretBackingStore(seed: [id.uuidString: "edited-later"]))
+
+        store.revertStagedValue("staged", to: "previous", for: id)
+        XCTAssertEqual(store.secret(for: id), "edited-later")
+        store.revertStagedValue("staged", to: nil, for: id)
+        XCTAssertEqual(store.secret(for: id), "edited-later")
+        store.revertStagedValue("edited-later", to: "previous", for: id)
+        XCTAssertEqual(store.secret(for: id), "previous")
+    }
+
+    func testRestoreRollbackRestoresOverwrittenSecretAndNeverDeletesPreExistingSecret() throws {
+        let existingWithValueID = UUID()
+        let existingWithoutValueID = UUID()
+        let failingInsertID = UUID()
+        let backing = UnreadableAndFailingBackingStore(
+            seed: [existingWithValueID.uuidString: "original-value"],
+            failSetForAccounts: [failingInsertID.uuidString]
+        )
+        let snippetStore = try makeSnippetStore(
+            subpath: "restore-non-destructive-rollback",
+            secrets: [
+                SecretModel(id: existingWithValueID, title: "With Value"),
+                SecretModel(id: existingWithoutValueID, title: "Without Value")
+            ],
+            backing: backing
+        )
+
+        let payload = SecretVaultBackup.VaultPayload(entries: [
+            .init(secret: SecretModel(id: existingWithValueID, title: "Overwritten A"), value: "new-a"),
+            .init(secret: SecretModel(id: existingWithoutValueID, title: "Overwritten B"), value: "new-b"),
+            .init(secret: SecretModel(id: failingInsertID, title: "Failing Insert"), value: "new-c")
+        ])
+
+        XCTAssertThrowsError(
+            try SecretVaultBackup.restore(
+                payload: payload,
+                conflictPolicy: .overwriteExisting,
+                snippetStore: snippetStore
+            )
+        ) { error in
+            XCTAssertEqual(error as? SecretVaultBackup.VaultError, .secretStoreWriteFailed)
+        }
+
+        XCTAssertEqual(backing.value(account: existingWithValueID.uuidString), "original-value")
+        XCTAssertFalse(
+            backing.deletedAccounts.contains(existingWithValueID.uuidString),
+            "Rollback must never delete a pre-existing secret"
+        )
+        XCTAssertFalse(
+            backing.deletedAccounts.contains(existingWithoutValueID.uuidString),
+            "Rollback must never delete a pre-existing overwritten secret"
+        )
+        XCTAssertEqual(
+            Set(snippetStore.loadSecrets().map(\.title)),
+            Set(["With Value", "Without Value"])
+        )
+    }
 }

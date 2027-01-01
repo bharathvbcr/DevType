@@ -1286,4 +1286,16 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertEqual(snippetStore.activePackageURL?.standardizedFileURL, srcPkg.standardizedFileURL)
         XCTAssertEqual(try SecretSyncVault.readEncryptedVault(in: dstPkg), dstVaultBytes)
     }
+
+    func testSyncToastReportsUnreadableSecrets() {
+        let loc = LocalizationManager.shared
+        let complete = SecretSyncVault.ReconciliationResult(totalRecords: 3)
+        XCTAssertEqual(SecretSyncVaultFlow.syncToast("Synced", result: complete, loc: loc), "Synced")
+
+        let partial = SecretSyncVault.ReconciliationResult(totalRecords: 3, unreadable: 2)
+        XCTAssertEqual(
+            SecretSyncVaultFlow.syncToast("Synced", result: partial, loc: loc),
+            "Synced · " + loc.s("secrets.syncVault.unreadable.note", "2")
+        )
+    }
 }
