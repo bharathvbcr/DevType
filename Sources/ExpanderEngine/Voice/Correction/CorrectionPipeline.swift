@@ -13,9 +13,11 @@ public enum CorrectionPipeline {
         generation: SessionGeneration,
         validator: ((CorrectionCandidate, RawTranscript, CorrectionPolicy, [ProtectedSpan]) -> ValidationOutcome)? = nil
     ) async -> FinalTranscript {
-        // A transcript past the span ceiling is not scanned and not sent to a model.
+        // A transcript past the span ceiling is not scanned and not sent to a model, and neither
+        // is silence: asked to clean nothing, a model writes a reply of its own.
         // The same outcome as skipping correction: deliver the raw text.
-        if (rawTranscript.text as NSString).length > ProtectedSpanExtractor.maximumUTF16Length {
+        let isBlank = rawTranscript.text.allSatisfy(\.isWhitespace)
+        if isBlank || (rawTranscript.text as NSString).length > ProtectedSpanExtractor.maximumUTF16Length {
             return FinalTranscript(
                 text: rawTranscript.text,
                 rawTranscript: rawTranscript,

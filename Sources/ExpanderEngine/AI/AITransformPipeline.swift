@@ -1,7 +1,8 @@
 import Foundation
 
 /// Bounded surrounding writing context metadata (text immediately around the caret and/or
-/// sanitized active browser URL) passed into AI transform prompts without full-document reads.
+/// sanitized active browser URL) that accompanies an AI transform request. Request metadata
+/// only: `AITransformPipeline.resolvedInstructions` never writes it into the prompt.
 public struct AIWritingContext: Equatable, Sendable {
     public static let maxPreCaretCharacters = SelectionReader.defaultCaretPreCharacters
     public static let maxPostCaretCharacters = SelectionReader.defaultCaretPostCharacters
@@ -38,25 +39,6 @@ public struct AIWritingContext: Equatable, Sendable {
 
     public var isEmpty: Bool {
         preCaretText == nil && postCaretText == nil && browserURL == nil && appBundleID == nil
-    }
-
-    /// Renders a bounded, sanitized metadata section for system instructions, or `nil` when empty.
-    public func formattedPromptSection() -> String? {
-        var lines: [String] = []
-        if let browserURL {
-            lines.append("Active page: \(browserURL)")
-        } else if let appBundleID {
-            lines.append("Active app: \(appBundleID)")
-        }
-        if let preCaretText {
-            lines.append("Text before cursor: \(preCaretText)")
-        }
-        if let postCaretText {
-            lines.append("Text after cursor: \(postCaretText)")
-        }
-        guard !lines.isEmpty else { return nil }
-        return "Context metadata (for reference only — do not echo this metadata in your response):\n"
-            + lines.joined(separator: "\n")
     }
 
     /// Strips credentials, query parameters, and fragments from a browser URL and bounds its length.
@@ -173,13 +155,17 @@ public enum AITransformPipeline {
     }
 
     /// Resolves the canonical system instructions for a transform kind, optional app-intent
-    /// context, optional bounded local-only writing style summary, optional user custom prompt,
-    /// and optional bounded writing context metadata.
-    /// User `customInstructions` always stay after default intent steering.
+    /// context, optional bounded local-only writing style summary, and optional user custom
+    /// prompt. User `customInstructions` always stay after default intent steering.
+    ///
+    /// `writingContext` is accepted but never written into the prompt. It holds the user's own
+    /// surrounding text and page URL; small models copied those into their answers, and no
+    /// output check can tell copied prose from a legitimate result. `AppIntentContext` already
+    /// tells the model what kind of surface it is writing for.
     public static func resolvedInstructions(
         kind: AITransformKind,
         customInstructions: String?,
-        writingContext: AIWritingContext? = nil,
+        writingContext _: AIWritingContext? = nil,
         intentContext: AppIntentContext? = nil,
         styleContext: String? = nil
     ) -> String {
@@ -189,14 +175,11 @@ public enum AITransformPipeline {
            !steering.isEmpty {
             resolved += "\n\nContext: " + steering
         }
-        if let boundedStyle = boundedStyleInstructions(styleContext) {
+        if kind.acceptsStyleContext, let boundedStyle = boundedStyleInstructions(styleContext) {
             resolved += "\n\nLocal writing style preferences:\n" + boundedStyle
         }
         if let extra = AIActionSelection.normalized(customInstructions ?? "") {
             resolved += "\n\nAdditional instructions:\n" + extra
-        }
-        if let contextSection = writingContext?.formattedPromptSection() {
-            resolved += "\n\n" + contextSection
         }
         return resolved
     }
@@ -374,16 +357,14 @@ public enum AITransformPipeline {
             var assembled = ""
             for (index, plan) in planned.enumerated() {
                 try Task.checkCancellation()
-                let piece = try await generateValidated(
+                let piece = try await generateChunk(
                     kind: kind,
                     instructions: instructions,
-                    input: plan.segment.body,
+                    body: plan.segment.body,
                     intentContext: intentContext,
                     markdownPolicy: markdownPolicy,
                     maxResponseTokens: plan.maxResponseTokens,
                     attempt: attempt,
-                    streamPartials: false,
-                    onPartial: { _ in },
                     tracker: tracker,
                     generateRaw: generateRaw
                 )
@@ -440,6 +421,60 @@ public enum AITransformPipeline {
         )
     }
 
+    /// One chunk of a chunked run. A chunk can hold several lines, and the model flattens those
+    /// as readily as it flattens a whole selection, so they get the same line-by-line repair.
+    private static func generateChunk(
+        kind: AITransformKind,
+        instructions: String,
+        body: String,
+        intentContext: AppIntentContext?,
+        markdownPolicy: AIMarkdownPolicy,
+        maxResponseTokens: Int,
+        attempt: Int,
+        tracker: PipelineMetricsTracker,
+        generateRaw: @escaping @Sendable (
+            GenerationRequest,
+            @escaping @Sendable (String) -> Void
+        ) async throws -> String
+    ) async throws -> String {
+        guard AITransformText.hasTransformableText(body) else { return body }
+        let piece = try await generateValidated(
+            kind: kind,
+            instructions: instructions,
+            input: body,
+            intentContext: intentContext,
+            markdownPolicy: markdownPolicy,
+            maxResponseTokens: maxResponseTokens,
+            attempt: attempt,
+            streamPartials: false,
+            onPartial: { _ in },
+            tracker: tracker,
+            generateRaw: generateRaw
+        )
+        let lines = AITransformText.segments(body, granularity: .line)
+        guard kind.preservesLineStructure, lines.count > 1,
+              !AITransformText.preservesLineStructure(input: body, output: piece) else {
+            return piece
+        }
+        tracker.markUsedLineRepair()
+        var bodies: [String] = []
+        for line in lines {
+            // A line is its own only line, so this never repairs twice.
+            bodies.append(try await generateChunk(
+                kind: kind,
+                instructions: instructions,
+                body: line.body,
+                intentContext: intentContext,
+                markdownPolicy: markdownPolicy,
+                maxResponseTokens: maxResponseTokens,
+                attempt: attempt,
+                tracker: tracker,
+                generateRaw: generateRaw
+            ))
+        }
+        return AITransformText.joined(lines, bodies: bodies)
+    }
+
     private static func generateValidated(
         kind: AITransformKind,
         instructions: String,
@@ -483,21 +518,22 @@ public enum AITransformPipeline {
                 intentContext: intentContext
             )
 
+            let screen = AIStreamedPartialScreen(
+                kind: kind,
+                input: input,
+                markdownPolicy: markdownPolicy,
+                preservedConstructs: preservedConstructs
+            )
             let raw = try await generateRaw(request) { cumulative in
                 guard streamPartials else { return }
-                let shown = AIMarkdownStripper.strip(
-                    cumulative,
-                    policy: markdownPolicy,
-                    preservedConstructs: preservedConstructs
-                )
-                onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+                onPartial(screen.publishable(cumulative))
             }
 
             try Task.checkCancellation()
 
             let unwrapped = AITransformText.sanitize(
                 AIPromptEcho.stripped(
-                    raw,
+                    AIModelScaffolding.stripped(raw, input: input, kind: kind),
                     input: input,
                     phrases: AIPromptLeakGuard.phrases(for: kind)
                 ),
@@ -556,7 +592,9 @@ public enum AITransformPipeline {
                 continue
             }
 
-            return cleaned
+            // Whitespace around the answer is the model's. The caller restores the author's, and
+            // between chunks it would add to the author's own separators.
+            return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         throw lastFailure

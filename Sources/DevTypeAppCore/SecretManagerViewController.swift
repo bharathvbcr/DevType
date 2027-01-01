@@ -1534,11 +1534,22 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func openProtectionPopover() {
+        let lockdownCoordinator: SecretSessionLockdownCoordinator
+        if biometricGate === BiometricGate.shared,
+           secretClipboard === SecretClipboard.shared {
+            lockdownCoordinator = .shared
+        } else {
+            lockdownCoordinator = SecretSessionLockdownCoordinator(
+                biometricGate: biometricGate,
+                secretClipboard: secretClipboard
+            )
+        }
         let controller = SecretProtectionPopoverController(
             coordinator: vaultCoordinator,
             biometricGate: biometricGate,
             defaults: defaults,
             loc: loc,
+            lockdownCoordinator: lockdownCoordinator,
             onOpenPreferences: { [weak self] in
                 self?.openPreferencesSnippets()
             },

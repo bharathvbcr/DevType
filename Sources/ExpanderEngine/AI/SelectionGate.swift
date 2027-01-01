@@ -208,6 +208,9 @@ public extension SelectionReader {
         /// When false on every external focused candidate, the app exposes a focused element
         /// without selection accessibility rather than confirming an empty selection.
         public let supportsSelectionAttributes: Bool
+        /// True when a round-trip of the read timed out or its fallback rungs were skipped because
+        /// the app is stalled. A blank text is then not evidence that nothing is selected.
+        public let readWasIncomplete: Bool
         /// The element that answered, kept for `Result.element`.
         public var element: AXUIElement? { elementHandle?.element }
         private let elementHandle: AXElementHandle?
@@ -219,6 +222,7 @@ public extension SelectionReader {
             via: ReadVia = .unknown,
             oversizedCharacterCount: Int? = nil,
             supportsSelectionAttributes: Bool = true,
+            readWasIncomplete: Bool = false,
             element: AXUIElement? = nil
         ) {
             self.text = oversizedCharacterCount == nil ? text : nil
@@ -227,13 +231,15 @@ public extension SelectionReader {
             self.via = via
             self.oversizedCharacterCount = oversizedCharacterCount
             self.supportsSelectionAttributes = supportsSelectionAttributes
+            self.readWasIncomplete = readWasIncomplete
             self.elementHandle = element.map(AXElementHandle.init)
         }
 
         public static func == (lhs: Self, rhs: Self) -> Bool {
             guard lhs.text == rhs.text, lhs.isOwnProcess == rhs.isOwnProcess, lhs.bundleID == rhs.bundleID,
                   lhs.via == rhs.via, lhs.oversizedCharacterCount == rhs.oversizedCharacterCount,
-                  lhs.supportsSelectionAttributes == rhs.supportsSelectionAttributes else { return false }
+                  lhs.supportsSelectionAttributes == rhs.supportsSelectionAttributes,
+                  lhs.readWasIncomplete == rhs.readWasIncomplete else { return false }
             switch (lhs.element, rhs.element) {
             case (nil, nil): return true
             case let (left?, right?): return CFEqual(left, right)
@@ -267,7 +273,9 @@ public extension SelectionReader {
     /// 1. Hard blocks first (AX untrusted → Secure Input → muted), so the user is told the real
     ///    reason instead of being asked to re-select text that is already selected.
     /// 2. A live selection from another app's focused element. This is the normal path.
-    /// 3. `SelectionMonitor`'s cache. This is what saves the ⌘⌥A press made while a DevType panel
+    ///    The frontmost app's element is preferred over any other owner's.
+    /// 3. `SelectionMonitor`'s cache, unless the app it came from just answered that nothing is
+    ///    selected. This is what saves the ⌘⌥A press made while a DevType panel
     ///    or alert is already frontmost: the live probe then resolves to *our* search field, and
     ///    without this step the command reports "no selection" while the user's text sits
     ///    selected behind the panel.
@@ -298,7 +306,7 @@ public extension SelectionReader {
             return .failure(.appMuted(frontmostBundleID))
         }
 
-        let usableLive = candidates.first { candidate in
+        func isUsable(_ candidate: Candidate) -> Bool {
             guard !candidate.isOwnProcess else { return false }
             guard candidate.oversizedCharacterCount != nil || !isBlankSelection(candidate.text) else {
                 return false
@@ -309,7 +317,14 @@ public extension SelectionReader {
             }
             return true
         }
-        if let usableLive {
+        // Mid app-switch the system-wide probe can still resolve into the app being left, and it
+        // is probed first. The frontmost app's own selection outranks it; any other owner is only
+        // a fallback, kept because web content can report a helper process's bundle ID.
+        var usableLive: Candidate?
+        if let frontmostBundleID, !frontmostBundleID.isEmpty, !frontmostIsOwnProcess {
+            usableLive = candidates.first { $0.bundleID == frontmostBundleID && isUsable($0) }
+        }
+        if let usableLive = usableLive ?? candidates.first(where: isUsable) {
             if let count = usableLive.oversizedCharacterCount {
                 return .failure(.selectionTooLarge(count))
             }
@@ -330,6 +345,7 @@ public extension SelectionReader {
 
         if let cached,
            !isBlankSelection(cached.text),
+           frontmostIsOwnProcess || !liveReadConfirmsNoSelection(candidates, inApp: cached.bundleID),
            cached.isFresh(
                asOf: now,
                maxAge: cacheMaxAge ?? Self.cacheMaxAge(frontmostIsOwnProcess: frontmostIsOwnProcess)
@@ -386,6 +402,21 @@ public extension SelectionReader {
             return .failure(.selectionAttributeUnsupported)
         }
         return .failure(.emptySelection)
+    }
+
+    /// True when `bundleID`'s focused element answered a selection attribute and the answer was
+    /// "nothing selected". The cache deliberately survives an empty refresh, so its entry may be
+    /// text the user has since deselected; a live answer from the same app settles that. An
+    /// element that answered no selection attribute, or whose read was cut short, proves nothing.
+    private static func liveReadConfirmsNoSelection(_ candidates: [Candidate], inApp bundleID: String) -> Bool {
+        candidates.contains {
+            !$0.isOwnProcess
+                && $0.supportsSelectionAttributes
+                && !$0.readWasIncomplete
+                && $0.oversizedCharacterCount == nil
+                && isBlankSelection($0.text)
+                && ($0.bundleID == nil || $0.bundleID == bundleID)
+        }
     }
 
     /// Pure policy: how old a cached selection may be before this command refuses it.

@@ -15,6 +15,9 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
     private weak var textView: NSTextView?
     private var lastThemeSnapshot: ThemeSnapshot
     private(set) var highlightedRange: NSRange?
+    private var forwardSearchCursorUTF16 = 0
+    private var lastTrackedSpokenText: String?
+    private var lastSpokenLocationUTF16: Int?
 
     init(textView: NSTextView? = nil) {
         self.textView = textView
@@ -26,15 +29,19 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
         if self.textView !== textView {
             clear()
             self.textView = textView
+        } else {
+            resetSearchCursor()
         }
     }
 
     /// Resolves a spoken UTF-16 `SpeechSynthesisProgress` range to a valid UTF-16 `NSRange`
-    /// in `displayedText`. Returns `nil` when `progress.utf16Length == 0` or no valid range maps.
+    /// in `displayedText` at or after `minimumSearchLocation`.
+    /// Returns `nil` when `progress.utf16Length == 0` or no valid forward range maps.
     static func resolvedHighlightRange(
         for progress: SpeechSynthesisProgress,
         spokenText: String,
-        displayedText: String
+        displayedText: String,
+        minimumSearchLocation: Int = 0
     ) -> NSRange? {
         let displayedNS = displayedText as NSString
         let displayedLength = displayedNS.length
@@ -52,30 +59,205 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return nil }
 
+        let minLocation = max(0, minimumSearchLocation)
+        guard minLocation < displayedLength else { return nil }
+
+        let skipBoundaries = containsNonSpaceDelimitedScript(token)
+        let requireLeadingBoundary: Bool
+        if skipBoundaries {
+            requireLeadingBoundary = false
+        } else if let firstScalar = token.unicodeScalars.first {
+            requireLeadingBoundary = CharacterSet.alphanumerics.contains(firstScalar)
+        } else {
+            requireLeadingBoundary = false
+        }
+        let requireTrailingBoundary: Bool
+        if skipBoundaries {
+            requireTrailingBoundary = false
+        } else if let lastScalar = token.unicodeScalars.last {
+            requireTrailingBoundary = CharacterSet.alphanumerics.contains(lastScalar)
+        } else {
+            requireTrailingBoundary = false
+        }
+
         let proportionalOrigin = spokenNS.length > 0
             ? Int(Double(validSpokenRange.location) / Double(spokenNS.length) * Double(displayedLength))
             : 0
         let windowRadius = 160
-        let searchStart = max(0, proportionalOrigin - windowRadius)
-        let searchEnd = min(displayedLength, proportionalOrigin + validSpokenRange.length + windowRadius)
-        let searchRange = NSRange(location: searchStart, length: max(0, searchEnd - searchStart))
+        let windowStart = max(minLocation, proportionalOrigin - windowRadius)
+        let windowEnd = min(
+            displayedLength,
+            max(minLocation, proportionalOrigin) + validSpokenRange.length + windowRadius
+        )
+        let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
 
-        if searchRange.length > 0 {
-            let localMatch = displayedNS.range(
+        let windowMatches = findValidMatches(
+            of: token,
+            in: displayedNS,
+            searchRange: windowRange,
+            requireLeadingBoundary: requireLeadingBoundary,
+            requireTrailingBoundary: requireTrailingBoundary
+        )
+        if let bestWindowMatch = closestMatch(in: windowMatches, to: proportionalOrigin) {
+            return bestWindowMatch
+        }
+
+        let tailRange = NSRange(location: windowEnd, length: max(0, displayedLength - windowEnd))
+        if let tailMatch = firstValidMatch(
+            of: token,
+            in: displayedNS,
+            searchRange: tailRange,
+            requireLeadingBoundary: requireLeadingBoundary,
+            requireTrailingBoundary: requireTrailingBoundary
+        ) {
+            return tailMatch
+        }
+
+        if minLocation < windowStart {
+            let leadingGapRange = NSRange(location: minLocation, length: windowStart - minLocation)
+            let leadingMatches = findValidMatches(
                 of: token,
-                options: [.caseInsensitive],
-                range: searchRange
+                in: displayedNS,
+                searchRange: leadingGapRange,
+                requireLeadingBoundary: requireLeadingBoundary,
+                requireTrailingBoundary: requireTrailingBoundary
             )
-            if localMatch.location != NSNotFound, localMatch.length > 0 {
-                return localMatch
+            if let bestLeadingMatch = closestMatch(in: leadingMatches, to: proportionalOrigin) {
+                return bestLeadingMatch
             }
         }
 
-        let fallback = displayedNS.range(of: token, options: [.caseInsensitive])
-        if fallback.location != NSNotFound, fallback.length > 0 {
-            return fallback
+        return nil
+    }
+
+    private static func containsNonSpaceDelimitedScript(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x0E00...0x0E7F, // Thai
+                 0x0E80...0x0EFF, // Lao
+                 0x0F00...0x0FFF, // Tibetan
+                 0x1000...0x109F, // Myanmar
+                 0x1780...0x17FF, // Khmer
+                 0x2E80...0x2FFF, // CJK Radicals Supplement & Ideographic Description
+                 0x3040...0x309F, // Hiragana
+                 0x30A0...0x30FF, // Katakana
+                 0x31F0...0x31FF, // Katakana Phonetic Extensions
+                 0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+                 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0xF900...0xFAFF, // CJK Compatibility Ideographs
+                 0xFF65...0xFF9F, // Halfwidth Katakana
+                 0x20000...0x2FA1F: // CJK Unified Ideographs Extensions B-F & Supplement
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    private static func hasValidWordBoundaries(
+        for match: NSRange,
+        in displayedNS: NSString,
+        requireLeadingBoundary: Bool,
+        requireTrailingBoundary: Bool
+    ) -> Bool {
+        if requireLeadingBoundary, match.location > 0 {
+            let previousRange = displayedNS.rangeOfComposedCharacterSequence(at: match.location - 1)
+            let previousText = displayedNS.substring(with: previousRange)
+            if previousText.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
+                return false
+            }
+        }
+
+        let matchEnd = NSMaxRange(match)
+        if requireTrailingBoundary, matchEnd < displayedNS.length {
+            let nextRange = displayedNS.rangeOfComposedCharacterSequence(at: matchEnd)
+            let nextText = displayedNS.substring(with: nextRange)
+            if nextText.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private static func findValidMatches(
+        of token: String,
+        in displayedNS: NSString,
+        searchRange: NSRange,
+        requireLeadingBoundary: Bool,
+        requireTrailingBoundary: Bool
+    ) -> [NSRange] {
+        guard searchRange.length > 0 else { return [] }
+        let searchEnd = NSMaxRange(searchRange)
+        var matches: [NSRange] = []
+        var cursor = searchRange.location
+
+        while cursor < searchEnd {
+            let remainingRange = NSRange(location: cursor, length: searchEnd - cursor)
+            let found = displayedNS.range(
+                of: token,
+                options: [.caseInsensitive],
+                range: remainingRange
+            )
+            guard found.location != NSNotFound, found.length > 0 else {
+                break
+            }
+            if hasValidWordBoundaries(
+                for: found,
+                in: displayedNS,
+                requireLeadingBoundary: requireLeadingBoundary,
+                requireTrailingBoundary: requireTrailingBoundary
+            ) {
+                matches.append(found)
+            }
+            cursor = max(cursor + 1, NSMaxRange(found))
+        }
+        return matches
+    }
+
+    private static func firstValidMatch(
+        of token: String,
+        in displayedNS: NSString,
+        searchRange: NSRange,
+        requireLeadingBoundary: Bool,
+        requireTrailingBoundary: Bool
+    ) -> NSRange? {
+        guard searchRange.length > 0 else { return nil }
+        let searchEnd = NSMaxRange(searchRange)
+        var cursor = searchRange.location
+
+        while cursor < searchEnd {
+            let remainingRange = NSRange(location: cursor, length: searchEnd - cursor)
+            let found = displayedNS.range(
+                of: token,
+                options: [.caseInsensitive],
+                range: remainingRange
+            )
+            guard found.location != NSNotFound, found.length > 0 else {
+                break
+            }
+            if hasValidWordBoundaries(
+                for: found,
+                in: displayedNS,
+                requireLeadingBoundary: requireLeadingBoundary,
+                requireTrailingBoundary: requireTrailingBoundary
+            ) {
+                return found
+            }
+            cursor = max(cursor + 1, NSMaxRange(found))
         }
         return nil
+    }
+
+    private static func closestMatch(in matches: [NSRange], to targetLocation: Int) -> NSRange? {
+        matches.min { lhs, rhs in
+            let lhsDistance = abs(lhs.location - targetLocation)
+            let rhsDistance = abs(rhs.location - targetLocation)
+            if lhsDistance != rhsDistance {
+                return lhsDistance < rhsDistance
+            }
+            return lhs.location < rhs.location
+        }
     }
 
     static func clampedRange(_ range: NSRange, length: Int) -> NSRange? {
@@ -128,14 +310,29 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
     func apply(progress: SpeechSynthesisProgress, spokenText: String) -> NSRange? {
         guard let textView, let layoutManager = textView.layoutManager else {
             highlightedRange = nil
+            resetSearchCursor()
             return nil
         }
+
+        if lastTrackedSpokenText != spokenText {
+            forwardSearchCursorUTF16 = 0
+        } else if let lastLocation = lastSpokenLocationUTF16, progress.utf16Location < lastLocation {
+            forwardSearchCursorUTF16 = 0
+        }
+        lastTrackedSpokenText = spokenText
+        lastSpokenLocationUTF16 = progress.utf16Location
+
         let displayedText = textView.string
         let newRange = Self.resolvedHighlightRange(
             for: progress,
             spokenText: spokenText,
-            displayedText: displayedText
+            displayedText: displayedText,
+            minimumSearchLocation: forwardSearchCursorUTF16
         )
+
+        if let newRange {
+            forwardSearchCursorUTF16 = NSMaxRange(newRange)
+        }
 
         if highlightedRange == newRange {
             return newRange
@@ -158,6 +355,7 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
 
     /// Removes any temporary highlight attributes from the attached `NSTextView`.
     func clear() {
+        resetSearchCursor()
         guard let textView, let layoutManager = textView.layoutManager else {
             highlightedRange = nil
             return
@@ -165,6 +363,12 @@ final class SpokenWordRangeHighlighter: ThemeReactive {
         let totalLength = (textView.string as NSString).length
         removeTemporaryAttributes(in: layoutManager, totalLength: totalLength)
         highlightedRange = nil
+    }
+
+    private func resetSearchCursor() {
+        forwardSearchCursorUTF16 = 0
+        lastTrackedSpokenText = nil
+        lastSpokenLocationUTF16 = nil
     }
 
     private func removeTemporaryAttributes(in layoutManager: NSLayoutManager, totalLength: Int) {

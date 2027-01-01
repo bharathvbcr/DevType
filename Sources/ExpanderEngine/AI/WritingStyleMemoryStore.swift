@@ -840,19 +840,11 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
         }()
 
         let voiceDict = voiceDictionaryProvider()
-        let (vocabTerms, matchingPhrases): ([String], [String]) = lock.withLock {
-            let mergedVocab = mergedVocabularyLocked(voiceDictionary: voiceDict)
-                .map(\.term)
-            let scopedPhrases = document.phrases
-                .sorted { lhs, rhs in
-                    let lhsMatch = (lhs.bundleID != nil && lhs.bundleID == canonicalBundle)
-                    let rhsMatch = (rhs.bundleID != nil && rhs.bundleID == canonicalBundle)
-                    if lhsMatch != rhsMatch { return lhsMatch }
-                    if lhs.occurrences != rhs.occurrences { return lhs.occurrences > rhs.occurrences }
-                    return lhs.updatedAt > rhs.updatedAt
-                }
-                .map(\.text)
-            return (mergedVocab, scopedPhrases)
+        // Stored phrases are whole sentences from earlier results, often written in another
+        // app. They stay out of the prompt: quoted there, a small model copies them into an
+        // unrelated answer, and yesterday's email turns up in today's message.
+        let vocabTerms: [String] = lock.withLock {
+            mergedVocabularyLocked(voiceDictionary: voiceDict).map(\.term)
         }
 
         var lines: [String] = []
@@ -877,24 +869,6 @@ public final class WritingStyleMemoryStore: @unchecked Sendable {
             }
             if !chosenTerms.isEmpty {
                 lines.append("Preferred terms: " + chosenTerms.joined(separator: ", ") + ".")
-            }
-        }
-
-        if !matchingPhrases.isEmpty {
-            var chosenPhrases: [String] = []
-            for phrase in matchingPhrases {
-                let quoted = "\"\(phrase)\""
-                let candidateLine = "Preferred phrasing: " + (chosenPhrases + [quoted]).joined(separator: "; ") + "."
-                let candidateSummary = (lines + [candidateLine]).joined(separator: "\n")
-                if AITokenBudget.estimateTokensHeuristic(candidateSummary) <= maxTokens,
-                   candidateSummary.count <= Self.maximumPromptCharacters {
-                    chosenPhrases.append(quoted)
-                } else {
-                    break
-                }
-            }
-            if !chosenPhrases.isEmpty {
-                lines.append("Preferred phrasing: " + chosenPhrases.joined(separator: "; ") + ".")
             }
         }
 

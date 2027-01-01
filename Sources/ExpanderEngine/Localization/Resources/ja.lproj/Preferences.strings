@@ -52,6 +52,16 @@
 "prefs.general.typing" = "入力";
 "prefs.general.undo" = "Backspace で展開を取り消す";
 "prefs.general.undo.hint" = "オンの場合、展開から %.1f 秒以内に Backspace を押すと、安全を確認できた場合にトリガーを復元します。オフにすると通常の削除になります。すぐに反映され、アプリ本来の取り消し操作には影響しません。時間は「アクセシビリティ」タブで変更できます。";
+"prefs.general.expansionSound" = "展開時のサウンド";
+"prefs.general.expansionSound.hint" = "スニペットが展開されたときに控えめなシステムサウンドを再生します。サウンドを選ぶとすぐに試聴でき、音声入力とは重なりません。";
+"prefs.general.expansionSound.off" = "オフ";
+"prefs.general.expansionSound.tink" = "Tink";
+"prefs.general.expansionSound.pop" = "Pop";
+"prefs.general.expansionSound.purr" = "Purr";
+"prefs.general.expansionSound.glass" = "Glass";
+"prefs.general.expansionSound.systemBeep" = "システムビープ";
+"prefs.general.expansionToast" = "展開の確認トーストを表示";
+"prefs.general.expansionToast.hint" = "フォーカスを奪わないフローティングバナーで展開を短く通知します。シークレットスニペットでは一般的な確認メッセージのみ表示されます。";
 "prefs.general.voiceOverFeedback" = "展開の読み上げ";
 "prefs.general.voiceOverFeedback.hint" = "スニペットが展開、拒否、取り消し、一時停止されたときに VoiceOver が読み上げる内容です。";
 "prefs.general.voiceOverFeedback.all" = "すべてのイベント";

@@ -422,6 +422,84 @@ final class ClipboardFallbackTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), "still here")
     }
 
+    /// An expansion's scheduled restore moves `changeCount` just as an answered ⌘C does. Firing
+    /// mid-capture it used to return the user's old clipboard as their selection.
+    func testPendingRestoreFiringDuringCaptureIsNotReadAsTheSelection() throws {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("old clipboard", forType: .string)
+        let broker = PasteboardBroker()
+        let ticket = try XCTUnwrap(broker.publishPayload(
+            on: pasteboard, representations: [(.string, Data("expansion payload".utf8))]
+        ))
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.05,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                broker.restore(ticket) // the scheduled restore; the app itself never answers
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .boardUnchanged)
+        XCTAssertEqual(pasteboard.string(forType: .string), "old clipboard")
+    }
+
+    func testCaptureOverAPendingPayloadReturnsTheUsersClipboardAfterwards() throws {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("old clipboard", forType: .string)
+        let broker = PasteboardBroker()
+        let ticket = try XCTUnwrap(broker.publishPayload(
+            on: pasteboard, representations: [(.string, Data("expansion payload".utf8))]
+        ))
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                pasteboard.setString("the selection", forType: .string)
+                return true
+            }
+        )
+        XCTAssertEqual(outcome, .captured("the selection"))
+        XCTAssertEqual(pasteboard.string(forType: .string), "old clipboard")
+
+        broker.restore(ticket)
+        XCTAssertEqual(pasteboard.string(forType: .string), "old clipboard", "The late restore has nothing left to do")
+    }
+
+    /// A capture that was never going to post must not take the payload from the host reading it.
+    func testRefusedCaptureLeavesAPendingPayloadAlone() throws {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("old clipboard", forType: .string)
+        let broker = PasteboardBroker()
+        let ticket = try XCTUnwrap(broker.publishPayload(
+            on: pasteboard, representations: [(.string, Data("expansion payload".utf8))]
+        ))
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            frontmostPIDProvider: { 7 },
+            secureInputProvider: { false },
+            postCopy: { true }
+        )
+        XCTAssertEqual(outcome, .sourceAppChanged)
+        XCTAssertEqual(pasteboard.string(forType: .string), "expansion payload")
+
+        broker.restore(ticket)
+        XCTAssertEqual(pasteboard.string(forType: .string), "old clipboard")
+    }
+
     func testFailedPostShortCircuitsBeforeAnyWaiting() {
         let pasteboard = makePasteboard()
         let started = Date()

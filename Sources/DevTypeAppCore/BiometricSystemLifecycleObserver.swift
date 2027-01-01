@@ -1,12 +1,18 @@
 import AppKit
 import ExpanderEngine
 
-/// Invalidates standing `BiometricGate` authorization whenever macOS enters sleep, sleeps the
-/// display, switches user sessions, locks the screen, or switches to a different active
-/// application. Transient Touch ID / authentication-agent activations and same-app reactivation
-/// after Touch ID completes are ignored so copying consecutive secrets in the same app preserves
-/// the reuse window. Observers are removed cleanly on `invalidate()` and `deinit`.
+/// Observes macOS sleep, wake, display sleep, Fast User Switch, screen lock, and active-application
+/// transitions and emits typed lifecycle events for `SecretSessionLockdownCoordinator`. Transient
+/// Touch ID / authentication-agent activations and same-app reactivation after Touch ID completes
+/// are ignored so copying consecutive secrets in the same app preserves the reuse window. Observers
+/// are removed cleanly on `invalidate()` and `deinit`.
 final class BiometricSystemLifecycleObserver: @unchecked Sendable {
+    enum Event: Equatable, Sendable {
+        case appSwitch
+        case systemSecurityBoundary
+        case systemWake
+    }
+
     static let screenIsLockedNotification = Notification.Name("com.apple.screenIsLocked")
 
     static let workspaceInvalidationNotificationNames: [Notification.Name] = [
@@ -31,7 +37,7 @@ final class BiometricSystemLifecycleObserver: @unchecked Sendable {
     private let ownBundleIdentifier: @Sendable () -> String?
     private let isAuthorizationInFlight: @Sendable () -> Bool
     private let activatedBundleIdentifier: @Sendable (Notification) -> String?
-    private let onInvalidate: @Sendable () -> Void
+    private let onEvent: @Sendable (Event) -> Void
     private var registrations: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var lastActiveBundleIdentifier: String?
 
@@ -46,12 +52,12 @@ final class BiometricSystemLifecycleObserver: @unchecked Sendable {
         activatedBundleIdentifier: @escaping @Sendable (Notification) -> String? = {
             BiometricSystemLifecycleObserver.defaultActivatedBundleIdentifier(from: $0)
         },
-        onInvalidate: @escaping @Sendable () -> Void
+        onEvent: @escaping @Sendable (Event) -> Void
     ) {
         self.ownBundleIdentifier = ownBundleIdentifier
         self.isAuthorizationInFlight = isAuthorizationInFlight
         self.activatedBundleIdentifier = activatedBundleIdentifier
-        self.onInvalidate = onInvalidate
+        self.onEvent = onEvent
 
         if let initialBundle = Self.normalizedBundleIdentifier(initialFrontmostBundleIdentifier()),
            !Self.isAuthenticationAgent(bundleIdentifier: initialBundle) {
@@ -59,11 +65,11 @@ final class BiometricSystemLifecycleObserver: @unchecked Sendable {
         }
 
         var tokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
-        tokens.reserveCapacity(Self.workspaceInvalidationNotificationNames.count + 2)
+        tokens.reserveCapacity(Self.workspaceInvalidationNotificationNames.count + 3)
 
         for name in Self.workspaceInvalidationNotificationNames {
             let token = workspaceCenter.addObserver(forName: name, object: nil, queue: nil) { _ in
-                onInvalidate()
+                onEvent(.systemSecurityBoundary)
             }
             tokens.append((workspaceCenter, token))
         }
@@ -73,9 +79,18 @@ final class BiometricSystemLifecycleObserver: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { _ in
-            onInvalidate()
+            onEvent(.systemSecurityBoundary)
         }
         tokens.append((distributedCenter, lockToken))
+
+        let wakeToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            onEvent(.systemWake)
+        }
+        tokens.append((workspaceCenter, wakeToken))
 
         let activateToken = workspaceCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -140,7 +155,7 @@ final class BiometricSystemLifecycleObserver: @unchecked Sendable {
         }
 
         if shouldInvalidate {
-            onInvalidate()
+            onEvent(.appSwitch)
         }
     }
 

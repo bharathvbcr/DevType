@@ -67,12 +67,18 @@ public final class SelectionMonitor {
         public let bundleID: String
         public let changeToken: UInt64
         public let timestamp: Date
+        /// Where the text sat in its field, in UTF-16 units. `nil` when the host did not answer or
+        /// answered with a range that is not this text's.
+        public let range: NSRange?
 
-        public init(text: String, bundleID: String, changeToken: UInt64, timestamp: Date) {
+        public init(
+            text: String, bundleID: String, changeToken: UInt64, timestamp: Date, range: NSRange? = nil
+        ) {
             self.text = text
             self.bundleID = bundleID
             self.changeToken = changeToken
             self.timestamp = timestamp
+            self.range = range
         }
 
         public func isFresh(asOf now: Date = Date(), maxAge: TimeInterval = SelectionMonitor.defaultTTL) -> Bool {
@@ -86,6 +92,14 @@ public final class SelectionMonitor {
     /// AX element that owned the cached text — used for same-element checks at expand time.
     private var cacheElement: AXUIElement?
     private var changeToken: UInt64 = 0
+    /// The user moved the caret away from the cached selection (click, arrow, Escape) after it was
+    /// cached, rather than typing over it. An empty refresh looks the same in both cases, so only
+    /// the event tap can tell. Blocks the typed path alone: `rawCachedSelection()` must keep the
+    /// entry for a hotkey or palette whose own click is what reported the dismissal.
+    private var dismissedForTypedPath = false
+    /// Bumped with every dismissal. A refresh stamped with an older value may have read the
+    /// selection before the dismissal reached the app, so it must not lift the block.
+    private var dismissalCount: UInt64 = 0
     /// When the full attribute ladder last ran, for `shouldRunFallbackLadder`.
     private var lastFallbackLadderAt: Date?
     /// When focus-change prewarming last fired, rate-limited to `AITransformRouter.defaultPrewarmCooldown`.
@@ -107,6 +121,7 @@ public final class SelectionMonitor {
     /// resolved on main, plus the epoch the result must still match when it lands.
     private struct RefreshContext {
         let epoch: UInt64
+        let dismissalCount: UInt64
         let frontmostBundleID: String
         let frontmostIsOwnProcess: Bool
     }
@@ -200,6 +215,7 @@ public final class SelectionMonitor {
         var isElementSecure: (AXUIElement) -> Bool = { _ in false }
         var ownerBundleID: (AXUIElement) -> String?
         var copySelectedText: (_ element: AXUIElement, _ allowFallbackAttributes: Bool) -> String?
+        var selectedRange: (AXUIElement) -> NSRange? = { _ in nil }
 
         static let live = AXReads(
             isProcessTrusted: { AXContextChecker.shared.isProcessTrusted() },
@@ -213,7 +229,8 @@ public final class SelectionMonitor {
                 SelectionReader.copySelectedText(
                     from: $0, allowFallbackAttributes: $1, allowValueSlice: false
                 )
-            }
+            },
+            selectedRange: { DeliveryVerifier.selectedRange(for: $0) }
         )
     }
 
@@ -302,13 +319,28 @@ public final class SelectionMonitor {
         asOf now: Date = Date(),
         rejectWeakAX: Bool = true
     ) -> CachedSelection? {
-        lock.lock()
-        let snapshot = cache
-        lock.unlock()
-
-        guard let snapshot,
+        guard let snapshot = typedPathSnapshot()?.selection,
               isEligible(snapshot, maxAge: maxAge, now: now, rejectWeakAX: rejectWeakAX) else { return nil }
         return snapshot
+    }
+
+    /// The cache entry the typed path may consider: none once the user dismissed the selection.
+    private func typedPathSnapshot() -> (selection: CachedSelection, element: AXUIElement?)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !dismissedForTypedPath, let cache else { return nil }
+        return (cache, cacheElement)
+    }
+
+    /// The event tap saw a real click, caret-moving key, or Escape: whatever is cached is no longer
+    /// what a typed trigger would replace. A new selection lifts this through its own notification.
+    ///
+    /// Runs on the tap thread, so it takes the lock and nothing else.
+    public func noteSelectionDismissed() {
+        lock.lock()
+        dismissedForTypedPath = true
+        dismissalCount &+= 1
+        lock.unlock()
     }
 
     private func isEligible(
@@ -343,11 +375,8 @@ public final class SelectionMonitor {
         maxAge: TimeInterval = defaultTTL,
         asOf now: Date = Date()
     ) -> Bool {
-        lock.lock()
-        let snapshot = cache
-        lock.unlock()
-
-        guard let snapshot, snapshot.isFresh(asOf: now, maxAge: maxAge) else { return false }
+        guard let snapshot = typedPathSnapshot()?.selection,
+              snapshot.isFresh(asOf: now, maxAge: maxAge) else { return false }
         guard !snapshot.text.isEmpty else { return false }
         if environment.isMuted(snapshot.bundleID) { return false }
         if !environment.isTypedPathAllowed(snapshot.bundleID) { return false }
@@ -373,16 +402,12 @@ public final class SelectionMonitor {
         requireSameElement: Bool = true,
         focusedElement: AXUIElement? = nil
     ) -> CachedSelection? {
-        lock.lock()
-        let snapshot = cache
-        let storedElement = cacheElement
-        lock.unlock()
-
-        guard let snapshot,
-              isEligible(snapshot, maxAge: maxAge, now: now, rejectWeakAX: rejectWeakAX) else { return nil }
+        guard let entry = typedPathSnapshot() else { return nil }
+        let snapshot = entry.selection
+        guard isEligible(snapshot, maxAge: maxAge, now: now, rejectWeakAX: rejectWeakAX) else { return nil }
 
         if requireSameElement {
-            guard let storedElement,
+            guard let storedElement = entry.element,
                   let focusedElement,
                   CFEqual(storedElement, focusedElement) else {
                 _ = takeCache(ifMatching: snapshot)
@@ -398,7 +423,7 @@ public final class SelectionMonitor {
     private func takeCache(ifMatching snapshot: CachedSelection) -> CachedSelection? {
         lock.lock()
         defer { lock.unlock() }
-        guard cache == snapshot else { return nil }
+        guard cache == snapshot, !dismissedForTypedPath else { return nil }
         cache = nil
         cacheElement = nil
         return snapshot
@@ -409,6 +434,7 @@ public final class SelectionMonitor {
         lock.lock()
         cache = nil
         cacheElement = nil
+        dismissedForTypedPath = false
         lock.unlock()
     }
 
@@ -420,6 +446,7 @@ public final class SelectionMonitor {
         if let epoch, epoch != self.epoch { return }
         cache = nil
         cacheElement = nil
+        dismissedForTypedPath = false
     }
 
     /// Retire every read in flight or queued: its result describes a focus that is gone.
@@ -434,7 +461,12 @@ public final class SelectionMonitor {
     /// calling thread — the "before" arm of `SelectionMonitorBenchmarkTests`.
     func performRefreshInlineForBenchmark(bundleID: String) {
         lock.lock()
-        let context = RefreshContext(epoch: epoch, frontmostBundleID: bundleID, frontmostIsOwnProcess: false)
+        let context = RefreshContext(
+            epoch: epoch,
+            dismissalCount: dismissalCount,
+            frontmostBundleID: bundleID,
+            frontmostIsOwnProcess: false
+        )
         lock.unlock()
         performRefresh(context)
     }
@@ -449,6 +481,7 @@ public final class SelectionMonitor {
         lock.lock()
         cache = selection
         cacheElement = element
+        dismissedForTypedPath = false
         changeToken = max(changeToken, selection.changeToken)
         lock.unlock()
     }
@@ -651,6 +684,7 @@ public final class SelectionMonitor {
         lock.lock()
         pendingRefresh = RefreshContext(
             epoch: epoch,
+            dismissalCount: dismissalCount,
             frontmostBundleID: bundleID,
             frontmostIsOwnProcess: frontmostIsOwnProcess
         )
@@ -850,12 +884,21 @@ public final class SelectionMonitor {
             lock.unlock()
             text = environment.axReads.copySelectedText(element, true)
         }
+        // A second read, so the selection may have moved since the first: only a range as long as
+        // the text can be that text's. Skipped while typing, when there is no selection to place.
+        var range: NSRange?
+        if let text, !text.isEmpty, let live = environment.axReads.selectedRange(element),
+           live.length == text.utf16.count {
+            range = live
+        }
         applySelectionRefresh(
             text: text,
+            range: range,
             bundleID: owner,
             element: element,
             frontmostIsOwnProcess: context.frontmostIsOwnProcess,
-            epoch: context.epoch
+            epoch: context.epoch,
+            dismissalCount: context.dismissalCount
         )
     }
 
@@ -869,12 +912,15 @@ public final class SelectionMonitor {
     /// `epoch` stamps a refresh read on `refreshQueue`: once the app has switched or the monitor
     /// stopped, its result is dropped rather than stored over the newer state. `nil` (the test
     /// hook) applies unconditionally, with the own-process fact read from `environment`.
+    /// `dismissalCount` stamps it the same way against `noteSelectionDismissed()`.
     private func applySelectionRefresh(
         text: String?,
+        range: NSRange? = nil,
         bundleID: String,
         element: AXUIElement?,
         frontmostIsOwnProcess: Bool? = nil,
-        epoch: UInt64? = nil
+        epoch: UInt64? = nil,
+        dismissalCount: UInt64? = nil
     ) {
         // §8.8: enforced at the mutation funnel rather than at each caller — nothing observed while
         // DevType owns the focus — frontmost, or merely holding the focused element behind a
@@ -902,7 +948,10 @@ public final class SelectionMonitor {
             // Empty selection on the same element: keep last-known-good for TTL.
             return
         }
-        storeCache(text: text, bundleID: bundleID, element: element, epoch: epoch)
+        storeCache(
+            text: text, range: range, bundleID: bundleID, element: element,
+            epoch: epoch, dismissalCount: dismissalCount
+        )
     }
 
     private func scheduleFocusPrewarmIfEligible(for element: AXUIElement, now: Date) {
@@ -926,7 +975,14 @@ public final class SelectionMonitor {
         }
     }
 
-    private func storeCache(text: String, bundleID: String, element: AXUIElement?, epoch: UInt64?) {
+    private func storeCache(
+        text: String,
+        range: NSRange?,
+        bundleID: String,
+        element: AXUIElement?,
+        epoch: UInt64?,
+        dismissalCount: UInt64?
+    ) {
         lock.lock()
         defer { lock.unlock() }
         if let epoch, epoch != self.epoch { return }
@@ -936,9 +992,13 @@ public final class SelectionMonitor {
             text: text,
             bundleID: bundleID,
             changeToken: token,
-            timestamp: Date()
+            timestamp: Date(),
+            range: range
         )
         cacheElement = element
+        // Still stored for the explicit paths, which confirm against a live read; the typed path
+        // has no such read, so text that may predate the dismissal stays off limits to it.
+        dismissedForTypedPath = dismissalCount.map { $0 != self.dismissalCount } ?? false
     }
 }
 

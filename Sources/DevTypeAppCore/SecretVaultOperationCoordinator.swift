@@ -636,12 +636,21 @@ final class SecretVaultOperationCoordinator {
     }
 
     /// The one "Lock Now" action behind the Secrets window's protection popover and the status
-    /// menu's Lock Secrets Now: retires the biometric reuse window and forgets every cached
-    /// `secrets.syncvault` passphrase, so the next secret read and the next vault sync both
-    /// have to authenticate again.
-    static func lockSecretsNow(gate: BiometricGate) {
-        gate.invalidate()
-        SecretSyncVault.lock()
+    /// menu's Lock Secrets Now: delegates to `SecretSessionLockdownCoordinator` so manual lock
+    /// executes the same security-boundary cleanup as sleep and screen lock.
+    static func lockSecretsNow(
+        gate: BiometricGate,
+        lockdownCoordinator: SecretSessionLockdownCoordinator? = nil
+    ) {
+        let coordinator: SecretSessionLockdownCoordinator
+        if let lockdownCoordinator {
+            coordinator = lockdownCoordinator
+        } else if gate === BiometricGate.shared {
+            coordinator = .shared
+        } else {
+            coordinator = SecretSessionLockdownCoordinator(biometricGate: gate)
+        }
+        coordinator.lock(.manualLock)
     }
 
     private func synchronizeAfterVaultMutation() {

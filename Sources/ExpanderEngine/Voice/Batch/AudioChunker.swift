@@ -330,13 +330,16 @@ public enum AudioChunker {
         merged.reserveCapacity(flattened.count)
         var lastStart: Double = -Double.greatestFiniteMagnitude
         var lastNormalizedText: String?
+        var lastChunkIndex: Int?
 
         for item in flattened {
             let normalized = item.text.lowercased()
-            // Deduplicate identical boundary text emitted by overlapping chunks.
-            if let lastNormalizedText,
+            // Deduplicate identical boundary text emitted by overlapping chunks. Within one chunk
+            // a repeat is the speaker saying it twice ("No. No.").
+            if let lastNormalizedText, item.chunkIndex != lastChunkIndex,
                normalized == lastNormalizedText,
                abs(item.startSeconds - lastStart) <= 3.0 {
+                lastChunkIndex = item.chunkIndex
                 continue
             }
 
@@ -361,6 +364,7 @@ public enum AudioChunker {
             )
             lastStart = monotonicStart
             lastNormalizedText = normalized
+            lastChunkIndex = item.chunkIndex
         }
 
         return merged

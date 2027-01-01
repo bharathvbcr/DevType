@@ -145,8 +145,22 @@ extension AppDelegate {
         }
     }
 
+    func resolvedSecretSessionLockdownCoordinator() -> SecretSessionLockdownCoordinator {
+        if let secretSessionLockdownCoordinator {
+            return secretSessionLockdownCoordinator
+        }
+        if secretVaultOperationCoordinator.biometricGate === BiometricGate.shared,
+           secretClipboard === SecretClipboard.shared {
+            return .shared
+        }
+        return SecretSessionLockdownCoordinator(
+            biometricGate: secretVaultOperationCoordinator.biometricGate,
+            secretClipboard: secretClipboard
+        )
+    }
+
     @objc func lockSecretsNow(_ sender: Any?) {
-        SecretVaultOperationCoordinator.lockSecretsNow(gate: secretVaultOperationCoordinator.biometricGate)
+        resolvedSecretSessionLockdownCoordinator().lock(.manualLock)
         rebuildSecretsMenu()
     }
 
