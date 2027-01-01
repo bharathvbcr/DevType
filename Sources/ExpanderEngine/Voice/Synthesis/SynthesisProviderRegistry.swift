@@ -148,4 +148,50 @@ public actor SynthesisProviderRegistry {
 
         return .unavailable(providerID: preferredID)
     }
+
+    /// Resolves the synthesizer for direct hot-path execution without awaiting a readiness `probe()`.
+    ///
+    /// Checks provider registration and enforces `PrivacyRoute` fail-closed so an `.onDeviceOnly`
+    /// session can never widen to a `.localNetworkOnly` loopback provider. Transport, endpoint
+    /// validation, and connection failures are surfaced directly by `synthesize(_:)` so minimal
+    /// `/v1/audio/speech`-only servers work without implementing `GET /v1/models`.
+    ///
+    /// `allowOnDeviceFallback` cannot replace a registered preferred provider here: without a probe
+    /// nothing shows that it is down, so its own `synthesize(_:)` error reaches the caller. Use
+    /// `resolveActiveSynthesizer(...)` when an unready provider must fall back.
+    public func resolveSynthesizerForExecution(
+        preferredID: String?,
+        privacyRoute: PrivacyRoute,
+        allowOnDeviceFallback: Bool = false
+    ) -> SynthesisProviderResolution {
+        guard !Task.isCancelled else {
+            return .unavailable(providerID: preferredID)
+        }
+        if let id = preferredID {
+            guard let preferred = providers[id] else {
+                return .unavailable(
+                    providerID: id,
+                    detail: "Requested synthesis provider is not registered"
+                )
+            }
+            guard privacyRoute.permits(preferred.descriptor.privacyRoute) else {
+                return .unavailable(
+                    providerID: id,
+                    userAction: .retryWithOtherProvider,
+                    detail: "Active privacy route refuses synthesis provider"
+                )
+            }
+            return .ready(preferred)
+        }
+
+        if allowOnDeviceFallback || preferredID == nil {
+            let floorID = ProviderID.appleSpeechSynthesis
+            if let floor = providers[floorID],
+               privacyRoute.permits(floor.descriptor.privacyRoute) {
+                return .ready(floor)
+            }
+        }
+
+        return .unavailable(providerID: preferredID)
+    }
 }
