@@ -179,6 +179,7 @@ public enum MarkdownEvalRunner {
 
     public static func run(
         commonMarkCases: [CommonMarkSpecCase],
+        gfmSpecCases: [CommonMarkSpecCase] = [],
         gfmCases: [MarkdownExtensionCase],
         mermaidCases: [MarkdownExtensionCase],
         docsFiles: [MarkdownDocsFile]? = nil,
@@ -196,6 +197,11 @@ public enum MarkdownEvalRunner {
         var cmExcluded = 0
         var cmPolicyAdjustedTotal = 0
         var cmPolicyAdjustedPassed = 0
+        var gfmRawTotal = 0
+        var gfmRawPassed = 0
+        var gfmExcluded = 0
+        var gfmPolicyAdjustedTotal = 0
+        var gfmPolicyAdjustedPassed = 0
 
         func appendOutcome(_ outcome: MarkdownCaseOutcome) {
             if let filter = categoryFilter, outcome.category.caseInsensitiveCompare(filter) != .orderedSame {
@@ -210,8 +216,8 @@ public enum MarkdownEvalRunner {
             if let filter = categoryFilter, specCase.section.caseInsensitiveCompare(filter) != .orderedSame {
                 continue
             }
-            let compiled = MarkdownRichTextCompiler.compile(specCase.markdown)
-            let actualHTML = normalizeHTML(String(bytes: compiled.html, encoding: .utf8) ?? "")
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown, softBreaks: .commonMark)
+            let actualHTML = normalizeHTML(preview.html)
             let expectedHTML = normalizeHTML(specCase.html)
             let passed = actualHTML == expectedHTML
             let detail = passed ? nil : "example #\(specCase.example): HTML mismatch"
@@ -240,6 +246,40 @@ public enum MarkdownEvalRunner {
             }
         }
 
+        for specCase in gfmSpecCases {
+            if let filter = categoryFilter, specCase.section.caseInsensitiveCompare(filter) != .orderedSame {
+                continue
+            }
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(specCase.markdown, softBreaks: .commonMark)
+            let actualHTML = normalizeHTML(preview.html)
+            let expectedHTML = normalizeHTML(specCase.html)
+            let passed = actualHTML == expectedHTML
+            let detail = passed ? nil : "gfm example #\(specCase.example): HTML mismatch"
+            appendOutcome(MarkdownCaseOutcome(
+                id: "gfm-spec.\(specCase.example)",
+                suite: "gfm-spec",
+                category: specCase.section,
+                passed: passed,
+                detail: detail
+            ))
+
+            gfmRawTotal += 1
+            if passed {
+                gfmRawPassed += 1
+            }
+            let isExcluded = baseline.isCategoryExcludedByPolicy(specCase.section)
+                || (baseline.excludesDisallowedLinkSchemes
+                    && expectedHTMLContainsDisallowedLinkScheme(specCase.html))
+            if isExcluded {
+                gfmExcluded += 1
+            } else {
+                gfmPolicyAdjustedTotal += 1
+                if passed {
+                    gfmPolicyAdjustedPassed += 1
+                }
+            }
+        }
+
         for extCase in gfmCases {
             appendOutcome(evaluateExtensionCase(extCase, suite: "gfm"))
         }
@@ -259,7 +299,8 @@ public enum MarkdownEvalRunner {
             totalCases += total
             passedCases += passed
             let rule = baseline.threshold(for: category, suite: entry.suite)
-            let policyExcluded = entry.suite == "commonmark" && baseline.isCategoryExcludedByPolicy(category)
+            let policyExcluded = (entry.suite == "commonmark" || entry.suite == "gfm-spec")
+                && baseline.isCategoryExcludedByPolicy(category)
             categorySummaries.append(MarkdownCategorySummary(
                 category: category,
                 suite: entry.suite,
@@ -278,6 +319,17 @@ public enum MarkdownEvalRunner {
                 excludedCases: cmExcluded,
                 policyAdjustedTotalCases: cmPolicyAdjustedTotal,
                 policyAdjustedPassedCases: cmPolicyAdjustedPassed,
+                appliedExclusions: baseline.policyExclusions
+            )
+            : nil
+
+        let gfmSpecSummary: MarkdownCommonMarkSummary? = gfmRawTotal > 0
+            ? MarkdownCommonMarkSummary(
+                rawTotalCases: gfmRawTotal,
+                rawPassedCases: gfmRawPassed,
+                excludedCases: gfmExcluded,
+                policyAdjustedTotalCases: gfmPolicyAdjustedTotal,
+                policyAdjustedPassedCases: gfmPolicyAdjustedPassed,
                 appliedExclusions: baseline.policyExclusions
             )
             : nil
@@ -309,12 +361,14 @@ public enum MarkdownEvalRunner {
             schemaVersion: MarkdownEvalBaseline.currentSchemaVersion,
             corpusVersion: MarkdownEvalCorpus.corpusVersion,
             commonMarkSpecVersion: MarkdownEvalCorpus.commonMarkSpecVersion,
+            gfmSpecVersion: gfmRawTotal > 0 ? MarkdownEvalCorpus.gfmSpecVersion : nil,
             metadata: metadata,
             gate: gate,
             overall: overall,
             categories: categorySummaries,
             docsCorpus: docsSummary,
             commonMark: commonMarkSummary,
+            gfmSpec: gfmSpecSummary,
             mermaidWebView: mermaidWebView
         )
     }
@@ -323,8 +377,8 @@ public enum MarkdownEvalRunner {
         _ item: MarkdownExtensionCase,
         suite: String
     ) -> MarkdownCaseOutcome {
-        let compiled = MarkdownRichTextCompiler.compile(item.markdown)
-        let rawHTML = String(bytes: compiled.html, encoding: .utf8) ?? ""
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(item.markdown, softBreaks: .commonMark)
+        let rawHTML = preview.html
         let actualHTML = normalizeHTML(rawHTML)
         let expectedHTML = normalizeHTML(item.expectedHTML)
 
@@ -338,7 +392,7 @@ public enum MarkdownEvalRunner {
             }
         }
         if let requiredPlain = item.requiredPlainSubstrings {
-            for token in requiredPlain where !compiled.plainText.contains(token) {
+            for token in requiredPlain where !preview.plainText.contains(token) {
                 reasons.append("missing plainText '\(token)'")
             }
         }

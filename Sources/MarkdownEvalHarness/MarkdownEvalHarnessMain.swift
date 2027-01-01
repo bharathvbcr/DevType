@@ -24,6 +24,7 @@ struct MarkdownEvalHarnessMain {
         }
 
         let commonMarkCases: [CommonMarkSpecCase]
+        let gfmSpecCases: [CommonMarkSpecCase]
         let gfmFixtures: MarkdownExtensionFixtureSet
         let mermaidFixtures: MarkdownExtensionFixtureSet
         let docsFiles: [MarkdownDocsFile]?
@@ -31,6 +32,7 @@ struct MarkdownEvalHarnessMain {
 
         do {
             commonMarkCases = try MarkdownEvalCorpus.loadBundledCommonMarkSpec()
+            gfmSpecCases = try MarkdownEvalCorpus.loadBundledGFMSpec()
             gfmFixtures = try MarkdownEvalCorpus.loadBundledGFMFixtures()
             mermaidFixtures = try MarkdownEvalCorpus.loadBundledMermaidFixtures()
             if !options.docsDirectoryPaths.isEmpty {
@@ -71,6 +73,7 @@ struct MarkdownEvalHarnessMain {
         if let session = webViewSession {
             scorecard = MarkdownEvalRunner.run(
                 commonMarkCases: commonMarkCases,
+                gfmSpecCases: gfmSpecCases,
                 gfmCases: gfmFixtures.cases,
                 mermaidCases: mermaidFixtures.cases,
                 docsFiles: docsFiles,
@@ -88,6 +91,7 @@ struct MarkdownEvalHarnessMain {
         } else {
             scorecard = MarkdownEvalRunner.run(
                 commonMarkCases: commonMarkCases,
+                gfmSpecCases: gfmSpecCases,
                 gfmCases: gfmFixtures.cases,
                 mermaidCases: mermaidFixtures.cases,
                 docsFiles: docsFiles,
