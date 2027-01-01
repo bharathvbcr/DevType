@@ -443,7 +443,7 @@ extension AppDelegate {
                     preResolvedLiteralRanges: resolved.literalRanges,
                     preResolvedSegments: resolved.segments,
                     trailingKeys: resolved.trailingKeys,
-                    secureClipboardPaste: true,
+                    secureClipboardPaste: !snippet.isImageSnippet,
                     shouldContinue: shouldContinue,
                     replacingSelection: replacingSelection,
                     completion: { [weak self] outcome in
