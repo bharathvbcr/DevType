@@ -505,35 +505,39 @@ public final class AXTextWriter {
     ) -> Bool {
         guard let axElement = focus.element else { return false }
 
-        var roleRef: CFTypeRef?
-        let role: String? =
-            (AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success)
-            ? (roleRef as? String)
-            : nil
+        let rawRole = access.role(axElement)
+        let role = (rawRole?.isEmpty == false) ? rawRole : nil
 
         // Same class of lie as range replace. After erase, a false AX "success" that we cannot
         // verify must not short-circuit HID paste — that reports succeeded with an empty field.
         if let bundleID, !bundleID.isEmpty,
-           AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: bundleID, role: role) {
+           capabilityStore.shouldSkipAXSelectedText(bundleID: bundleID, role: role) {
             return false
         }
 
-        // Baseline before the write so `verifyTextDelivery` can distinguish "nothing happened" from
-        // "it happened but the host reports a stale value". Without it a real insert can be judged
-        // failed, and the caller then pastes the same text a second time.
+        // Baseline before the write so `verifyDirectAXWrite` can distinguish a readable no-op
+        // write from a delivered insert or an AX-opaque host.
         let baseline = verifier.focusedTextObservation(for: axElement)
-        let result = AXUIElementSetAttributeValue(axElement, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
+        let result = access.setSelectedText(axElement, text)
         guard result == .success else { return false }
-        switch DeliveryVerifier.verifyTextDelivery(
+        switch DeliveryVerifier.verifyDirectAXWrite(
             expectedText: text,
             baseline: baseline,
             after: verifier.focusedTextObservation(for: axElement)
         ) {
-        case .failed:
+        case .unchanged:
+            if let bundleID, !bundleID.isEmpty {
+                capabilityStore.recordFalseSuccess(bundleID: bundleID, role: role)
+            }
             return false
-        case .delivered, .unavailable:
+        case .delivered:
+            if !text.isEmpty, let bundleID, !bundleID.isEmpty {
+                capabilityStore.recordTrusted(bundleID: bundleID, role: role)
+            }
+            return true
+        case .unavailable:
             // `.unavailable` stays "assume delivered" for honest AX-opaque hosts so we do not
-            // double-paste. Known-lying apps never reach here — they return false above.
+            // double-paste, and records no capability verdict. Known-lying apps return false above.
             return true
         }
     }
