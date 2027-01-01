@@ -24,6 +24,8 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
 
     let nameField = GlassTextField()
     let defaultField = GlassTextField()
+    let dateFormatPopUp = DevTypeTheme.makePopUpButton()
+    let dateFormatField = GlassTextField()
     let multilineTextView = FormMultilineTextView()
     let includeByDefaultSwitch = NSSwitch()
     let rememberLastValueSwitch = NSSwitch()
@@ -79,6 +81,8 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             sections.append([multilineTextView])
         case .fillPopup:
             sections.append([multilineTextView, defaultField])
+        case .fillDate:
+            sections.append([dateFormatPopUp, dateFormatField, defaultField])
         case .fillPart:
             sections.append([includeByDefaultSwitch, multilineTextView])
         }
@@ -179,6 +183,35 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             defaultField.stringValue = defaultValue
             defaultField.delegate = self
             defaultField.setAccessibilityLabel(loc.s("fillin.inspector.default"))
+            stack.addArrangedSubview(defCaption)
+            stack.addArrangedSubview(defaultField)
+            defaultField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        case .fillDate(_, let format, let defaultValue, _):
+            let formatCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.inspector.dateFormat"))
+            configureDateFormatPopUp(selecting: format)
+            dateFormatPopUp.translatesAutoresizingMaskIntoConstraints = false
+            dateFormatPopUp.target = self
+            dateFormatPopUp.action = #selector(dateFormatPresetChanged(_:))
+            dateFormatPopUp.setAccessibilityLabel(loc.s("fillin.inspector.dateFormat"))
+            dateFormatPopUp.identifier = NSUserInterfaceItemIdentifier("fillin.inspector.dateFormatPopUp")
+            stack.addArrangedSubview(formatCaption)
+            stack.addArrangedSubview(dateFormatPopUp)
+            dateFormatPopUp.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            dateFormatField.stringValue = format
+            dateFormatField.placeholderString = loc.s("fillin.builder.dateFormat.placeholder")
+            dateFormatField.delegate = self
+            dateFormatField.setAccessibilityLabel(loc.s("fillin.inspector.dateFormat"))
+            dateFormatField.identifier = NSUserInterfaceItemIdentifier("fillin.inspector.dateFormatField")
+            stack.addArrangedSubview(dateFormatField)
+            dateFormatField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+            let defCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.dateDefault"))
+            defaultField.stringValue = defaultValue
+            defaultField.placeholderString = loc.s("fillin.builder.dateDefault.placeholder")
+            defaultField.delegate = self
+            defaultField.setAccessibilityLabel(loc.s("fillin.builder.dateDefault"))
             stack.addArrangedSubview(defCaption)
             stack.addArrangedSubview(defaultField)
             defaultField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -318,7 +351,47 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
     }
 
     func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field === dateFormatField {
+            syncDateFormatPopUpSelection(for: field.stringValue)
+        }
         validateLive(announce: true)
+    }
+
+    @objc private func dateFormatPresetChanged(_ sender: NSPopUpButton) {
+        if let presetID = sender.selectedItem?.representedObject as? String {
+            dateFormatField.stringValue = presetID
+        }
+        validateLive(announce: false)
+    }
+
+    private func configureDateFormatPopUp(selecting format: String) {
+        dateFormatPopUp.removeAllItems()
+        for preset in DateFormatLibrary.presets {
+            let item = NSMenuItem(
+                title: "\(preset.title) — \(DateFormatLibrary.example(for: preset))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = preset.id
+            dateFormatPopUp.menu?.addItem(item)
+        }
+        let customItem = NSMenuItem(
+            title: loc.s("fillin.builder.dateFormat.custom"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        customItem.representedObject = nil
+        dateFormatPopUp.menu?.addItem(customItem)
+        syncDateFormatPopUpSelection(for: format)
+    }
+
+    private func syncDateFormatPopUpSelection(for format: String) {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let index = DateFormatLibrary.presets.firstIndex(where: { $0.id == trimmed }) {
+            dateFormatPopUp.selectItem(at: index)
+        } else {
+            dateFormatPopUp.selectItem(at: DateFormatLibrary.presets.count)
+        }
     }
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -403,6 +476,14 @@ final class FillInPillInspectorController: NSViewController, NSTextFieldDelegate
             updated = .fillPopup(
                 name: name,
                 options: options,
+                defaultValue: defaultField.stringValue,
+                rememberLastValue: remember
+            )
+        case .fillDate:
+            let trimmedFormat = dateFormatField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            updated = .fillDate(
+                name: name,
+                format: trimmedFormat.isEmpty ? DateFormatLibrary.defaultFillDateFormat : trimmedFormat,
                 defaultValue: defaultField.stringValue,
                 rememberLastValue: remember
             )

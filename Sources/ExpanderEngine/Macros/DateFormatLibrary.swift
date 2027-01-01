@@ -620,4 +620,212 @@ public enum DateFormatLibrary {
     ) -> String {
         format(preset: preset, now: now, locale: locale, timeZone: timeZone)
     }
+
+    // MARK: - Fill-in date helpers
+
+    /// Canonical fallback format when a `%filldate:` token omits `format=` or supplies an empty one.
+    public static let defaultFillDateFormat = "iso"
+
+    /// Resolves a `%filldate:` default specification (`+7d`, `-1M`, `2026-06-15`, etc.) into a `Date`.
+    /// Relative offsets use `DateOffset.apply(to:calendar:)` so DST and variable month lengths stay accurate.
+    public static func resolveFillDate(
+        defaultSpec: String,
+        format: String,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> Date {
+        parseFillDateDefault(defaultSpec, format: format, now: now, locale: locale, timeZone: timeZone) ?? now
+    }
+
+    /// The date a `%filldate:` default names, or `nil` when it is empty or unreadable. The
+    /// builder uses the difference to say so instead of quietly previewing today.
+    public static func parseFillDateDefault(
+        _ defaultSpec: String,
+        format: String,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        let trimmed = defaultSpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let offset = DateOffset.parse(trimmed) {
+            return offset.apply(
+                to: now,
+                calendar: arithmeticCalendar(locale: locale, timeZone: timeZone)
+            )
+        }
+
+        if let isoDate = parseISODateString(trimmed, timeZone: timeZone) {
+            return isoDate
+        }
+
+        return parseFillDateString(trimmed, format: format, now: now, locale: locale, timeZone: timeZone)
+    }
+
+    /// The date a picker should show for a stored fill-in value. A value that is still the
+    /// formatted default comes from the default itself, because formatting may have dropped the
+    /// month or year; any other value is parsed back.
+    public static func fillDatePickerDate(
+        for value: String,
+        format: String,
+        defaultSpec: String,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> Date {
+        let resolved = resolveFillDate(
+            defaultSpec: defaultSpec, format: format, now: now, locale: locale, timeZone: timeZone
+        )
+        if formatFillDate(resolved, format: format, locale: locale, timeZone: timeZone) == value {
+            return resolved
+        }
+        return parseFillDateString(value, format: format, now: now, locale: locale, timeZone: timeZone) ?? resolved
+    }
+
+    /// Formats a picked `Date` using a `DateFormatLibrary` preset name or raw `DateFormatter` pattern.
+    /// Does not peel trailing colon modifiers so custom patterns like `HH:mm` render verbatim.
+    public static func formatFillDate(
+        _ date: Date,
+        format: String,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = trimmed.isEmpty ? defaultFillDateFormat : trimmed
+        if let preset = preset(named: effective) {
+            return self.format(preset: preset, now: date, locale: locale, timeZone: timeZone)
+        }
+        return formatter(pattern: effective, locale: locale, timeZone: timeZone).string(from: date)
+    }
+
+    /// Parses a formatted fill-in date string back into a `Date` for restoring drafts or remembered values.
+    /// A format without a year (`weekday`, `HH:mm`, `MMMM d`) yields its next match from `now`:
+    /// `DateFormatter` alone would place it in the year 2000.
+    public static func parseFillDateString(
+        _ value: String,
+        format: String,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let trimmedFormat = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = trimmedFormat.isEmpty ? defaultFillDateFormat : trimmedFormat
+
+        if let preset = preset(named: effective) {
+            let dateFormatter: DateFormatter
+            switch preset.style {
+            case .pattern(let pattern):
+                dateFormatter = formatter(pattern: pattern, locale: locale, timeZone: timeZone)
+            case .styles(let dateStyle, let timeStyle):
+                dateFormatter = formatter(dateStyle: dateStyle, timeStyle: timeStyle, locale: locale, timeZone: timeZone)
+            }
+            if let parsed = dateFormatter.date(from: trimmed) {
+                return completingMissingYear(
+                    of: parsed, formattedAs: trimmed, with: dateFormatter, format: effective,
+                    now: now, locale: locale, timeZone: timeZone
+                )
+            }
+        } else {
+            let dateFormatter = formatter(pattern: effective, locale: locale, timeZone: timeZone)
+            if let parsed = dateFormatter.date(from: trimmed) {
+                return completingMissingYear(
+                    of: parsed, formattedAs: trimmed, with: dateFormatter, format: effective,
+                    now: now, locale: locale, timeZone: timeZone
+                )
+            }
+        }
+
+        return parseISODateString(trimmed, timeZone: timeZone)
+    }
+
+    /// Returns `parsed` unchanged when `format` carries a year. Otherwise keeps the parsed time of
+    /// day and returns the first day from `now` on that formats back to `text`. The search covers
+    /// eight years, the longest gap between two 29 Februaries.
+    private static func completingMissingYear(
+        of parsed: Date,
+        formattedAs text: String,
+        with dateFormatter: DateFormatter,
+        format: String,
+        now: Date,
+        locale: Locale,
+        timeZone: TimeZone
+    ) -> Date {
+        guard !includesYearComponent(format: format) else { return parsed }
+        let calendar = arithmeticCalendar(locale: locale, timeZone: timeZone)
+        var start = now
+        if includesTimeComponent(format: format) {
+            let time = calendar.dateComponents([.hour, .minute, .second], from: parsed)
+            start = calendar.date(
+                bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: time.second ?? 0, of: now
+            ) ?? now
+        }
+        for dayOffset in 0...(8 * 366) {
+            guard let candidate = calendar.date(byAdding: .day, value: dayOffset, to: start) else { break }
+            if dateFormatter.string(from: candidate) == text {
+                return candidate
+            }
+        }
+        return start
+    }
+
+    private static func includesYearComponent(format: String) -> Bool {
+        if let preset = preset(named: format) {
+            switch preset.style {
+            case .styles(let dateStyle, _):
+                return dateStyle != .none
+            case .pattern(let pattern):
+                return patternIncludes(anyOf: ["y", "Y", "u", "U", "r"], in: pattern)
+            }
+        }
+        return patternIncludes(anyOf: ["y", "Y", "u", "U", "r"], in: format)
+    }
+
+    /// True when the given preset or custom `DateFormatter` pattern includes time-of-day fields.
+    public static func includesTimeComponent(format: String) -> Bool {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = trimmed.isEmpty ? defaultFillDateFormat : trimmed
+        if let preset = preset(named: effective) {
+            switch preset.style {
+            case .styles(_, let timeStyle):
+                return timeStyle != .none
+            case .pattern(let pattern):
+                return patternIncludesTimeComponent(pattern)
+            }
+        }
+        return patternIncludesTimeComponent(effective)
+    }
+
+    private static func patternIncludesTimeComponent(_ pattern: String) -> Bool {
+        patternIncludes(anyOf: ["H", "h", "k", "K", "m", "s", "S", "a"], in: pattern)
+    }
+
+    /// True when `pattern` uses one of `fields` outside a quoted literal.
+    private static func patternIncludes(anyOf fields: Set<Character>, in pattern: String) -> Bool {
+        var insideQuotes = false
+        for character in pattern {
+            if character == "'" {
+                insideQuotes.toggle()
+                continue
+            }
+            if !insideQuotes, fields.contains(character) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func parseISODateString(_ text: String, timeZone: TimeZone) -> Date? {
+        let posix = Locale(identifier: "en_US_POSIX")
+        for pattern in ["yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+            if let date = formatter(pattern: pattern, locale: posix, timeZone: timeZone).date(from: text) {
+                return date
+            }
+        }
+        return nil
+    }
 }

@@ -189,6 +189,21 @@ public enum MacroPreview {
                     emit("(\(name))")
                 }
 
+            case .fillDate(_, let format, let def, _):
+                let date = DateFormatLibrary.resolveFillDate(
+                    defaultSpec: def,
+                    format: format,
+                    now: now,
+                    locale: locale,
+                    timeZone: timeZone
+                )
+                emit(DateFormatLibrary.formatFillDate(
+                    date,
+                    format: format,
+                    locale: locale,
+                    timeZone: timeZone
+                ))
+
             case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
 

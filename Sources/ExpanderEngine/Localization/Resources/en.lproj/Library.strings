@@ -233,6 +233,7 @@
 "editor.macro.fillarea" = "Fill-in: Multi-line";
 "editor.macro.fillpopup" = "Fill-in: Popup";
 "editor.macro.fillpart" = "Optional Section";
+"editor.macro.filldate" = "Fill-in: Date Picker";
 "editor.macro.nested" = "Nested Snippet";
 "editor.macro.keyEnter" = "Key: Return";
 "editor.macro.keyTab" = "Key: Tab";

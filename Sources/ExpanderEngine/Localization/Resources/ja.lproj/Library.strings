@@ -232,6 +232,7 @@
 "editor.macro.fillarea" = "入力: 複数行";
 "editor.macro.fillpopup" = "入力: ポップアップ";
 "editor.macro.fillpart" = "オプションセクション";
+"editor.macro.filldate" = "入力: 日付ピッカー";
 "editor.macro.nested" = "ネストされたスニペット";
 "editor.macro.keyEnter" = "キー: Return";
 "editor.macro.keyTab" = "キー: Tab";

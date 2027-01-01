@@ -390,7 +390,7 @@ enum TextExpanderDateTokenTranslator {
 
     /// Delimited DevType macro keywords (kept aligned with `MacroParser`).
     private static let delimitedKeywords = [
-        "filltext", "fillarea", "fillpopup", "fillpart", "fillcond", "fillbranch",
+        "filltext", "fillarea", "fillpopup", "filldate", "fillpart", "fillcond", "fillbranch",
         "snippet", "key", "date",
         "random", "counter", "case", "uuid",
         "shell", "script"

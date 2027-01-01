@@ -147,6 +147,7 @@
 "ax.fillin.resetField" = "%@을(를) 동적 기본값으로 재설정";
 "ax.fillin.resetRememberedField" = "%@을(를) 기본값으로 재설정";
 "ax.fillin.clearRemembered" = "기억된 값 모두 재설정";
+"ax.fillin.calendarPicker" = "%@ 캘린더";
 "ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 세미콜론, 쉼표, 따옴표 없이 최대 24자, 최대 3단어로 입력하세요.";
 "ax.editor.tagError" = "태그 유효성 검사";
 "editor.error.tag.empty" = "문자 또는 숫자가 포함된 태그를 입력하세요.";
