@@ -348,6 +348,7 @@
 "activity.hotkey.failed.details" = "グローバルホットキーを登録できませんでした（ステータス%d）。ホットキー設定で別のショートカットを選択してください。";
 "activity.recovery.activityTitle" = "復元された音声入力があります";
 "activity.recovery.activityDetails" = "%d 文字 · %@ に録音";
+"activity.recovery.activityDetails.audioOnly" = "音声録音 · %@ に録音";
 "activity.recovery.title" = "復元された音声入力";
 "activity.recovery.subtitle" = "未配信の音声セッションを確認";
 "activity.recovery.subtitle.delivered" = "最近の音声入力を確認";
@@ -355,6 +356,7 @@
 "activity.recovery.inserted" = "前のアプリに音声入力を挿入しました";
 "activity.recovery.noPreviousApp" = "挿入先の前のアプリが見つかりません。代わりに文字起こしをコピーしてください。";
 "activity.recovery.guidance" = "この音声入力は %d 文字で、%@ に録音されました。削除するまで、テキストは保持された音声セッションに残ります。";
+"activity.recovery.guidance.audioOnly" = "この録音は文字起こしが完了する前に %@ に保存されました。ここで再生するか再文字起こしを実行して、テキストをコピーまたは挿入できます。";
 "activity.recovery.transcript" = "復元された音声入力の文字起こし";
 "activity.recovery.copied" = "復元された音声入力をコピーしました";
 "activity.recovery.copyFailed.title" = "音声入力をコピーできませんでした";

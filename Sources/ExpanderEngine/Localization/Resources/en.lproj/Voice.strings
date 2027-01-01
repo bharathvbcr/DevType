@@ -83,6 +83,8 @@
 "voice.recovery.insertHere" = "Insert Here";
 "voice.recovery.discard" = "Discard";
 "voice.recovery.characters" = "%d characters";
+"voice.recovery.audioOnly" = "Audio recording";
+"voice.recovery.audioDecodeFailed" = "This audio file could not be decoded. It may have been interrupted before saving finished. You can keep or delete this session.";
 "voice.recovery.savedAt" = "Saved %@";
 "voice.recovery.insertFailed" = "Could not insert the recovered dictation here";
 "voice.ai.popover.subtitle" = "Review the error details below";

@@ -28,6 +28,7 @@ enum VoiceRecoveryInsertPreflight: Equatable, Sendable {
 /// Content rendered inside the anchored recovery popover.
 enum VoiceRecoveryPopoverContent {
     case recoveredTranscript(session: RecoverableVoiceSession, text: String)
+    case recoveredAudio(session: RecoverableVoiceSession)
     case aiFailure(title: String, message: String, canRetry: Bool)
 }
 
@@ -45,6 +46,8 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     private let onRetryAction: (@MainActor () -> Void)?
     private let onDidClose: (@MainActor () -> Void)?
     private let onDidCloseWithReason: (@MainActor (VoiceOverlayAccessibilityCoordinator.PopoverCloseReason) -> Void)?
+    private let audioPlayer: DictationAudioPlayer?
+    private let retranscribeHandler: VoiceAudioRecoveryView.RetranscribeHandler?
 
     private var contentViewController: VoiceRecoveryPopoverViewController?
     private var capturedTargetApp: NSRunningApplication?
@@ -52,6 +55,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
 
     var isShown: Bool { popover.isShown }
     var capturedTargetAppForTesting: NSRunningApplication? { capturedTargetApp }
+    var contentViewControllerForTesting: VoiceRecoveryPopoverViewController? { contentViewController }
 
     init(
         clipboardWriter: @escaping (String) -> Bool = {
@@ -71,7 +75,9 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         onDiscard: (@MainActor (RecoverableVoiceSession) -> Bool)? = nil,
         onRetry: (@MainActor () -> Void)? = nil,
         onDidClose: (@MainActor () -> Void)? = nil,
-        onDidCloseWithReason: (@MainActor (VoiceOverlayAccessibilityCoordinator.PopoverCloseReason) -> Void)? = nil
+        onDidCloseWithReason: (@MainActor (VoiceOverlayAccessibilityCoordinator.PopoverCloseReason) -> Void)? = nil,
+        audioPlayer: DictationAudioPlayer? = nil,
+        retranscribeHandler: VoiceAudioRecoveryView.RetranscribeHandler? = nil
     ) {
         self.clipboardWriter = clipboardWriter
         self.preflightEvaluator = preflightEvaluator
@@ -86,6 +92,8 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         self.onRetryAction = onRetry
         self.onDidClose = onDidClose
         self.onDidCloseWithReason = onDidCloseWithReason
+        self.audioPlayer = audioPlayer
+        self.retranscribeHandler = retranscribeHandler
         super.init()
         popover.delegate = self
         popover.behavior = .semitransient
@@ -117,7 +125,9 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
             },
             onClose: { [weak self] in
                 self?.close()
-            }
+            },
+            audioPlayer: audioPlayer,
+            retranscribeHandler: retranscribeHandler
         )
         pendingCloseReason = .dismissed
         contentViewController = vc
@@ -137,6 +147,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         let reason = pendingCloseReason
         pendingCloseReason = .dismissed
+        contentViewController?.stopAudioRecovery()
         contentViewController = nil
         onDidCloseWithReason?(reason)
         onDidClose?()
@@ -265,16 +276,22 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
 
 @MainActor
 final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive {
-    private let content: VoiceRecoveryPopoverContent
+    private var content: VoiceRecoveryPopoverContent
     private let onCopy: (String) -> Void
     private let onInsert: (RecoverableVoiceSession, String) -> Void
     private let onDiscard: (RecoverableVoiceSession) -> Void
     private let onRetry: () -> Void
     private let onClose: () -> Void
+    private let audioPlayer: DictationAudioPlayer?
+    private let retranscribeHandler: VoiceAudioRecoveryView.RetranscribeHandler?
 
     let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
+    private var subtitleLabel: NSTextField?
+    private var audioRecoveryView: VoiceAudioRecoveryView?
+    private var discardButton: CapsuleButton?
     private var copyButton: CapsuleButton?
+    private var insertButton: CapsuleButton?
     private var transcriptTextView: NSTextView?
     private var actionButtons: [NSButton] = []
     private var copiedFeedbackTask: Task<Void, Never>?
@@ -286,6 +303,10 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
     var rootWidthConstraintForTesting: NSLayoutConstraint? { rootWidthConstraint }
     var scrollHeightConstraintForTesting: NSLayoutConstraint? { scrollHeightConstraint }
     var transcriptTextViewForTesting: NSTextView? { transcriptTextView }
+    var audioRecoveryViewForTesting: VoiceAudioRecoveryView? { audioRecoveryView }
+    var copyButtonForTesting: CapsuleButton? { copyButton }
+    var insertButtonForTesting: CapsuleButton? { insertButton }
+    var discardButtonForTesting: CapsuleButton? { discardButton }
 
     init(
         content: VoiceRecoveryPopoverContent,
@@ -293,7 +314,9 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         onInsert: @escaping (RecoverableVoiceSession, String) -> Void,
         onDiscard: @escaping (RecoverableVoiceSession) -> Void,
         onRetry: @escaping () -> Void,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        audioPlayer: DictationAudioPlayer? = nil,
+        retranscribeHandler: VoiceAudioRecoveryView.RetranscribeHandler? = nil
     ) {
         self.content = content
         self.onCopy = onCopy
@@ -301,6 +324,8 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         self.onDiscard = onDiscard
         self.onRetry = onRetry
         self.onClose = onClose
+        self.audioPlayer = audioPlayer
+        self.retranscribeHandler = retranscribeHandler
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -317,17 +342,45 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        stopAudioRecovery()
         copiedFeedbackTask?.cancel()
         copiedFeedbackTask = nil
     }
 
+    func stopAudioRecovery() {
+        audioRecoveryView?.stopAndCleanup()
+    }
+
     func configureKeyViewLoop(in window: NSWindow?) {
         guard let transcriptTextView else { return }
+        var sections: [[NSView]] = []
+        if let audioRecoveryView {
+            sections.append(contentsOf: audioRecoveryView.focusableSections)
+        }
+        sections.append([transcriptTextView])
+        sections.append(actionButtons)
         keyViewLoopCoordinator.update(
-            sections: [[transcriptTextView], actionButtons],
+            sections: sections,
             in: window,
             preferredInitialFirstResponder: transcriptTextView
         )
+    }
+
+    private static func subtitleText(
+        for session: RecoverableVoiceSession,
+        characterCount: Int,
+        localization loc: LocalizationManager
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: loc.effectiveLanguageCode())
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        let timeString = formatter.string(from: session.snapshot.createdAt)
+        let savedString = loc.s("voice.recovery.savedAt", timeString)
+        let leadString = characterCount > 0
+            ? loc.s("voice.recovery.characters", characterCount)
+            : loc.s("voice.recovery.audioOnly")
+        return "\(leadString) · \(savedString)"
     }
 
     override func loadView() {
@@ -339,26 +392,29 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         let subtitleText: String
         let bodyText: String
         let bodyAccessibilityLabel: String
+        let audioSession: RecoverableVoiceSession?
 
         switch content {
         case .recoveredTranscript(let session, let text):
             titleText = loc.s("activity.recovery.title")
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: loc.effectiveLanguageCode())
-            formatter.dateStyle = .none
-            formatter.timeStyle = .short
-            let timeString = formatter.string(from: session.snapshot.createdAt)
-            let charString = loc.s("voice.recovery.characters", text.count)
-            let savedString = loc.s("voice.recovery.savedAt", timeString)
-            subtitleText = "\(charString) · \(savedString)"
+            subtitleText = Self.subtitleText(for: session, characterCount: text.count, localization: loc)
             bodyText = text
             bodyAccessibilityLabel = loc.s("activity.recovery.transcript")
+            audioSession = session.audioFileURL != nil ? session : nil
+
+        case .recoveredAudio(let session):
+            titleText = loc.s("activity.recovery.title")
+            subtitleText = Self.subtitleText(for: session, characterCount: 0, localization: loc)
+            bodyText = loc.s("voice.history.noTranscript")
+            bodyAccessibilityLabel = loc.s("activity.recovery.transcript")
+            audioSession = session.audioFileURL != nil ? session : nil
 
         case .aiFailure(let title, let message, _):
             titleText = title
             subtitleText = loc.s("voice.ai.popover.subtitle")
             bodyText = message
             bodyAccessibilityLabel = title
+            audioSession = nil
         }
 
         let titleLabel = DevTypeTheme.makeLabel(
@@ -374,6 +430,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
             color: DevTypeTheme.textSecondary
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        self.subtitleLabel = subtitleLabel
 
         let headerStack = NSStackView(views: [titleLabel, subtitleLabel])
         headerStack.orientation = .vertical
@@ -432,7 +489,14 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         switch content {
-        case .recoveredTranscript:
+        case .recoveredTranscript, .recoveredAudio:
+            let hasTranscript: Bool
+            if case .recoveredTranscript(_, let text) = content {
+                hasTranscript = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } else {
+                hasTranscript = false
+            }
+
             let discardBtn = CapsuleButton(
                 title: loc.s("voice.recovery.discard"),
                 style: .secondary,
@@ -440,6 +504,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
                 action: #selector(discardTapped)
             )
             discardBtn.controlSize = .small
+            self.discardButton = discardBtn
 
             let copyBtn = CapsuleButton(
                 title: loc.s("common.copy"),
@@ -448,6 +513,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
                 action: #selector(copyTapped)
             )
             copyBtn.controlSize = .small
+            copyBtn.isEnabled = hasTranscript
             self.copyButton = copyBtn
 
             let insertBtn = CapsuleButton(
@@ -458,6 +524,8 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
             )
             insertBtn.controlSize = .small
             insertBtn.keyEquivalent = "\r"
+            insertBtn.isEnabled = hasTranscript
+            self.insertButton = insertBtn
 
             footerStack.addArrangedSubview(discardBtn)
             footerStack.addArrangedSubview(spacer)
@@ -494,6 +562,24 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         }
 
         root.addSubview(headerStack)
+        if let audioSession {
+            let recoveryView = VoiceAudioRecoveryView(
+                style: .compact,
+                audioPlayer: audioPlayer,
+                retranscribeHandler: retranscribeHandler
+            )
+            recoveryView.translatesAutoresizingMaskIntoConstraints = false
+            recoveryView.onRetranscriptionSucceeded = { [weak self] result in
+                self?.handleRetranscriptionSucceeded(result)
+            }
+            recoveryView.onRetranscriptionStateChanged = { [weak self] _ in
+                guard let self else { return }
+                self.configureKeyViewLoop(in: self.viewIfLoaded?.window)
+            }
+            recoveryView.configure(session: audioSession, resetAudio: true)
+            self.audioRecoveryView = recoveryView
+            root.addSubview(recoveryView)
+        }
         root.addSubview(scroll)
         root.addSubview(footerStack)
 
@@ -502,14 +588,13 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         rootWidthConstraint = widthConstraint
         scrollHeightConstraint = heightConstraint
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             widthConstraint,
 
             headerStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             headerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
 
-            scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             heightConstraint,
@@ -518,7 +603,22 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             footerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
-        ])
+        ]
+
+        if let audioRecoveryView {
+            constraints.append(contentsOf: [
+                audioRecoveryView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+                audioRecoveryView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                audioRecoveryView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                scroll.topAnchor.constraint(equalTo: audioRecoveryView.bottomAnchor, constant: 10)
+            ])
+        } else {
+            constraints.append(
+                scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         root.refreshAppearanceColors()
         self.view = root
@@ -551,9 +651,36 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
         switch content {
         case .recoveredTranscript(_, let text):
             return metrics.popoverScrollHeight(forRecoveredTranscriptCharacterCount: text.count)
+        case .recoveredAudio:
+            return metrics.popoverScrollHeight(forRecoveredTranscriptCharacterCount: 0)
         case .aiFailure:
             return metrics.popoverAIFailureScrollHeight
         }
+    }
+
+    private func handleRetranscriptionSucceeded(_ result: VoiceSessionCoordinator.RetranscriptionResult) {
+        let session: RecoverableVoiceSession
+        switch content {
+        case .recoveredAudio(let currentSession), .recoveredTranscript(let currentSession, _):
+            session = currentSession
+        case .aiFailure:
+            return
+        }
+        let updatedText = result.finalTranscript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !updatedText.isEmpty else { return }
+        content = .recoveredTranscript(session: session, text: updatedText)
+        let loc = LocalizationManager.shared
+        subtitleLabel?.stringValue = Self.subtitleText(
+            for: session,
+            characterCount: updatedText.count,
+            localization: loc
+        )
+        transcriptTextView?.string = updatedText
+        scrollHeightConstraint?.constant = scrollHeight(for: lastLayoutMetrics)
+        copyButton?.isEnabled = true
+        insertButton?.isEnabled = true
+        configureKeyViewLoop(in: viewIfLoaded?.window)
+        viewIfLoaded?.needsLayout = true
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -586,8 +713,11 @@ final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive 
     }
 
     @objc private func discardTapped() {
-        if case .recoveredTranscript(let session, _) = content {
+        switch content {
+        case .recoveredTranscript(let session, _), .recoveredAudio(let session):
             onDiscard(session)
+        case .aiFailure:
+            break
         }
     }
 

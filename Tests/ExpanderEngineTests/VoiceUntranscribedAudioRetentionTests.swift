@@ -152,6 +152,19 @@ final class VoiceUntranscribedAudioRetentionTests: XCTestCase {
         for id in delivered { XCTAssertNotNil(service.session(id: id, baseDirectory: base)) }
     }
 
+    // MARK: - Recovery discovery
+
+    func testRecoverableUndeliveredIncludesAudioOnlySessionsAndExcludesSilentOrDiscardedCaptures() throws {
+        let kept = try write(age: 120, audioBytes: 40_000)
+        _ = try write(age: 60, audioBytes: 4_096)
+        let discarded = try write(age: 30, audioBytes: 40_000)
+        try store.markDiscardedByUser(discarded)
+
+        let recovered = service.recoverableUndelivered(baseDirectory: base)
+
+        XCTAssertEqual(recovered.map(\.id), [kept])
+    }
+
     // MARK: - What the writer really produces
 
     /// `emptyCaptureByteCount` is a property of the CAF writer, so measure the writer.

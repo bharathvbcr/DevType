@@ -1448,6 +1448,9 @@ public actor VoiceSessionCoordinator {
                 }
                 if case .completed(.savedButNotInserted) = phase {
                     onRecoverableSessionSaved?(snapshot.sessionID, recoverableCount, snapshot.createdAt)
+                } else if case .failed = phase,
+                          recoverableCount > 0 || hasRecoverableAudioArtifact(for: snapshot) {
+                    onRecoverableSessionSaved?(snapshot.sessionID, recoverableCount, snapshot.createdAt)
                 }
                 onPhaseChange?(phase)
                 onPhaseChangeWithGeneration?(phase, generation)
@@ -1968,6 +1971,20 @@ public actor VoiceSessionCoordinator {
         let final = activeState?.finalTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !final.isEmpty { return final.count }
         return activeState?.rawTranscript?.text.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+    }
+
+    private func hasRecoverableAudioArtifact(for snapshot: VoiceSessionSnapshot) -> Bool {
+        if let artifact = activeState?.audioArtifact,
+           artifact.byteCount > VoiceRecoveryService.emptyCaptureByteCount {
+            return true
+        }
+        let cafURL = store.sessionDirectory(for: snapshot.sessionID).appendingPathComponent("capture.caf")
+        guard let values = try? cafURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize else {
+            return false
+        }
+        return Int64(max(0, size)) > VoiceRecoveryService.emptyCaptureByteCount
     }
 
     private static func terminalDiagnostic(

@@ -83,6 +83,8 @@
 "voice.recovery.insertHere" = "ここに挿入";
 "voice.recovery.discard" = "破棄";
 "voice.recovery.characters" = "%d文字";
+"voice.recovery.audioOnly" = "音声録音";
+"voice.recovery.audioDecodeFailed" = "この音声ファイルをデコードできませんでした。保存が完了する前に中断された可能性があります。このセッションは保持するか削除できます。";
 "voice.recovery.savedAt" = "%@に保存";
 "voice.recovery.insertFailed" = "復元した音声入力をここに挿入できませんでした";
 "voice.ai.popover.subtitle" = "以下のエラー詳細を確認してください";
