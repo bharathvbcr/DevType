@@ -424,4 +424,58 @@ final class InjectionContinuationTests: XCTestCase {
                                     "user clipboard must not be restored before the latest residency deadline")
         XCTAssertEqual(harness.board.string(forType: .string), userClipboard)
     }
+
+    /// An external copy landing between segments inside a `ClipboardSession` must become the
+    /// clipboard restored at `endClipboardSession` rather than being overwritten by the stale
+    /// pre-expansion snapshot.
+    func testClipboardSessionPreservesExternalCopyBetweenSegments() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("initial-user-clipboard")
+        let session = harness.broker.beginClipboardSession()
+
+        let seg1Done = expectation(description: "segment 1 posted")
+        harness.broker.pasteViaClipboard(
+            text: "SEGMENT-1",
+            expectedText: nil,
+            baseline: nil,
+            focus: .resolved(harness.field),
+            holdTimeoutOverride: 0.05,
+            publicationGate: .supersedesOwnPayload,
+            clipboardSession: session
+        ) { result in
+            XCTAssertEqual(result, .unavailable)
+            seg1Done.fulfill()
+        }
+        wait(for: [seg1Done], timeout: 5)
+
+        // Simulate a concurrent user copy landing after segment 1 and before segment 2.
+        let externalCopy = "external-copy-between-segments"
+        harness.seedUserClipboard(externalCopy)
+
+        let seg2Done = expectation(description: "segment 2 posted")
+        harness.broker.pasteViaClipboard(
+            text: "SEGMENT-2",
+            expectedText: nil,
+            baseline: nil,
+            focus: .resolved(harness.field),
+            holdTimeoutOverride: 0.05,
+            publicationGate: .supersedesOwnPayload,
+            clipboardSession: session
+        ) { result in
+            XCTAssertEqual(result, .unavailable)
+            seg2Done.fulfill()
+        }
+        wait(for: [seg2Done], timeout: 5)
+
+        let ended = expectation(description: "session ended")
+        harness.broker.endClipboardSession(session) {
+            ended.fulfill()
+        }
+        wait(for: [ended], timeout: 5)
+        XCTAssertEqual(
+            harness.board.string(forType: .string),
+            externalCopy,
+            "endClipboardSession must restore the external copy rather than the stale pre-expansion snapshot"
+        )
+    }
 }
