@@ -611,4 +611,192 @@ final class VoiceDictationLifecycleTests: XCTestCase {
             EventTapEngine.shared.setVoiceSessionActive(false)
         }
     }
+
+    // MARK: - AppMuteStore enforcement
+
+    private func makeIsolatedMuteStore() throws -> (AppMuteStore, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-voice-mute-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = AppMuteStore(fileURL: directory.appendingPathComponent("muted-apps.json"))
+        return (store, directory)
+    }
+
+    func testDictationStartRefusesDenylistedAppAcrossAllEntryPoints() throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+        muteStore.mute("com.example.MutedApp")
+
+        let startActions: [(String, (VoiceDictationController) -> Void)] = [
+            ("toggleDictation", { $0.toggleDictation() }),
+            ("startHoldDictation", { $0.startHoldDictation() }),
+            ("startHandsFreeDictation", { $0.startHandsFreeDictation() })
+        ]
+
+        for (label, startAction) in startActions {
+            let popoverCloses = LockedCounter()
+            let mutedNotices = LockedCounter()
+            let controller = VoiceDictationController.makeForTesting(
+                muteStore: muteStore,
+                onCloseRecoveryPopover: { popoverCloses.increment() },
+                targetBundleIdentifierOverride: { _ in "com.example.MutedApp" },
+                onShowMutedAppNotice: { _ in mutedNotices.increment() }
+            )
+
+            startAction(controller)
+
+            XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle, label)
+            XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive, label)
+            XCTAssertEqual(mutedNotices.value, 1, label)
+            XCTAssertEqual(popoverCloses.value, 0, label)
+        }
+    }
+
+    func testDictationStartEnforcesAllowlistIncludingNilAndEmptyBundleIDs() throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+        muteStore.setMode(.allowlist)
+        muteStore.unmute("com.example.AllowedApp")
+
+        let blockedBundleIDs: [(String, String?)] = [
+            ("unlisted", "com.example.UnlistedApp"),
+            ("nil", nil),
+            ("empty", "")
+        ]
+
+        for (label, bundleID) in blockedBundleIDs {
+            let mutedNotices = LockedCounter()
+            let controller = VoiceDictationController.makeForTesting(
+                muteStore: muteStore,
+                targetBundleIdentifierOverride: { _ in bundleID },
+                onShowMutedAppNotice: { _ in mutedNotices.increment() }
+            )
+
+            controller.startHandsFreeDictation()
+
+            XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle, label)
+            XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive, label)
+            XCTAssertEqual(mutedNotices.value, 1, label)
+        }
+
+        let allowedNotices = LockedCounter()
+        let allowedController = VoiceDictationController.makeForTesting(
+            muteStore: muteStore,
+            onCloseRecoveryPopover: {},
+            onContinuePostConsent: { _, _, _ in },
+            onShowError: { _, _ in },
+            onPreflightTerminal: { _ in },
+            targetBundleIdentifierOverride: { _ in "com.example.AllowedApp" },
+            onShowMutedAppNotice: { _ in allowedNotices.increment() }
+        )
+        defer { allowedController.cancelDictation() }
+
+        allowedController.startHandsFreeDictation()
+
+        XCTAssertNotEqual(allowedController.lifecyclePhaseForTesting, .idle)
+        XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertEqual(allowedNotices.value, 0)
+    }
+
+    func testStartPreflightEnforcesMidSessionMuteRuleChange() throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            EventTapEngine.shared.setVoiceSessionActive(false)
+        }
+        muteStore.mute("com.example.MutedApp")
+
+        let mutedNotices = LockedCounter()
+        let beginSessionCount = LockedCounter()
+        let controller = VoiceDictationController.makeForTesting(
+            muteStore: muteStore,
+            onBeginSession: { _, _ in beginSessionCount.increment() },
+            targetBundleIdentifierOverride: { _ in "com.example.MutedApp" },
+            onShowMutedAppNotice: { _ in mutedNotices.increment() }
+        )
+
+        controller.startPreflightForTesting(mode: .handsFree, engine: .appleSpeech)
+
+        XCTAssertEqual(controller.lifecyclePhaseForTesting, .idle)
+        XCTAssertFalse(EventTapEngine.shared.isVoiceSessionActive)
+        XCTAssertEqual(mutedNotices.value, 1)
+        XCTAssertEqual(beginSessionCount.value, 0)
+    }
+
+    @MainActor
+    func testDeliverAITextEnforcesDenylistAllowlistAndMidSessionMuteChanges() throws {
+        final class LockedBundleID: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: String?
+
+            init(_ initial: String?) {
+                value = initial
+            }
+
+            func get() -> String? {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+
+            func set(_ next: String?) {
+                lock.lock()
+                value = next
+                lock.unlock()
+            }
+        }
+
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var delivered: [String] = []
+        let mutedNotices = LockedCounter()
+        let currentBundleID = LockedBundleID("com.example.MutedApp")
+        muteStore.mute("com.example.MutedApp")
+
+        let controller = VoiceDictationController.makeForTesting(
+            muteStore: muteStore,
+            targetBundleIdentifierOverride: { _ in currentBundleID.get() },
+            onShowMutedAppNotice: { _ in mutedNotices.increment() },
+            onPerformAITextDelivery: { text, _, _ in delivered.append(text) }
+        )
+
+        // Denylist: muted app blocked, unmuted app allowed.
+        controller.deliverAIText("blocked", to: nil)
+        XCTAssertTrue(delivered.isEmpty)
+        XCTAssertEqual(mutedNotices.value, 1)
+
+        currentBundleID.set("com.example.AllowedApp")
+        controller.deliverAIText("allowed", to: nil)
+        XCTAssertEqual(delivered, ["allowed"])
+        XCTAssertEqual(mutedNotices.value, 1)
+
+        // Allowlist: unlisted, nil, and empty bundle IDs blocked; listed app allowed.
+        muteStore.setMode(.allowlist)
+        muteStore.unmute("com.example.AllowedApp")
+
+        for blocked in [Optional("com.example.Other"), nil, Optional("")] {
+            currentBundleID.set(blocked)
+            controller.deliverAIText("should not inject", to: nil)
+        }
+        XCTAssertEqual(delivered, ["allowed"])
+        XCTAssertEqual(mutedNotices.value, 4)
+
+        currentBundleID.set("com.example.AllowedApp")
+        controller.deliverAIText("allowlisted", to: nil)
+        XCTAssertEqual(delivered, ["allowed", "allowlisted"])
+        XCTAssertEqual(mutedNotices.value, 4)
+
+        // Mid-session mute change blocks subsequent delivery to the previously allowed app.
+        muteStore.mute("com.example.AllowedApp")
+        controller.deliverAIText("after mute", to: nil)
+        XCTAssertEqual(delivered, ["allowed", "allowlisted"])
+        XCTAssertEqual(mutedNotices.value, 5)
+    }
 }

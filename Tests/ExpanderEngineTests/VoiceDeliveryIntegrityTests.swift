@@ -244,4 +244,209 @@ final class VoiceDeliveryIntegrityTests: XCTestCase {
         service.applyLiveSegment(SpeechSegment(segmentID: "new", text: "new session"))
         XCTAssertEqual(count, 2)
     }
+
+    // MARK: - AppMuteStore enforcement
+
+    private func makeIsolatedMuteStore() throws -> (AppMuteStore, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-voice-delivery-mute-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = AppMuteStore(fileURL: directory.appendingPathComponent("muted-apps.json"))
+        return (store, directory)
+    }
+
+    @MainActor
+    func testDenylistMuteBlocksLiveSegmentsFinalDeliveryAndRollback() async throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        muteStore.mute("com.example.MutedApp")
+
+        let blockedPairs: [(String, String?, String?)] = [
+            ("muted lease", "com.example.MutedApp", "com.example.AllowedApp"),
+            ("muted frontmost", "com.example.AllowedApp", "com.example.MutedApp")
+        ]
+
+        for (label, leaseBundleID, frontmostBundleID) in blockedPairs {
+            var edits: [VoiceReconciledEdit] = []
+            let service = VoiceInsertionService(
+                submit: { edit, completion in
+                    edits.append(edit)
+                    completion(.succeeded)
+                },
+                liveMode: .typeAsYouSpeak,
+                muteStore: muteStore,
+                frontmostBundleIdentifierProvider: { frontmostBundleID }
+            )
+            let lease = TargetLease(bundleIdentifier: leaseBundleID, processIdentifier: 0)
+            service.beginSession(targetLease: lease)
+
+            service.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: "hello"))
+            XCTAssertTrue(edits.isEmpty, label)
+            XCTAssertEqual(service.recognizedText, "hello", label)
+            XCTAssertTrue(service.ownedText.isEmpty, label)
+
+            let receipt = await service.deliver(
+                text: "hello",
+                targetLease: lease,
+                sessionID: VoiceSessionID(),
+                generation: SessionGeneration(rawValue: 1)
+            )
+            XCTAssertEqual(receipt.evidenceQuality, .targetMismatch, label)
+            XCTAssertEqual(receipt.deliveredTextLength, 0, label)
+            XCTAssertTrue(edits.isEmpty, label)
+
+            XCTAssertEqual(service.rollback(), 0, label)
+            XCTAssertTrue(edits.isEmpty, label)
+        }
+
+        // Allowed app and nil/empty bundle IDs proceed in denylist mode.
+        let allowedPairs: [(String, String?, String?)] = [
+            ("allowed app", "com.example.AllowedApp", "com.example.AllowedApp"),
+            ("nil bundle IDs", nil, nil),
+            ("empty bundle IDs", "", "")
+        ]
+        for (label, leaseBundleID, frontmostBundleID) in allowedPairs {
+            var edits: [VoiceReconciledEdit] = []
+            let service = VoiceInsertionService(
+                submit: { edit, completion in
+                    edits.append(edit)
+                    completion(.succeeded)
+                },
+                liveMode: .typeAsYouSpeak,
+                muteStore: muteStore,
+                frontmostBundleIdentifierProvider: { frontmostBundleID }
+            )
+            let lease = TargetLease(bundleIdentifier: leaseBundleID, processIdentifier: 0)
+            service.beginSession(targetLease: lease)
+            service.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: "hello"))
+            XCTAssertEqual(edits.count, 1, label)
+
+            let receipt = await service.deliver(
+                text: "hello world",
+                targetLease: lease,
+                sessionID: VoiceSessionID(),
+                generation: SessionGeneration(rawValue: 1)
+            )
+            XCTAssertEqual(receipt.evidenceQuality, .verifiedDirectAX, label)
+            XCTAssertEqual(service.ownedText, "hello world", label)
+        }
+    }
+
+    @MainActor
+    func testAllowlistModeBlocksUnlistedNilAndEmptyBundleIDsAndPermitsListedApp() async throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        muteStore.setMode(.allowlist)
+        muteStore.unmute("com.example.AllowedApp")
+
+        let blockedPairs: [(String, String?, String?)] = [
+            ("unlisted lease", "com.example.OtherApp", "com.example.AllowedApp"),
+            ("unlisted frontmost", "com.example.AllowedApp", "com.example.OtherApp"),
+            ("nil lease", nil, "com.example.AllowedApp"),
+            ("empty lease", "", "com.example.AllowedApp"),
+            ("nil frontmost", "com.example.AllowedApp", nil),
+            ("empty frontmost", "com.example.AllowedApp", "")
+        ]
+
+        for (label, leaseBundleID, frontmostBundleID) in blockedPairs {
+            var edits: [VoiceReconciledEdit] = []
+            let service = VoiceInsertionService(
+                submit: { edit, completion in
+                    edits.append(edit)
+                    completion(.succeeded)
+                },
+                liveMode: .typeAsYouSpeak,
+                muteStore: muteStore,
+                frontmostBundleIdentifierProvider: { frontmostBundleID }
+            )
+            let lease = TargetLease(bundleIdentifier: leaseBundleID, processIdentifier: 0)
+            service.beginSession(targetLease: lease)
+            service.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: "hello"))
+            XCTAssertTrue(edits.isEmpty, label)
+
+            let receipt = await service.deliver(
+                text: "hello",
+                targetLease: lease,
+                sessionID: VoiceSessionID(),
+                generation: SessionGeneration(rawValue: 1)
+            )
+            XCTAssertEqual(receipt.evidenceQuality, .targetMismatch, label)
+            XCTAssertTrue(edits.isEmpty, label)
+        }
+
+        // Listed app is allowed for live segments, final delivery, and rollback.
+        var edits: [VoiceReconciledEdit] = []
+        let service = VoiceInsertionService(
+            submit: { edit, completion in
+                edits.append(edit)
+                completion(.succeeded)
+            },
+            liveMode: .typeAsYouSpeak,
+            muteStore: muteStore,
+            frontmostBundleIdentifierProvider: { "com.example.AllowedApp" }
+        )
+        let lease = TargetLease(bundleIdentifier: "com.example.AllowedApp", processIdentifier: 0)
+        service.beginSession(targetLease: lease)
+        service.applyLiveSegment(SpeechSegment(segmentID: "phrase", text: "hello"))
+        XCTAssertEqual(edits.count, 1)
+
+        let receipt = await service.deliver(
+            text: "hello world",
+            targetLease: lease,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+        XCTAssertEqual(receipt.evidenceQuality, .verifiedDirectAX)
+        XCTAssertEqual(service.ownedText, "hello world")
+        XCTAssertEqual(service.rollback(), "hello world".count)
+        XCTAssertEqual(edits.count, 3)
+    }
+
+    @MainActor
+    func testMidSessionMuteChangeWithholdsSubsequentLiveFinalAndRollbackWrites() async throws {
+        let (muteStore, directory) = try makeIsolatedMuteStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var edits: [VoiceReconciledEdit] = []
+        let service = VoiceInsertionService(
+            submit: { edit, completion in
+                edits.append(edit)
+                completion(.succeeded)
+            },
+            liveMode: .typeAsYouSpeak,
+            muteStore: muteStore,
+            frontmostBundleIdentifierProvider: { "com.example.Notes" }
+        )
+        let lease = TargetLease(bundleIdentifier: "com.example.Notes", processIdentifier: 0)
+        service.beginSession(targetLease: lease)
+
+        // Initial live segment lands while the app is allowed.
+        service.applyLiveSegment(SpeechSegment(segmentID: "phrase", revision: 1, text: "hello"))
+        XCTAssertEqual(edits.count, 1)
+        XCTAssertEqual(service.ownedText, "hello")
+
+        // User mutes the app mid-session.
+        muteStore.mute("com.example.Notes")
+
+        // Subsequent live segments are recorded for recovery but withheld from injection.
+        service.applyLiveSegment(SpeechSegment(segmentID: "phrase", revision: 2, text: "hello world"))
+        XCTAssertEqual(edits.count, 1)
+        XCTAssertEqual(service.recognizedText, "hello world")
+        XCTAssertEqual(service.ownedText, "hello")
+
+        // Final delivery returns .targetMismatch without injecting into the muted app.
+        let receipt = await service.deliver(
+            text: "hello world",
+            targetLease: lease,
+            sessionID: VoiceSessionID(),
+            generation: SessionGeneration(rawValue: 1)
+        )
+        XCTAssertEqual(receipt.evidenceQuality, .targetMismatch)
+        XCTAssertEqual(receipt.deliveredTextLength, 0)
+        XCTAssertEqual(edits.count, 1)
+
+        // Rollback preserves text instead of injecting backspaces into the muted app.
+        XCTAssertEqual(service.rollback(), 0)
+        XCTAssertEqual(edits.count, 1)
+    }
 }
