@@ -623,10 +623,11 @@ final class ClipboardFallbackTests: XCTestCase {
         )
     }
 
-    func testBoundaryFailureDuringPollingRestoresSavedClipboardSnapshot() {
+    func testBoundaryFailureDuringPollingPreservesExternalClipboardWrite() {
         let focusBoard = makePasteboard()
         focusBoard.setString("prior clipboard", forType: .string)
         var activePID: pid_t = 4_242
+        var externalWriteCountFocus = 0
 
         let focusOutcome = PasteboardBroker().captureSelectionViaCopy(
             pasteboard: focusBoard,
@@ -636,19 +637,26 @@ final class ClipboardFallbackTests: XCTestCase {
             frontmostPIDProvider: { activePID },
             secureInputProvider: { false },
             postCopy: {
-                focusBoard.clearContents()
-                focusBoard.setString("leaked copy", forType: .string)
                 activePID = 9_999
+                focusBoard.clearContents()
+                focusBoard.setString("newly focused app copy", forType: .string)
+                externalWriteCountFocus = focusBoard.changeCount
                 return true
             }
         )
 
         XCTAssertEqual(focusOutcome, .sourceAppChanged)
-        XCTAssertEqual(focusBoard.string(forType: .string), "prior clipboard")
+        XCTAssertEqual(focusBoard.string(forType: .string), "newly focused app copy")
+        XCTAssertEqual(
+            focusBoard.changeCount,
+            externalWriteCountFocus,
+            "Early focus-loss aborts before observing a copy must not overwrite the new clipboard."
+        )
 
         let secureBoard = makePasteboard()
         secureBoard.setString("prior clipboard", forType: .string)
         var secureActive = false
+        var externalWriteCountSecure = 0
 
         let secureOutcome = PasteboardBroker().captureSelectionViaCopy(
             pasteboard: secureBoard,
@@ -658,15 +666,240 @@ final class ClipboardFallbackTests: XCTestCase {
             frontmostPIDProvider: { 4_242 },
             secureInputProvider: { secureActive },
             postCopy: {
-                secureBoard.clearContents()
-                secureBoard.setString("leaked copy", forType: .string)
                 secureActive = true
+                secureBoard.clearContents()
+                secureBoard.setString("password manager copy", forType: .string)
+                externalWriteCountSecure = secureBoard.changeCount
                 return true
             }
         )
 
         XCTAssertEqual(secureOutcome, .secureInputActive)
-        XCTAssertEqual(secureBoard.string(forType: .string), "prior clipboard")
+        XCTAssertEqual(secureBoard.string(forType: .string), "password manager copy")
+        XCTAssertEqual(
+            secureBoard.changeCount,
+            externalWriteCountSecure,
+            "Early Secure Input aborts before observing a copy must not overwrite the new clipboard."
+        )
+    }
+
+    func testBoundaryFailureDuringPollingWithEmptyPriorSnapshotPreservesExternalWrite() {
+        let focusBoard = makePasteboard()
+        var activePID: pid_t = 4_242
+        var externalWriteCountFocus = 0
+
+        let focusOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: focusBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { activePID },
+            secureInputProvider: { false },
+            postCopy: {
+                activePID = 9_999
+                focusBoard.clearContents()
+                focusBoard.setString("external write over empty prior board", forType: .string)
+                externalWriteCountFocus = focusBoard.changeCount
+                return true
+            }
+        )
+
+        XCTAssertEqual(focusOutcome, .sourceAppChanged)
+        XCTAssertEqual(focusBoard.string(forType: .string), "external write over empty prior board")
+        XCTAssertEqual(focusBoard.changeCount, externalWriteCountFocus)
+
+        let secureBoard = makePasteboard()
+        var secureActive = false
+        var externalWriteCountSecure = 0
+
+        let secureOutcome = PasteboardBroker().captureSelectionViaCopy(
+            pasteboard: secureBoard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { secureActive },
+            postCopy: {
+                secureActive = true
+                secureBoard.clearContents()
+                secureBoard.setString("password manager write over empty board", forType: .string)
+                externalWriteCountSecure = secureBoard.changeCount
+                return true
+            }
+        )
+
+        XCTAssertEqual(secureOutcome, .secureInputActive)
+        XCTAssertEqual(secureBoard.string(forType: .string), "password manager write over empty board")
+        XCTAssertEqual(secureBoard.changeCount, externalWriteCountSecure)
+    }
+
+    func testConcurrentExpansionDuringCopyCapturePollingAbortsWithoutOverwritingPayload() throws {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("prior clipboard", forType: .string)
+        var environment = PasteboardBroker.Environment()
+        environment.pasteboard = { pasteboard }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: environment)
+        var expansionTicket: PasteboardBroker.ClipboardTicket?
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                expansionTicket = broker.publishPayload(
+                    on: pasteboard,
+                    representations: [(.string, Data("concurrent expansion".utf8))]
+                )
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .clipboardChanged)
+        XCTAssertEqual(pasteboard.string(forType: .string), "concurrent expansion")
+        let ticket = try XCTUnwrap(expansionTicket)
+        broker.restore(ticket)
+        XCTAssertEqual(pasteboard.string(forType: .string), "prior clipboard")
+    }
+
+    func testConcurrentExpansionDuringCopyCaptureRestoreRetryInheritsOriginalUserClipboard() throws {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user original clipboard", forType: .string)
+        var writeAttempts = 0
+        var environment = PasteboardBroker.Environment()
+        environment.pasteboard = { pasteboard }
+        environment.writeObjects = { board, items in
+            writeAttempts += 1
+            if writeAttempts == 1 {
+                return false
+            }
+            return board.writeObjects(items)
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: environment)
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                pasteboard.setString("captured selection", forType: .string)
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .captured("captured selection"))
+        XCTAssertNil(
+            pasteboard.string(forType: .string),
+            "The board should be cleared while the failed restore awaits its scheduled retry."
+        )
+
+        let expansionTicket = try XCTUnwrap(broker.publishPayload(
+            on: pasteboard,
+            representations: [(.string, Data("expansion snippet".utf8))]
+        ))
+        XCTAssertEqual(pasteboard.string(forType: .string), "expansion snippet")
+
+        RunLoop.main.run(until: Date().addingTimeInterval(InjectTiming.pasteboardRestoreRetryDelay * 3))
+        XCTAssertEqual(
+            pasteboard.string(forType: .string),
+            "expansion snippet",
+            "The superseded copy-capture retry must not overwrite the concurrent expansion."
+        )
+
+        broker.restore(expansionTicket)
+        XCTAssertEqual(
+            pasteboard.string(forType: .string),
+            "user original clipboard",
+            "The concurrent expansion must inherit the original user clipboard instead of snapshotting the cleared board."
+        )
+    }
+
+    func testInvalidatePendingRestoreCancelsCopyCaptureRestoreRetry() {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user original clipboard", forType: .string)
+        var writeAttempts = 0
+        var environment = PasteboardBroker.Environment()
+        environment.pasteboard = { pasteboard }
+        environment.writeObjects = { board, items in
+            writeAttempts += 1
+            if writeAttempts == 1 {
+                return false
+            }
+            return board.writeObjects(items)
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: environment)
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                pasteboard.setString("captured selection", forType: .string)
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .captured("captured selection"))
+        XCTAssertEqual(writeAttempts, 1)
+
+        broker.invalidatePendingRestore()
+        let countAfterInvalidate = pasteboard.changeCount
+
+        RunLoop.main.run(until: Date().addingTimeInterval(InjectTiming.pasteboardRestoreRetryDelay * 3))
+        XCTAssertEqual(writeAttempts, 1, "invalidatePendingRestore must cancel the scheduled copy-capture retry.")
+        XCTAssertEqual(pasteboard.changeCount, countAfterInvalidate)
+        XCTAssertNil(pasteboard.string(forType: .string))
+    }
+
+    func testRestorePendingClipboardForTerminationFlushesCopyCaptureRestoreDuringRetryDelay() {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("user original clipboard", forType: .string)
+        var writeAttempts = 0
+        var environment = PasteboardBroker.Environment()
+        environment.pasteboard = { pasteboard }
+        environment.writeObjects = { board, items in
+            writeAttempts += 1
+            if writeAttempts == 1 {
+                return false
+            }
+            return board.writeObjects(items)
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: environment)
+
+        let outcome = broker.captureSelectionViaCopy(
+            pasteboard: pasteboard,
+            expectedFrontmostPID: 4_242,
+            timeout: 0.2,
+            pollInterval: 0.005,
+            frontmostPIDProvider: { 4_242 },
+            secureInputProvider: { false },
+            postCopy: {
+                pasteboard.clearContents()
+                pasteboard.setString("captured selection", forType: .string)
+                return true
+            }
+        )
+
+        XCTAssertEqual(outcome, .captured("captured selection"))
+        XCTAssertNil(pasteboard.string(forType: .string))
+
+        broker.restorePendingClipboardForTermination()
+        XCTAssertEqual(pasteboard.string(forType: .string), "user original clipboard")
+        let countAfterTerminationFlush = pasteboard.changeCount
+
+        RunLoop.main.run(until: Date().addingTimeInterval(InjectTiming.pasteboardRestoreRetryDelay * 3))
+        XCTAssertEqual(pasteboard.changeCount, countAfterTerminationFlush)
+        XCTAssertEqual(pasteboard.string(forType: .string), "user original clipboard")
     }
 
     func testBoundaryFailureInsideReadObservedCopyRestoresSavedClipboardSnapshot() {

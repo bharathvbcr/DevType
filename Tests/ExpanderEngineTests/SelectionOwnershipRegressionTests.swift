@@ -70,7 +70,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
         XCTAssertEqual(store.rawCachedSelection(), newer, "A stale consumer must preserve the newer selection")
     }
 
-    func testCopyRejectsFocusLossAfterPostingAndRestoresPriorClipboard() {
+    func testCopyRejectsFocusLossAfterPostingAndPreservesExternalClipboard() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         XCTAssertTrue(board.setString("original", forType: .string))
@@ -84,7 +84,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
                 return true
             })
         XCTAssertEqual(result, .sourceAppChanged)
-        XCTAssertEqual(board.string(forType: .string), "original")
+        XCTAssertEqual(board.string(forType: .string), "synthetic copy payload")
     }
 
     func testCopyAbandonsRestoreWhenAnotherOwnerSupersedesTheBoardAfterCopy() {
@@ -129,7 +129,7 @@ final class SelectionOwnershipRegressionTests: XCTestCase {
                 return true
             })
         XCTAssertEqual(result, .secureInputActive)
-        XCTAssertEqual(board.string(forType: .string), "original")
+        XCTAssertEqual(board.string(forType: .string), "must not become AI input")
     }
 
     func testCopyReportsFocusLossWhileWaitingForAnUnansweredCopy() {
