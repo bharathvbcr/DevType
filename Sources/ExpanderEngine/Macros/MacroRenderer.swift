@@ -128,14 +128,14 @@ public final class MacroRenderContext {
         scoped.contextSnapshot = resolvedContextSnapshot
         self.environment = scoped
     }
-    private init(sharingOperationOf parent: MacroRenderContext) {
+    private init(sharingOperationOf parent: MacroRenderContext, environment: MacroEnvironment? = nil) {
         operationID = parent.operationID
         now = parent.now
         clipboardText = parent.clipboardText
         selectedText = parent.selectedText
         captures = parent.captures
         contextSnapshot = parent.contextSnapshot
-        environment = parent.environment
+        self.environment = environment ?? parent.environment
     }
 
     /// A context for rendering another piece of the same operation (one macro span of a rich-text
@@ -144,6 +144,14 @@ public final class MacroRenderContext {
     /// it, and has its own source pin.
     public func derivedForAnotherSource() -> MacroRenderContext {
         MacroRenderContext(sharingOperationOf: self)
+    }
+
+    /// Returns a context for the same operation with a replacement `MacroEnvironment`
+    /// (for example, after `ScriptMacroExecutionCoordinator` attaches a pre-resolved
+    /// `scriptResolver`), preserving `operationID`, `now`, `clipboardText`, `selectedText`,
+    /// `captures`, and `contextSnapshot`.
+    public func withEnvironment(_ environment: MacroEnvironment) -> MacroRenderContext {
+        MacroRenderContext(sharingOperationOf: self, environment: environment)
     }
 
     func tokens(for source: String, lookup: (String) -> String?) -> Result<[MacroToken], MacroRenderFailure> {

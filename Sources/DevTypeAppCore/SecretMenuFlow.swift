@@ -35,6 +35,7 @@ enum SecretMenuFlow {
         fillValues: [Int: String] = [:],
         renderContext: MacroRenderContext? = nil,
         pendingMigration: (() -> Set<UUID>)? = nil,
+        scriptCoordinator: ScriptMacroExecutionCoordinator = .shared,
         loc: LocalizationManager = .shared,
         allowDisabled: Bool = false,
         completion: @escaping (Result<CopyPayload, ResolveFailure>) -> Void
@@ -44,15 +45,34 @@ enum SecretMenuFlow {
                 resolve(snippet, secretStore: secretStore, libraryStore: libraryStore, gate: gate,
                         preferenceEnabled: preferenceEnabled, clipboardText: clipboardText,
                         lookup: lookup, fillValues: fillValues, renderContext: renderContext,
-                        pendingMigration: pendingMigration, loc: loc, allowDisabled: allowDisabled,
-                        completion: completion)
+                        pendingMigration: pendingMigration, scriptCoordinator: scriptCoordinator,
+                        loc: loc, allowDisabled: allowDisabled, completion: completion)
             }
             return
         }
         let selectedSecret = snippet.isSecret ? SnippetDocument(snippets: [snippet]).secrets.first : nil
-        let selectionIsCurrent = {
-            !snippet.isSecret || ((allowDisabled || snippet.enabled) &&
-                libraryStore.loadCurrentSecrets()?.first(where: { $0.id == snippet.id }) == selectedSecret)
+        let findStoredNonSecret: () -> SnippetModel? = {
+            for group in libraryStore.loadGroups() {
+                if let match = group.snippets.first(where: { $0.id == snippet.id }) {
+                    return match
+                }
+            }
+            return nil
+        }
+        let initialStoredSnippet: SnippetModel? = snippet.isSecret ? nil : findStoredNonSecret()
+        let selectionIsCurrent: () -> Bool = {
+            if snippet.isSecret {
+                return (allowDisabled || snippet.enabled) &&
+                    libraryStore.loadCurrentSecrets()?.first(where: { $0.id == snippet.id }) == selectedSecret
+            }
+            guard allowDisabled || snippet.enabled else { return false }
+            guard initialStoredSnippet != nil else { return true }
+            guard let current = findStoredNonSecret() else {
+                return false
+            }
+            return (allowDisabled || current.enabled)
+                && !current.isSecret
+                && current.replacementText == snippet.replacementText
         }
         guard selectionIsCurrent() else { completion(.failure(.selectionChanged)); return }
         let deliverIfCurrent = { (result: Result<CopyPayload, ResolveFailure>) in
@@ -72,6 +92,74 @@ enum SecretMenuFlow {
                         return
                     }
                     completion(resultForSecretValue(value, secretStore: secretStore))
+                }
+                return
+            }
+            if snippet.isImageSnippet || snippet.isAITransformSnippet {
+                deliverIfCurrent(resolveForCopy(snippet, secretStore: secretStore,
+                                                clipboardText: clipboardText, lookup: lookup,
+                                                fillValues: fillValues, renderContext: renderContext))
+                return
+            }
+            let resolvedLookup = lookup ?? { _ in nil }
+            let scriptPlan: ScriptMacroExecutionCoordinator.PreparedPlan
+            switch scriptCoordinator.prepare(
+                snippet: snippet,
+                lookup: resolvedLookup,
+                checkSecureInput: true
+            ) {
+            case .success(let plan):
+                scriptPlan = plan
+            case .failure(let failure):
+                deliverIfCurrent(.failure(.macroFailed(failure.localizedToastMessage(loc: loc))))
+                return
+            }
+            if scriptPlan.hasExecutableCommands {
+                let effectiveContext = renderContext ?? MacroRenderContext(clipboardText: clipboardText ?? "")
+                if fillValues.isEmpty {
+                    let probe = MacroRenderer.expand(
+                        content: snippet.replacementText,
+                        fillValues: [:],
+                        lookup: resolvedLookup,
+                        clipboardText: clipboardText,
+                        context: effectiveContext
+                    )
+                    if probe.needsFillIn {
+                        deliverIfCurrent(.failure(.needsFillIn(probe.fillFields)))
+                        return
+                    }
+                }
+                scriptCoordinator.execute(
+                    plan: scriptPlan,
+                    fillValues: fillValues,
+                    baseEnvironment: effectiveContext.environment,
+                    checkSecureInput: true
+                ) { result in
+                    let finish = {
+                        guard selectionIsCurrent() else {
+                            completion(.failure(.selectionChanged))
+                            return
+                        }
+                        switch result {
+                        case .failure(let failure):
+                            completion(.failure(.macroFailed(failure.localizedToastMessage(loc: loc))))
+                        case .success(let scriptEnv):
+                            let scriptContext = effectiveContext.withEnvironment(scriptEnv)
+                            deliverIfCurrent(resolveForCopy(
+                                snippet,
+                                secretStore: secretStore,
+                                clipboardText: clipboardText,
+                                lookup: lookup,
+                                fillValues: fillValues,
+                                renderContext: scriptContext
+                            ))
+                        }
+                    }
+                    if Thread.isMainThread {
+                        finish()
+                    } else {
+                        DispatchQueue.main.async(execute: finish)
+                    }
                 }
                 return
             }
@@ -163,11 +251,13 @@ enum SecretMenuFlow {
             clipboardText: clipboardText,
             context: renderContext
         )
-        if let failure = rendered.failure { return .failure(.macroFailed(failure.message)) }
         // `needsFillIn` describes the template, not this render: it stays true when the
         // fill-in panel's values are supplied. Only an unfilled render must ask for them;
         // otherwise copying after the panel loops back to the panel and never copies.
+        // Check fill-in requirements before failing on unresolved script tokens so snippets
+        // combining fill-ins and script macros still present `FillInPanel`.
         if rendered.needsFillIn && fillValues.isEmpty { return .failure(.needsFillIn(rendered.fillFields)) }
+        if let failure = rendered.failure { return .failure(.macroFailed(failure.message)) }
         guard !rendered.text.isEmpty else { return .failure(.emptySnippet) }
         return .success(.plainText(rendered.text))
     }
