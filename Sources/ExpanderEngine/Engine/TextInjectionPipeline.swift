@@ -188,7 +188,8 @@ public final class TextInjectionPipeline {
         telemetry: InjectTelemetryLog = .shared,
         policyStore: AppInjectionPolicyStore = .shared,
         imageStore: ImageAttachmentStore = .shared,
-        richTextStore: RichTextDocumentStore = .shared
+        richTextStore: RichTextDocumentStore = .shared,
+        timing: InjectTimingStore = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -199,7 +200,7 @@ public final class TextInjectionPipeline {
         self.verifier = verifier
         self.clipboard = clipboard
         self.eraser = eraser
-        timing = InjectTimingStore.shared
+        self.timing = timing
         postPasteCoordinator = PostPasteActionCoordinator(timing: timing, policyStore: policyStore)
         self.telemetry = telemetry
         self.policyStore = policyStore
@@ -335,6 +336,62 @@ public final class TextInjectionPipeline {
         clipboard.publicationGateRemaining()
     }
 
+    // MARK: - Type-ahead delivery budget
+
+    /// Computes the expected erase settle duration for `backspaceCount` deletes with optional
+    /// per-backspace pacing (`backspaceDelayMs`).
+    public static func expectedEraseSettleBudget(
+        backspaceCount: Int,
+        backspaceDelayMs: Int = 0
+    ) -> TimeInterval {
+        guard backspaceCount > 0 else { return 0 }
+        let clampedMs = InjectTiming.clampedBackspaceDelayMs(backspaceDelayMs)
+        let perKey = max(InjectTiming.backspacePerKeyDelay, Double(clampedMs) / 1_000.0)
+        return Double(backspaceCount) * perKey + InjectTiming.backspaceTrailingDelay
+    }
+
+    /// Computes the expected HID cursor-arrow wait for `arrowCount` left-arrow presses.
+    public static func expectedCursorArrowBudget(arrowCount: Int) -> TimeInterval {
+        guard InjectTiming.allowsCursorArrows(count: arrowCount) else { return 0 }
+        return InjectTiming.preArrowSettleDelay
+            + Double(arrowCount) * InjectTiming.arrowPerKeyDelay
+            + InjectTiming.arrowTrailingDelay
+    }
+
+    /// Computes the expected delivery duration for a committed paste or paced keystroke delivery.
+    ///
+    /// Sums erase settle, `prePasteSettleDelay`, `2 * cmdVModifierGap`, the resolved `holdTimeout`
+    /// (plus one `pasteDeliverySettleDelay` poll margin), `postPasteSettleDelay`, and any paced
+    /// keystroke or cursor-arrow wait. Used to extend `TypeAheadBuffer.deadline` up to
+    /// `TypeAheadBuffer.maxExtendedHoldWindow` so normal paste holds do not surrender prematurely.
+    public static func expectedPasteDeliveryBudget(
+        backspaceCount: Int,
+        backspaceDelayMs: Int = 0,
+        holdTimeout: TimeInterval = InjectTiming.pasteDeliveryHoldTimeout,
+        postPasteSettleDelay: TimeInterval = 0,
+        cursorArrowCount: Int = 0,
+        pacedKeystrokeCount: Int = 0,
+        keystrokeDelayMs: Int = 0
+    ) -> TimeInterval {
+        let erase = expectedEraseSettleBudget(
+            backspaceCount: backspaceCount,
+            backspaceDelayMs: backspaceDelayMs
+        )
+        let safeHold = holdTimeout.isFinite ? max(0, holdTimeout) : InjectTiming.pasteDeliveryHoldTimeout
+        let safePostPaste = postPasteSettleDelay.isFinite ? max(0, postPasteSettleDelay) : 0
+        let paste = InjectTiming.prePasteSettleDelay
+            + 2 * InjectTiming.cmdVModifierGap
+            + safeHold
+            + InjectTiming.pasteDeliverySettleDelay
+            + safePostPaste
+        let clampedKeyMs = InjectTiming.clampedKeystrokeDelayMs(keystrokeDelayMs)
+        let paced = pacedKeystrokeCount > 0 && clampedKeyMs > 0
+            ? Double(pacedKeystrokeCount) * Double(clampedKeyMs) / 1_000.0
+            : 0
+        let arrows = expectedCursorArrowBudget(arrowCount: cursorArrowCount)
+        return erase + max(paste, paced) + arrows
+    }
+
     ///
     /// §8.2: `swallowed` is the one description of the key the event tap ate on this inject's
     /// behalf; the four-parameter legacy list it replaced is gone.
@@ -385,6 +442,9 @@ public final class TextInjectionPipeline {
         windowTitle: String? = nil,
         /// Cached active browser tab URL for context-aware delivery policy resolution.
         browserURL: String? = nil,
+        /// Optional hook invoked once the delivery plan commits with the expected delivery budget
+        /// in seconds, allowing `EventTapEngine` to extend its active type-ahead hold deadline.
+        onDeliveryBudgetCommitted: ((TimeInterval) -> Void)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -405,6 +465,7 @@ public final class TextInjectionPipeline {
             deferredClipboardReader: deferredClipboardReader,
             windowTitle: windowTitle,
             browserURL: browserURL,
+            onDeliveryBudgetCommitted: onDeliveryBudgetCommitted,
             completion: completion
         )
     }
@@ -441,6 +502,7 @@ public final class TextInjectionPipeline {
         deferredClipboardReader: (() -> String?)? = nil,
         windowTitle: String? = nil,
         browserURL: String? = nil,
+        onDeliveryBudgetCommitted: ((TimeInterval) -> Void)? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -515,7 +577,8 @@ public final class TextInjectionPipeline {
                 deferredMacroRender: deferredMacroRender,
                 deferredClipboardReader: deferredClipboardReader,
                 windowTitle: windowTitle,
-                browserURL: browserURL
+                browserURL: browserURL,
+                onDeliveryBudgetCommitted: onDeliveryBudgetCommitted
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -1421,6 +1484,8 @@ public final class TextInjectionPipeline {
         let windowTitle: String?
         /// Cached active browser tab URL for context-aware delivery policy resolution.
         let browserURL: String?
+        /// Invoked when the delivery plan commits with the expected delivery duration in seconds.
+        let onDeliveryBudgetCommitted: ((TimeInterval) -> Void)?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1456,7 +1521,8 @@ public final class TextInjectionPipeline {
                 deferredMacroRender: nil,
                 deferredClipboardReader: nil,
                 windowTitle: windowTitle,
-                browserURL: browserURL
+                browserURL: browserURL,
+                onDeliveryBudgetCommitted: onDeliveryBudgetCommitted
             )
         }
 
@@ -1478,7 +1544,8 @@ public final class TextInjectionPipeline {
                 deferredMacroRender: deferredMacroRender,
                 deferredClipboardReader: deferredClipboardReader,
                 windowTitle: windowTitle,
-                browserURL: browserURL
+                browserURL: browserURL,
+                onDeliveryBudgetCommitted: onDeliveryBudgetCommitted
             )
         }
     }
@@ -2769,6 +2836,33 @@ public final class TextInjectionPipeline {
         }
 
         func beginGuardedErase() {
+            let resolvedHoldTimeout = PasteboardBroker.effectiveHoldTimeout(
+                for: resolved.richRepresentations,
+                baseHoldTimeout: timing.holdTimeout(bundleID: context.frontBundleID),
+                restoreDelay: InjectTimingStore.blindRestoreDelay(payloadBytes: textToInject.utf8.count)
+            )
+            let postPasteSettle = timing.postPasteSettleDelay(bundleID: context.frontBundleID)
+            let cursorArrowCount: Int
+            if let offset = cursorOffset, offset >= 0, offset < totalUTF16 {
+                cursorArrowCount = HIDKeyPoster.leftArrowCount(
+                    text: textToInject,
+                    utf16OffsetFromEnd: totalUTF16 - offset
+                )
+            } else {
+                cursorArrowCount = 0
+            }
+            let pacedKeystrokeCount = resolvedPolicy.keystrokeDelayMs > 0 ? textToInject.count : 0
+            let deliveryBudget = Self.expectedPasteDeliveryBudget(
+                backspaceCount: erasePlan.backspaceCount,
+                backspaceDelayMs: resolvedPolicy.backspaceDelayMs,
+                holdTimeout: resolvedHoldTimeout,
+                postPasteSettleDelay: postPasteSettle,
+                cursorArrowCount: cursorArrowCount,
+                pacedKeystrokeCount: pacedKeystrokeCount,
+                keystrokeDelayMs: resolvedPolicy.keystrokeDelayMs
+            )
+            context.request.onDeliveryBudgetCommitted?(deliveryBudget)
+
             context.trace?.beginErase()
             eraser.performGuardedErase(
                 plan: erasePlan,
@@ -3210,6 +3304,14 @@ public final class TextInjectionPipeline {
             || InjectTiming.postPasteHostClass(for: context.frontBundleID) != .generic
         _ = shellLike
 
+        let multiSegmentBudget = expectedMultiSegmentDeliveryBudget(
+            eraseBackspaceCount: context.erasePlan.backspaceCount,
+            segments: segments,
+            bundleID: context.frontBundleID,
+            resolvedPolicy: resolvedPolicy
+        )
+        context.request.onDeliveryBudgetCommitted?(multiSegmentBudget)
+
         let startSegments = {
             var clipboardSession: PasteboardBroker.ClipboardSession?
             var anyUnverified = false
@@ -3522,6 +3624,55 @@ public final class TextInjectionPipeline {
         )
     }
 
+    /// Computes the expected delivery duration for a multi-segment expansion (erase settle,
+    /// per-segment paste/paced waits, post-paste settles before inline keys, and inline key delays).
+    private func expectedMultiSegmentDeliveryBudget(
+        eraseBackspaceCount: Int,
+        segments: [ResolvedSegment],
+        bundleID: String?,
+        resolvedPolicy: ResolvedInjectionPolicy
+    ) -> TimeInterval {
+        var total = Self.expectedEraseSettleBudget(
+            backspaceCount: eraseBackspaceCount,
+            backspaceDelayMs: resolvedPolicy.backspaceDelayMs
+        )
+        let baseHoldTimeout = timing.holdTimeout(bundleID: bundleID)
+        let postPasteSettle = timing.postPasteSettleDelay(bundleID: bundleID)
+        let clampedKeyMs = InjectTiming.clampedKeystrokeDelayMs(resolvedPolicy.keystrokeDelayMs)
+
+        for (index, segment) in segments.enumerated() {
+            switch segment.kind {
+            case .text(let segText, let segRich):
+                guard !segText.isEmpty || !segRich.isEmpty else { continue }
+                let holdTimeout = PasteboardBroker.effectiveHoldTimeout(
+                    for: segRich,
+                    baseHoldTimeout: baseHoldTimeout,
+                    restoreDelay: InjectTimingStore.blindRestoreDelay(payloadBytes: segText.utf8.count)
+                )
+                let pasteWait = InjectTiming.prePasteSettleDelay
+                    + 2 * InjectTiming.cmdVModifierGap
+                    + holdTimeout
+                    + InjectTiming.pasteDeliverySettleDelay
+                let pacedWait = clampedKeyMs > 0
+                    ? Double(segText.count) * Double(clampedKeyMs) / 1_000.0
+                    : 0
+                total += max(pasteWait, pacedWait)
+                if index + 1 < segments.count, case .key = segments[index + 1].kind {
+                    total += postPasteSettle
+                }
+            case .key(let keyName):
+                let movesFocus = HIDKeyPoster.isFocusMovingKey(keyName)
+                total += movesFocus
+                    ? environment.inlineKeyFocusSettleDelay()
+                    : environment.inlineKeyPostDelay()
+                if let chord = HIDKeyPoster.parseKeySpec(keyName), !chord.modifiers.isEmpty {
+                    total += 2 * InjectTiming.cmdVModifierGap
+                }
+            }
+        }
+        return total
+    }
+
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
     /// paste the image through the clipboard.
     private func performImageInject(
@@ -3562,6 +3713,12 @@ public final class TextInjectionPipeline {
             windowTitle: context.windowTitle,
             browserURL: context.browserURL
         ).backspaceDelayMs
+        let imageBudget = Self.expectedPasteDeliveryBudget(
+            backspaceCount: context.erasePlan.backspaceCount,
+            backspaceDelayMs: resolvedBackspaceDelayMs,
+            holdTimeout: max(InjectTiming.imageDeliveryHoldTimeout, InjectTiming.imageRestoreDelayFloor)
+        )
+        context.request.onDeliveryBudgetCommitted?(imageBudget)
         context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,

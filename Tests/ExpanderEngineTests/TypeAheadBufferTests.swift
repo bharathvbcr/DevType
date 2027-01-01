@@ -339,6 +339,131 @@ final class TypeAheadBufferTests: XCTestCase {
         XCTAssertTrue(TypeAheadBuffer.mayReplay(heldFor: holdPID, intoFrontmost: 42))
     }
 
+    // MARK: - Delivery-budgeted deadline extension and atomic drain
+
+    func testExtendDeadlineExtendsActiveHoldAndClampsToCeiling() {
+        var buffer = TypeAheadBuffer()
+        buffer.beginExpansion(focusPID: 42, now: t0)
+        XCTAssertEqual(buffer.holdStarted, t0)
+        XCTAssertEqual(buffer.deadline, t0.addingTimeInterval(TypeAheadBuffer.defaultDeadline))
+
+        let ceiling = t0.addingTimeInterval(TypeAheadBuffer.maxExtendedHoldWindow)
+        XCTAssertTrue(
+            buffer.extendDeadline(
+                to: t0.addingTimeInterval(0.55),
+                ceiling: ceiling,
+                now: t0.addingTimeInterval(0.05)
+            )
+        )
+        XCTAssertEqual(buffer.deadline, t0.addingTimeInterval(0.55))
+
+        // Typing past the initial 0.35 s window stays swallowed inside the extended deadline.
+        XCTAssertEqual(admit(&buffer, "a", at: 0.42), .swallow)
+
+        // Extending beyond the ceiling clamps cleanly at `ceiling`.
+        XCTAssertTrue(
+            buffer.extendDeadline(
+                to: t0.addingTimeInterval(3.0),
+                ceiling: ceiling,
+                now: t0.addingTimeInterval(0.45)
+            )
+        )
+        XCTAssertEqual(buffer.deadline, ceiling)
+
+        // Past the ceiling, a stalled injection still surrenders without dropping characters.
+        XCTAssertEqual(
+            admit(&buffer, "b", at: TypeAheadBuffer.maxExtendedHoldWindow + 0.01),
+            .flushThenPassThrough(replay: "a")
+        )
+        XCTAssertFalse(buffer.isHolding)
+        XCTAssertNil(buffer.holdStarted)
+    }
+
+    func testExtendDeadlineNeverReopensClosedOrFlushedHoldOrShortensDeadline() {
+        var buffer = TypeAheadBuffer()
+        let ceiling = t0.addingTimeInterval(TypeAheadBuffer.maxExtendedHoldWindow)
+
+        // Closed hold cannot be re-opened.
+        XCTAssertFalse(buffer.extendDeadline(to: t0.addingTimeInterval(0.80), ceiling: ceiling, now: t0))
+        XCTAssertFalse(buffer.isHolding)
+
+        buffer.beginExpansion(focusPID: 42, now: t0)
+        // Shorter target never shrinks an active deadline.
+        XCTAssertFalse(buffer.extendDeadline(to: t0.addingTimeInterval(0.10), ceiling: ceiling, now: t0))
+        XCTAssertEqual(buffer.deadline, t0.addingTimeInterval(TypeAheadBuffer.defaultDeadline))
+
+        // Already-expired hold cannot be extended.
+        XCTAssertFalse(
+            buffer.extendDeadline(
+                to: t0.addingTimeInterval(0.80),
+                ceiling: ceiling,
+                now: t0.addingTimeInterval(TypeAheadBuffer.defaultDeadline)
+            )
+        )
+
+        // Flushed hold cannot be re-opened.
+        _ = admit(&buffer, "\r", at: 0.02)
+        XCTAssertFalse(buffer.isHolding)
+        XCTAssertFalse(
+            buffer.extendDeadline(
+                to: t0.addingTimeInterval(0.80),
+                ceiling: ceiling,
+                now: t0.addingTimeInterval(0.03)
+            )
+        )
+        XCTAssertFalse(buffer.isHolding)
+    }
+
+    func testNonDeadlineSurrenderRulesStillApplyDuringExtendedHold() {
+        let ceiling = t0.addingTimeInterval(TypeAheadBuffer.maxExtendedHoldWindow)
+
+        let cases: [(String, (inout TypeAheadBuffer) -> TypeAheadBuffer.Decision)] = [
+            ("focusChange", { self.admit(&$0, "z", pid: 99, at: 0.45) }),
+            ("escapeOrNav", { self.admit(&$0, "", resets: true, at: 0.45) }),
+            ("backspace", { self.admit(&$0, "\u{7F}", at: 0.45) }),
+            ("return", { self.admit(&$0, "\r", at: 0.45) }),
+            ("tab", { self.admit(&$0, "\t", at: 0.45) })
+        ]
+
+        for (label, trigger) in cases {
+            var buffer = TypeAheadBuffer()
+            buffer.beginExpansion(focusPID: 42, now: t0)
+            XCTAssertTrue(
+                buffer.extendDeadline(to: t0.addingTimeInterval(1.0), ceiling: ceiling, now: t0.addingTimeInterval(0.05)),
+                label
+            )
+            XCTAssertEqual(admit(&buffer, "a", at: 0.40), .swallow, label)
+            XCTAssertEqual(trigger(&buffer), .flushThenPassThrough(replay: "a"), label)
+            XCTAssertFalse(buffer.isHolding, label)
+        }
+
+        // Capacity overflow during extended hold still flushes immediately.
+        var capped = TypeAheadBuffer(capacity: 2)
+        capped.beginExpansion(focusPID: 42, now: t0)
+        XCTAssertTrue(capped.extendDeadline(to: t0.addingTimeInterval(1.0), ceiling: ceiling, now: t0.addingTimeInterval(0.05)))
+        XCTAssertEqual(admit(&capped, "a", at: 0.40), .swallow)
+        XCTAssertEqual(admit(&capped, "b", at: 0.42), .swallow)
+        XCTAssertEqual(admit(&capped, "c", at: 0.44), .flushThenPassThrough(replay: "ab"))
+        XCTAssertFalse(capped.isHolding)
+    }
+
+    func testDrainQueuedKeepsHoldOpenForConcurrentKeystrokes() {
+        var buffer = TypeAheadBuffer()
+        buffer.beginExpansion(focusPID: 42, now: t0)
+        XCTAssertEqual(admit(&buffer, "a", at: 0.01), .swallow)
+        XCTAssertEqual(admit(&buffer, "b", at: 0.02), .swallow)
+
+        XCTAssertEqual(buffer.drainQueued(), "ab")
+        XCTAssertTrue(buffer.isHolding, "draining for atomic replay must keep the hold open")
+        XCTAssertTrue(buffer.isEmpty)
+        XCTAssertEqual(buffer.holdPID, 42)
+
+        XCTAssertEqual(admit(&buffer, "c", at: 0.03), .swallow)
+        XCTAssertEqual(buffer.drainQueued(), "c")
+        XCTAssertEqual(buffer.endExpansion(), "")
+        XCTAssertFalse(buffer.isHolding)
+    }
+
 }
 
 // SplitMix64 moved to DeterministicRandom.swift — shared by every fuzz test here.

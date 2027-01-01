@@ -1283,11 +1283,15 @@ extension EventTapEngine {
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace,
             windowTitle: currentContext.windowTitle,
-            browserURL: currentContext.browserURL
-        ) { [weak self] outcome in
-            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
-            self?.endExpansion()
-        }
+            browserURL: currentContext.browserURL,
+            onDeliveryBudgetCommitted: { [weak self] budget in
+                self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
+            },
+            completion: { [weak self] outcome in
+                self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
+                self?.endExpansion()
+            }
+        )
     }
 
     /// Reads the live clipboard only when `PasteboardBroker` does not hold an active publication
@@ -1492,11 +1496,15 @@ extension EventTapEngine {
             deferredMacroRender: deferredRender,
             deferredClipboardReader: env.clipboardString,
             windowTitle: currentContext.windowTitle,
-            browserURL: currentContext.browserURL
-        ) { [weak self] outcome in
-            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
-            self?.endExpansion()
-        }
+            browserURL: currentContext.browserURL,
+            onDeliveryBudgetCommitted: { [weak self] budget in
+                self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
+            },
+            completion: { [weak self] outcome in
+                self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
+                self?.endExpansion()
+            }
+        )
     }
 
     func handlePipelineInjectOutcome(
