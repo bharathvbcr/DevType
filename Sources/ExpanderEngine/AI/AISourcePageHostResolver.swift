@@ -40,7 +40,7 @@ public struct AISourcePageHostResolver: Sendable {
     }
 
     /// Host of `page`, which may lack a scheme when it was read from an address bar.
-    static func host(ofPage page: String?) -> String? {
+    public static func host(ofPage page: String?) -> String? {
         guard let page = page?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty else {
             return nil
         }

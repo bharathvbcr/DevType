@@ -251,6 +251,75 @@ final class LappiRecordTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: writer.dayFile(for: createdAt).path))
     }
 
+    func testBlockAIAppSuppressesDecisionAndOutcomeRecords() throws {
+        let store = try LappiTestFixtures.scratchStore("block-ai-records")
+        let writer = LappiRecordWriter(root: store)
+        let createdAt = self.createdAt
+        let routing = LappiPaletteRouting(environment: .init(
+            client: { nil },
+            writer: writer,
+            askEnabled: { true },
+            collectionAllowed: { true },
+            isSecureContext: { false },
+            isAppPolicyBlocked: { true },
+            now: { createdAt },
+            appVersion: "0.1.4"
+        ))
+        routing.recordDecision(ticket: ticket, tool: "none", engine: "foundation-models", exchange: notAsked)
+        routing.recordOutcome(.routed, query: ticket.query)
+        routing.waitUntilIdle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: writer.dayFile(for: createdAt).path))
+        XCTAssertEqual(writer.stats, LappiRecordWriter.Stats())
+    }
+
+    func testPreCapturedSecureSourceFocusSuppressesRecordsEvenWhenLiveFocusIsNotSecure() throws {
+        let store = try LappiTestFixtures.scratchStore("precaptured-secure-records")
+        let writer = LappiRecordWriter(root: store)
+        let createdAt = self.createdAt
+        let routing = LappiPaletteRouting(environment: .init(
+            client: { nil },
+            writer: writer,
+            askEnabled: { true },
+            collectionAllowed: { true },
+            isSecureContext: { false },
+            wasSourceFocusSecure: true,
+            now: { createdAt },
+            appVersion: "0.1.4"
+        ))
+        routing.recordDecision(ticket: ticket, tool: "none", engine: "foundation-models", exchange: notAsked)
+        routing.recordOutcome(.cancel, query: ticket.query)
+        routing.waitUntilIdle()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: writer.dayFile(for: createdAt).path))
+        XCTAssertEqual(writer.stats, LappiRecordWriter.Stats())
+    }
+
+    func testLiveEnvironmentEvaluatesAppRuleStoreBlockAIAndPreCapturedSecureFocus() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeLappiLiveEnv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ruleStore = AppRuleStore(fileURL: dir.appendingPathComponent("app-rules.json"))
+        ruleStore.setAIEgressPolicy(.blockAI, for: "com.example.blocked")
+
+        let blockedEnv = LappiPaletteRouting.Environment.live(
+            sourceAppBundleID: "com.example.blocked",
+            wasSourceFocusSecure: false,
+            appRuleStore: ruleStore
+        )
+        XCTAssertTrue(blockedEnv.isAppPolicyBlocked())
+        XCTAssertFalse(blockedEnv.wasSourceFocusSecure)
+
+        let allowedSecureEnv = LappiPaletteRouting.Environment.live(
+            sourceAppBundleID: "com.example.allowed",
+            wasSourceFocusSecure: true,
+            appRuleStore: ruleStore
+        )
+        XCTAssertFalse(allowedSecureEnv.isAppPolicyBlocked())
+        XCTAssertTrue(allowedSecureEnv.wasSourceFocusSecure)
+        XCTAssertTrue(allowedSecureEnv.isSecureContext())
+    }
+
     // MARK: - Writer
 
     private func line(_ size: Int, tag: String = "a") -> Data {

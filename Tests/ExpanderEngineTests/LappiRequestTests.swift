@@ -127,6 +127,40 @@ final class LappiRequestTests: XCTestCase {
         XCTAssertFalse(agent.waitUntilDone(timeout: 0.3))
         XCTAssertEqual(agent.connectionCount, 0)
     }
+
+    func testBlockAIAppSendsNothing() async throws {
+        let agent = try LappiFakeAgent.replying("blockai", #"{"status":"error","schema_version":1}"#)
+        let path = agent.path
+        let routing = LappiPaletteRouting(environment: .init(
+            client: { LappiClient(socketPath: path) },
+            writer: nil,
+            askEnabled: { true },
+            collectionAllowed: { true },
+            isSecureContext: { false },
+            isAppPolicyBlocked: { true }
+        ))
+        let attempt = try await XCTUnwrapAsync(await routing.ask(query: "date three weeks out"))
+        XCTAssertEqual(attempt.exchange, LappiExchange(reading: .notAsked(.appPolicyBlocked), latencyMs: nil))
+        XCTAssertFalse(agent.waitUntilDone(timeout: 0.3))
+        XCTAssertEqual(agent.connectionCount, 0)
+    }
+
+    func testPreCapturedSecureSourceFocusSendsNothingEvenAfterLiveFocusMovesToPanel() async throws {
+        let agent = try LappiFakeAgent.replying("precaptured", #"{"status":"error","schema_version":1}"#)
+        let path = agent.path
+        let routing = LappiPaletteRouting(environment: .init(
+            client: { LappiClient(socketPath: path) },
+            writer: nil,
+            askEnabled: { true },
+            collectionAllowed: { true },
+            isSecureContext: { false },
+            wasSourceFocusSecure: true
+        ))
+        let attempt = try await XCTUnwrapAsync(await routing.ask(query: "date three weeks out"))
+        XCTAssertEqual(attempt.exchange.reading, .notAsked(.secureInput))
+        XCTAssertFalse(agent.waitUntilDone(timeout: 0.3))
+        XCTAssertEqual(agent.connectionCount, 0)
+    }
 }
 
 /// `XCTUnwrap` cannot take an `await` inside its autoclosure.
