@@ -21,7 +21,7 @@ Full notes: `docs/releases/v1.6.0.md`.
 - **Voice commands** work when dictation adds a full stop, as in "Dev, rewrite this." "Proofread final insertion" now works on the last inserted text.
 - **Suggestions** no longer repeat what you typed, and they keep the space before the next word.
 - **Long selections with Ollama** are no longer cut short without notice. DevType asks for a larger context when it needs one, and says so when the text is too long.
-- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly. The preview shows them with a warning.
+- **Cloud results with a damaged private value** (an email address, phone or card number that DevType had hidden) are no longer inserted directly. The preview shows them with a warning; without a preview you get an error.
 - **Anthropic works again.** The default model, Claude 3.5 Haiku, was retired by Anthropic. The default is now Claude Haiku 5.5, and requests no longer include a setting that current Claude models refuse.
 - **Dictation cleanup** now catches most cases where the model answers what you said, or where text appears after a silent recording. It is less likely to drop a word before "sorry" when you are apologizing.
 - **"Proofread final insertion"** stops when it can tell that you moved to a different field.
