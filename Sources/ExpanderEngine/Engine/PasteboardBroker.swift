@@ -236,12 +236,10 @@ public final class PasteboardBroker {
     }
 
     /// One outer clipboard save/restore session spanning multiple sequential text segments.
-    /// Captures the user's clipboard once before the first segment, tracks the latest residency
-    /// deadline across all published segments, and restores the user's clipboard once when
-    /// `endClipboardSession` runs after the final segment (or on cancellation).
+    /// Tracks the latest residency deadline across all published segments and restores the user's
+    /// clipboard once when `endClipboardSession` runs after the final segment (or on cancellation).
     final class ClipboardSession {
         private let lock = NSLock()
-        fileprivate let userSnapshot: PasteboardSnapshot?
         fileprivate var lastTicket: ClipboardTicket?
         fileprivate var lastResidency: PayloadResidency?
         fileprivate var lastResult: PasteDeliveryResult = .notPosted
@@ -249,9 +247,7 @@ public final class PasteboardBroker {
         fileprivate var pendingUnverifiedDeadline: TimeInterval?
         fileprivate var isEnded = false
 
-        fileprivate init(userSnapshot: PasteboardSnapshot?) {
-            self.userSnapshot = userSnapshot
-        }
+        fileprivate init() {}
 
         /// The latest unverified residency deadline recorded across all segments in this session.
         var currentLatestResidencyDeadline: TimeInterval? {
@@ -364,6 +360,9 @@ public final class PasteboardBroker {
         var snapshot: (NSPasteboard) -> PasteboardSnapshot? = { PasteboardBroker.snapshotPasteboard($0) }
         var prepareForNewContents: (NSPasteboard, NSPasteboard.ContentsOptions) -> Int = {
             $0.prepareForNewContents(with: $1)
+        }
+        var writeObjects: (NSPasteboard, [NSPasteboardWriting]) -> Bool = {
+            $0.writeObjects($1)
         }
         var appRespondsToAX: (pid_t) -> Bool = { AXContextChecker.appRespondsToAX(pid: $0) }
 
@@ -1285,12 +1284,11 @@ public final class PasteboardBroker {
 
     // MARK: - Multi-segment clipboard session
 
-    /// Starts an outer clipboard save/restore session for a multi-segment expansion, snapshotting
-    /// the user's clipboard once before any segment publishes.
+    /// Starts an outer clipboard save/restore session for a multi-segment expansion, pacing
+    /// sequential segments and deferring restoration until `endClipboardSession` while each segment
+    /// acquires or inherits the live clipboard ownership state on publication.
     func beginClipboardSession() -> ClipboardSession {
-        let pasteboard = environment.pasteboard()
-        let snapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
-        return ClipboardSession(userSnapshot: snapshot)
+        ClipboardSession()
     }
 
     /// Ends an outer clipboard session, restoring the user's original clipboard once after the
@@ -1476,9 +1474,7 @@ public final class PasteboardBroker {
         trace?.beginClipboardSnapshot()
         let publishedTicket = publishPayload(
             on: pasteboard,
-            representations: representations,
-            sessionSnapshot: clipboardSession?.userSnapshot,
-            useSessionSnapshot: clipboardSession != nil
+            representations: representations
         )
         trace?.endClipboardSnapshot()
         guard var mutableTicket = publishedTicket else {
@@ -1988,15 +1984,11 @@ public final class PasteboardBroker {
     /// paste rather than spinning.
     func publishPayload(
         on pasteboard: NSPasteboard,
-        representations: [(NSPasteboard.PasteboardType, Data)],
-        sessionSnapshot: PasteboardSnapshot? = nil,
-        useSessionSnapshot: Bool = false
+        representations: [(NSPasteboard.PasteboardType, Data)]
     ) -> ClipboardTicket? {
         for attempt in 1...Self.maxPublicationAttempts {
             let boardBefore = pasteboard.changeCount
-            let oldItems = useSessionSnapshot
-                ? sessionSnapshot
-                : acquireUserClipboardSnapshot(pasteboard: pasteboard)
+            let oldItems = acquireUserClipboardSnapshot(pasteboard: pasteboard)
             let generation = beginRestoreGeneration()
             let publication = Self.publishClipboard(
                 policy: .transientExpansion,
@@ -2007,7 +1999,7 @@ public final class PasteboardBroker {
                         representations: representations,
                         policy: .transientExpansion
                     ) else { return false }
-                    return pasteboard.writeObjects([item])
+                    return environment.writeObjects(pasteboard, [item])
                 }],
                 expectedChangeCount: boardBefore
             )
@@ -2899,7 +2891,7 @@ public final class PasteboardBroker {
             policy: .clipboardRestore,
             prepareForNewContents: { environment.prepareForNewContents(pasteboard, $0) },
             currentChangeCount: { pasteboard.changeCount },
-            writes: [{ pasteboard.writeObjects(restoredItems) }],
+            writes: [{ environment.writeObjects(pasteboard, restoredItems) }],
             expectedChangeCount: ticket.targetChangeCount
         )
         switch outcome {
@@ -2907,8 +2899,17 @@ public final class PasteboardBroker {
             if attempt + 1 < InjectTiming.maxPasteboardRestoreAttempts {
                 var retryTicket = ticket
                 retryTicket.targetChangeCount = owned
-                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteboardRestoreRetryDelay) {
-                    self.restore(retryTicket, attempt: attempt + 1)
+                restoreLock.lock()
+                let stillCurrent = restoreGeneration == retryTicket.generation
+                if stillCurrent {
+                    pendingTicket = retryTicket
+                    pendingLeaseDeadline = nil
+                }
+                restoreLock.unlock()
+                if stillCurrent {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteboardRestoreRetryDelay) {
+                        self.restore(retryTicket, attempt: attempt + 1)
+                    }
                 }
                 return
             }

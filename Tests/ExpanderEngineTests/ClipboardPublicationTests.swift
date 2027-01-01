@@ -251,4 +251,141 @@ final class ClipboardPublicationTests: XCTestCase {
             )
         }
     }
+
+    func testPublishPayloadOwnershipLostRetryReReadsLivePasteboard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        _ = board.prepareForNewContents(with: .currentHostOnly)
+        XCTAssertTrue(board.setString("initial-user-clipboard", forType: .string))
+
+        var snapshotCalls = 0
+        var env = PasteboardBroker.Environment.live
+        env.pasteboard = { board }
+        env.snapshot = { pasteboard in
+            snapshotCalls += 1
+            let captured = PasteboardBroker.snapshotPasteboard(pasteboard)
+            if snapshotCalls == 1 {
+                // External copy lands between snapshot and prepareForNewContents, triggering .ownershipLost.
+                _ = pasteboard.prepareForNewContents(with: .currentHostOnly)
+                _ = pasteboard.setString("concurrent-user-copy", forType: .string)
+            }
+            return captured
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: env)
+
+        let ticket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("expanded".utf8))]
+        ))
+        XCTAssertEqual(snapshotCalls, 2, "publishPayload must re-read the live pasteboard on .ownershipLost retry")
+        XCTAssertEqual(board.string(forType: .string), "expanded")
+
+        broker.restore(ticket)
+        XCTAssertEqual(
+            board.string(forType: .string),
+            "concurrent-user-copy",
+            "restore must put back the concurrent copy re-read on retry rather than the stale initial snapshot"
+        )
+    }
+
+    func testRestoreWriteFailedRetryKeepsPendingTicketSynchronizedForReadersAndTermination() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        _ = board.prepareForNewContents(with: .currentHostOnly)
+        XCTAssertTrue(board.setString("user-prior", forType: .string))
+
+        var failNextWrite = false
+        var env = PasteboardBroker.Environment.live
+        env.pasteboard = { board }
+        env.writeObjects = { pasteboard, objects in
+            if failNextWrite {
+                failNextWrite = false
+                return false
+            }
+            return pasteboard.writeObjects(objects)
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: env)
+
+        let ticket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("expanded".utf8))]
+        ))
+        let publishedChangeCount = ticket.targetChangeCount
+
+        // Trigger .writeFailed after prepareForNewContents clears the pasteboard.
+        failNextWrite = true
+        broker.restore(ticket)
+
+        let clearedOwnedChangeCount = board.changeCount
+        XCTAssertNotEqual(clearedOwnedChangeCount, publishedChangeCount)
+        XCTAssertTrue(broker.holdsPublishedPayload())
+        XCTAssertEqual(
+            broker.currentUserClipboardState(),
+            PasteboardBroker.UserClipboardReadState(
+                changeCount: clearedOwnedChangeCount,
+                holdsPublishedPayload: true
+            )
+        )
+        XCTAssertEqual(broker.userClipboardPrivacyMarkers(), [])
+        XCTAssertEqual(broker.readUserClipboardString(), "user-prior")
+
+        // App termination during the retry delay must still recognize ownership and restore immediately.
+        broker.restorePendingClipboardForTermination()
+        XCTAssertEqual(board.string(forType: .string), "user-prior")
+        XCTAssertFalse(broker.currentUserClipboardState().holdsPublishedPayload)
+    }
+
+    func testOverlappingPublishDuringRestoreWriteFailedRetryInheritsUserSnapshot() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        _ = board.prepareForNewContents(with: .currentHostOnly)
+        XCTAssertTrue(board.setString("user-prior", forType: .string))
+
+        var failNextWrite = false
+        var env = PasteboardBroker.Environment.live
+        env.pasteboard = { board }
+        env.writeObjects = { pasteboard, objects in
+            if failNextWrite {
+                failNextWrite = false
+                return false
+            }
+            return pasteboard.writeObjects(objects)
+        }
+        let broker = PasteboardBroker(hid: HIDKeyPoster.shared, environment: env)
+
+        let firstTicket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("first-expansion".utf8))]
+        ))
+
+        // First restore attempt clears the board and fails writeObjects, scheduling a delayed retry.
+        failNextWrite = true
+        broker.restore(firstTicket)
+        XCTAssertEqual(
+            broker.publicationGateRemaining(),
+            0,
+            "clearing pendingLeaseDeadline on .writeFailed retry must prevent overlapping expansions from stalling"
+        )
+
+        // An overlapping expansion during the retry window must inherit user-prior instead of snapshotting the cleared board.
+        let secondTicket = try XCTUnwrap(broker.publishPayload(
+            on: board,
+            representations: [(.string, Data("second-expansion".utf8))]
+        ))
+        XCTAssertEqual(board.string(forType: .string), "second-expansion")
+
+        // Pump past the delayed retry to verify the superseded first restore does not clobber the second expansion.
+        let retrySettledAt = InputClock.monotonicNow() + InjectTiming.pasteboardRestoreRetryDelay + 0.05
+        while InputClock.monotonicNow() < retrySettledAt {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(board.string(forType: .string), "second-expansion")
+
+        broker.restore(secondTicket)
+        XCTAssertEqual(
+            board.string(forType: .string),
+            "user-prior",
+            "overlapping expansion must inherit the original user clipboard across the .writeFailed retry window"
+        )
+    }
 }
