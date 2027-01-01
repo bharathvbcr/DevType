@@ -617,7 +617,22 @@ public final class AppInjectionPolicyStore {
     /// (including `0` ms to opt out of pacing), then any built-in remote/VM preset, then the
     /// global default, and finally `0` ms for local apps.
     public func resolvedPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
-        if let backingRuleStore { return backingRuleStore.resolvedInjectionPolicy(for: bundleID) }
+        resolvedPolicy(for: bundleID, windowTitle: nil, browserURL: nil)
+    }
+
+    /// Context-aware overload resolving URL and window-title context rules when backed by `AppRuleStore`.
+    public func resolvedPolicy(
+        for bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?
+    ) -> ResolvedInjectionPolicy {
+        if let backingRuleStore {
+            return backingRuleStore.resolvedInjectionPolicy(
+                for: bundleID,
+                windowTitle: windowTitle,
+                browserURL: browserURL
+            )
+        }
         lock.lock()
         let global = document.globalPolicy
         let appPolicy: AppInjectionPolicy?

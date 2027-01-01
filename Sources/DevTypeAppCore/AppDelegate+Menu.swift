@@ -497,6 +497,10 @@ extension AppDelegate {
         let muteItem = item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:)))
         menu.addItem(muteItem)
         muteFrontmostMenuItem = muteItem
+        let muteContextItem = item(loc.s("menu.mute.context"), "macwindow.badge.minus", #selector(muteFrontmostContext(_:)))
+        muteContextItem.isHidden = true
+        menu.addItem(muteContextItem)
+        muteContextMenuItem = muteContextItem
         refreshMuteFrontmostMenuItem()
         menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
 
@@ -1168,6 +1172,7 @@ extension AppDelegate {
             muteItem.isEnabled = false
             muteItem.title = loc.s(isAllowlist ? "menu.allowlist.front" : "menu.mute.front")
             muteItem.image = DevTypeTheme.menuIcon(isAllowlist ? "checkmark.circle" : "speaker.slash")
+            refreshMuteContextMenuItem()
             return
         }
 
@@ -1188,6 +1193,154 @@ extension AppDelegate {
             muteItem.title = loc.s("menu.mute.front.named", target.displayName)
             muteItem.image = DevTypeTheme.menuIcon("speaker.slash")
         }
+        refreshMuteContextMenuItem()
+    }
+
+    enum ContextMuteTarget: Equatable {
+        case site(host: String)
+        case windowTitle(bundleID: String, title: String)
+
+        var displayLabel: String {
+            switch self {
+            case .site(let host):
+                return host
+            case .windowTitle(_, let title):
+                return title.count > 36 ? "\(title.prefix(35))…" : title
+            }
+        }
+    }
+
+    private static func extractedContextHost(from rawURL: String?) -> String? {
+        guard let trimmed = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        if let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return host.lowercased()
+        }
+        if !trimmed.contains("://"),
+           let host = URL(string: "https://\(trimmed)")?.host,
+           !host.isEmpty {
+            return host.lowercased()
+        }
+        return nil
+    }
+
+    func resolveMuteContextTarget() -> ContextMuteTarget? {
+        let context = frontmostContextProvider()
+        if let bundleID = context.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bundleID.isEmpty,
+           isOwnBundleIdentifier(bundleID) {
+            return nil
+        }
+        if let host = Self.extractedContextHost(from: context.browserURL) {
+            return .site(host: host)
+        }
+        if let rawTitle = context.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawTitle.isEmpty {
+            let targetBundleID: String? = {
+                if let bundleID = context.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !bundleID.isEmpty,
+                   !isOwnBundleIdentifier(bundleID) {
+                    return bundleID
+                }
+                return resolveMuteTargetApp()?.bundleID
+            }()
+            if let targetBundleID {
+                return .windowTitle(bundleID: targetBundleID, title: rawTitle)
+            }
+        }
+        return nil
+    }
+
+    private func matchingContextRule(for target: ContextMuteTarget) -> AppContextRule? {
+        appRuleStore.allContextRules().first { rule in
+            switch target {
+            case .site(let host):
+                return rule.bundleID == nil
+                    && rule.windowTitlePattern == nil
+                    && rule.urlPattern?.caseInsensitiveCompare(host) == .orderedSame
+            case .windowTitle(let bundleID, let title):
+                return rule.urlPattern == nil
+                    && rule.bundleID?.caseInsensitiveCompare(bundleID) == .orderedSame
+                    && rule.windowTitlePattern == title
+            }
+        }
+    }
+
+    func refreshMuteContextMenuItem() {
+        assertMainThread()
+        guard let item = muteContextMenuItem else { return }
+        guard let target = resolveMuteContextTarget() else {
+            item.isHidden = true
+            item.isEnabled = false
+            return
+        }
+        item.isHidden = false
+        item.isEnabled = true
+        let isMuted = matchingContextRule(for: target)?.rule.enabled == false
+        switch target {
+        case .site(let host):
+            item.title = loc.s(isMuted ? "menu.unmute.context.site" : "menu.mute.context.site", host)
+            item.image = DevTypeTheme.menuIcon(isMuted ? "speaker.wave.2" : "speaker.slash")
+        case .windowTitle:
+            item.title = loc.s(isMuted ? "menu.unmute.context.window" : "menu.mute.context.window", target.displayLabel)
+            item.image = DevTypeTheme.menuIcon(isMuted ? "speaker.wave.2" : "speaker.slash")
+        }
+    }
+
+    @objc func muteFrontmostContext(_ sender: Any?) {
+        guard let target = resolveMuteContextTarget() else {
+            muteToastPresenter(loc.s("toast.muteFrontmost.unavailable"), "exclamationmark.triangle")
+            refreshMuteContextMenuItem()
+            return
+        }
+        if var existing = matchingContextRule(for: target), !existing.rule.enabled {
+            let hasOtherOverrides = existing.rule.expansionPolicy != nil
+                || existing.rule.injectionPolicy != nil
+                || existing.rule.aiIntentProfile != nil
+                || existing.rule.aiActionOrderOverride != nil
+                || (existing.rule.styleLearningPolicy != nil && existing.rule.styleLearningPolicy != .inherit)
+                || existing.rule.styleToneHint != nil
+                || (existing.rule.aiEgressPolicy != nil && existing.rule.aiEgressPolicy != .inherit)
+            if hasOtherOverrides {
+                existing.rule.enabled = true
+                appRuleStore.upsertContextRule(existing)
+            } else {
+                appRuleStore.removeContextRule(id: existing.id)
+            }
+            muteToastPresenter(
+                loc.s("toast.contextUnmuted", target.displayLabel),
+                "speaker.wave.2.fill"
+            )
+        } else if var existing = matchingContextRule(for: target) {
+            existing.rule.enabled = false
+            appRuleStore.upsertContextRule(existing)
+            muteToastPresenter(
+                loc.s("toast.contextMuted", target.displayLabel),
+                "speaker.slash.fill"
+            )
+        } else {
+            let newRule: AppContextRule
+            switch target {
+            case .site(let host):
+                newRule = AppContextRule(urlPattern: host, rule: AppRule(enabled: false))
+            case .windowTitle(let bundleID, let title):
+                newRule = AppContextRule(
+                    bundleID: bundleID,
+                    windowTitlePattern: title,
+                    rule: AppRule(enabled: false)
+                )
+            }
+            appRuleStore.upsertContextRule(newRule)
+            muteToastPresenter(
+                loc.s("toast.contextMuted", target.displayLabel),
+                "speaker.slash.fill"
+            )
+        }
+        EventTapEngine.shared.refreshAppRuleContext(from: appRuleStore)
+        refreshMuteFrontmostMenuItem()
+        refreshStatusItemUI()
     }
 
     @objc func muteFrontmostApp(_ sender: Any?) {
@@ -1452,6 +1605,9 @@ extension AppDelegate: NSMenuItemValidation {
         }
         if menuItem.action == #selector(muteFrontmostApp(_:)) {
             return resolveMuteTargetApp() != nil
+        }
+        if menuItem.action == #selector(muteFrontmostContext(_:)) {
+            return resolveMuteContextTarget() != nil
         }
         return true
     }

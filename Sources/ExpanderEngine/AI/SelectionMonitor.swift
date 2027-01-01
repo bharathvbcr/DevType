@@ -184,7 +184,7 @@ public final class SelectionMonitor {
         public static let live = Environment(
             isSecureInputActive: { AXContextChecker.isSecureEventInputEnabledLive() },
             isOwnProcessFrontmost: { SelectionMonitor.isOwnProcessFrontmost() },
-            isMuted: { AppMuteStore.shared.isMuted($0) },
+            isMuted: { AppMuteStore.shared.isMutedInCurrentContext($0) },
             isTypedPathAllowed: { AIPreferences.isTypedPathAllowed(bundleID: $0) }
         )
 

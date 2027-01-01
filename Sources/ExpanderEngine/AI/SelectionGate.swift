@@ -293,7 +293,7 @@ public extension SelectionReader {
         cached: SelectionMonitor.CachedSelection?,
         cacheMaxAge: TimeInterval? = nil,
         now: Date = Date(),
-        isMuted: (String) -> Bool = { AppMuteStore.shared.isMuted($0) },
+        isMuted: (String) -> Bool = { AppMuteStore.shared.isMutedInCurrentContext($0) },
         isWeakAX: (String) -> Bool = { SelectionReader.isWeakAXApp(bundleID: $0) }
     ) -> Outcome {
         guard axTrusted else { return .failure(.accessibilityUntrusted) }

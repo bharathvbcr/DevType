@@ -69,12 +69,12 @@ extension SnippetImporter {
             self.applyGlobalMute = applyGlobalMute
         }
 
-        /// True when this rule can be toggled for global `AppMuteStore` muting on commit.
+        /// True when this rule can be toggled for global `AppRuleStore` muting on commit
+        /// (either a bundle-ID app mute or a window-title context rule).
         public var canApplyGlobalMute: Bool {
             disablesExpansion
                 && status == .resolved
-                && !resolvedBundleIDs.isEmpty
-                && filterTitleRegex == nil
+                && (!resolvedBundleIDs.isEmpty || !(filterTitleRegex?.isEmpty ?? true))
         }
 
         /// True when this rule requires or accepts interactive bundle-ID binding.

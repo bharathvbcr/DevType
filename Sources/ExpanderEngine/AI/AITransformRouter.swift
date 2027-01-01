@@ -92,6 +92,8 @@ public actor AITransformRouter: AITransformBackend {
     /// Names the page a browser is showing, so the built-in banking and medical site rule applies
     /// to every request without each caller having to pass the page along.
     private nonisolated let pageHostResolver: AISourcePageHostResolver
+    /// Finds the page and window a request comes from when a site or window rule sets an AI policy.
+    private nonisolated let sourceContextReader: AppSourceContextReader
 
     /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
     /// or Home sandbox) waits on a cold local availability probe before falling back while
@@ -136,6 +138,7 @@ public actor AITransformRouter: AITransformBackend {
         self.secretLedger = .shared
         self.appRuleStore = .shared
         self.pageHostResolver = .browser
+        self.sourceContextReader = .system
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: Self.defaultUnavailableCacheTTL,
             now: Date.init
@@ -166,7 +169,8 @@ public actor AITransformRouter: AITransformBackend {
         frontmostBundleIDProvider: @escaping @Sendable () -> String? = { nil },
         secretLedger: RecentSecretFingerprintLedger = .shared,
         appRuleStore: AppRuleStore = .shared,
-        pageHostResolver: AISourcePageHostResolver = .none
+        pageHostResolver: AISourcePageHostResolver = .none,
+        sourceContextReader: AppSourceContextReader = .none
     ) {
         self.appleBackend = appleBackend
         self.embeddedBackend = embeddedBackend
@@ -194,6 +198,7 @@ public actor AITransformRouter: AITransformBackend {
         self.secretLedger = secretLedger
         self.appRuleStore = appRuleStore
         self.pageHostResolver = pageHostResolver
+        self.sourceContextReader = sourceContextReader
         self.availabilityCache = LocalAvailabilityCache(
             unavailableTTL: unavailableCacheTTL,
             now: nowProvider
@@ -250,15 +255,37 @@ public actor AITransformRouter: AITransformBackend {
             }
         }
         if candidate == .cloud {
+            // With no app named, the caller asks about the setting itself, not about a window.
+            let source = appBundleID != nil && appRuleStore.hasAIEgressContextRules(for: appBundleID)
+                ? sourceContextReader.cached(appBundleID)
+                : AppSourceContext(windowTitle: "")
             let policy = appRuleStore.resolvedAIEgressPolicy(
                 for: appBundleID,
-                pageHost: pageHost ?? pageHostResolver.cached(appBundleID)
+                pageHost: pageHost ?? pageHostResolver.cached(appBundleID),
+                windowTitle: source.windowTitle,
+                browserURL: source.browserURL
             )
             if policy == .localOnly || policy == .blockAI {
                 return .onDevice
             }
         }
         return candidate
+    }
+
+    /// AI policy for text coming from `bundleID` right now. When a site or window rule sets one, the
+    /// page and title are looked up first; if they cannot be found the strictest rule that could
+    /// apply wins.
+    nonisolated func liveEgressPolicy(for bundleID: String?, pageHost: String? = nil) async -> AIEgressPolicy {
+        var source = AppSourceContext.unknown
+        if appRuleStore.hasAIEgressContextRules(for: bundleID) {
+            source = await sourceContextReader.liveContext(for: bundleID)
+        }
+        return appRuleStore.resolvedAIEgressPolicy(
+            for: bundleID,
+            pageHost: pageHost,
+            windowTitle: source.windowTitle,
+            browserURL: source.browserURL
+        )
     }
 
     /// Unloads resident embedded model weights immediately (e.g. after deleting a model).
@@ -1156,10 +1183,7 @@ public actor AITransformRouter: AITransformBackend {
             if pageHost == nil, mode == .cloudProvider, kind.requiresModel {
                 pageHost = await self.pageHostResolver.liveHost(for: effectiveBundleID)
             }
-            let egressPolicy = self.appRuleStore.resolvedAIEgressPolicy(
-                for: effectiveBundleID,
-                pageHost: pageHost
-            )
+            let egressPolicy = await self.liveEgressPolicy(for: effectiveBundleID, pageHost: pageHost)
             if egressPolicy == .blockAI {
                 DevTypeLog.store.info("[AI] pre-egress blocked reason=appPolicyBlocked")
                 once.complete(.failure(.egressBlocked(.appPolicyBlocked)))

@@ -6,6 +6,30 @@ import Foundation
 
 /// Deferred expand, AI transform and inject.
 extension EventTapEngine {
+    /// Page and title of `context`, looked up when a rule or URL-scoped snippet needs them. Blocks
+    /// for a bounded time, so it runs on `processingQueue`, never on the tap thread.
+    func resolveSourceContext(for context: FrontmostContext) -> AppSourceContext {
+        var source = context.sourceContext
+        if source.windowTitle == nil, context.isMuteUndetermined, let processID = context.processID, processID > 0 {
+            source.windowTitle = windowTitleReader(processID)
+        }
+        guard source.browserURL == nil,
+              BrowserURLBridge.resolutionStrategy(for: context.bundleID) != .unsupported else {
+            return source
+        }
+        var result = browserURLBridge.resolveBlocking(key: context.urlCacheKey, bundleID: context.bundleID)
+        if result == .permissionDenied, context.hasPendingURLAppRules {
+            // Automation was refused. An app rule can still be checked through Accessibility.
+            result = browserURLBridge.resolveBlocking(
+                key: context.urlCacheKey,
+                bundleID: context.bundleID,
+                mode: .nonPromptingAI
+            )
+        }
+        source.browserURL = result.resolvedURL
+        return source
+    }
+
     /// Off-callback expand: AX gates, macro resolve / fill-in, inject plan, then inject-owned lifetime.
     /// On refuse after swallow, reinjects the trigger key (InjectionPlanner contract).
     func performDeferredExpand(
@@ -45,25 +69,55 @@ extension EventTapEngine {
             ? [snippet]
             : [snippet] + additionalCandidates
 
+        var effectivePolicyOverride = expansionPolicyOverride
         if let pendingURLContext {
             trace.beginURLVerify()
-            let result = browserURLBridge.resolveBlocking(
-                key: pendingURLContext.urlCacheKey,
-                bundleID: pendingURLContext.bundleID
-            )
+            let source = resolveSourceContext(for: pendingURLContext)
             trace.endURLVerify()
-            let resolvedURL = result.resolvedURL
-            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+            let resolvedURL = source.browserURL
+            let pendingBundleID = pendingURLContext.bundleID
+            let pendingTitle = source.windowTitle
+            let rules = AppRuleState(bundleID: pendingBundleID, context: source, ruleStore: appRuleStore)
+            let resolvedMuted = rules.isMuted
+            effectivePolicyOverride = rules.expansionPolicyOverride
+            // A title read just now is not cached: nothing would tell us when it goes stale.
+            if let cacheKey = pendingURLContext.urlCacheKey,
+               source.windowTitle == pendingURLContext.sourceContext.windowTitle {
+                var muteChanged = false
                 contextLock.lock()
                 if _frontmostContext.urlCacheKey == cacheKey {
-                    _frontmostContext.browserURL = resolvedURL
+                    let previousMuted = _frontmostContext.isMuted
+                    if let resolvedURL {
+                        _frontmostContext.browserURL = resolvedURL
+                    }
+                    _frontmostContext.apply(rules)
+                    muteChanged = resolvedMuted != previousMuted
                 }
                 contextLock.unlock()
+                if muteChanged {
+                    notifyMutedContextChanged(resolvedMuted)
+                    if resolvedMuted {
+                        clearProactiveContextBuffer(reason: .muted)
+                    }
+                }
+            }
+            // Without the page or title, a rule that mutes this site or window may well apply.
+            if resolvedMuted || rules.isMuteUndetermined {
+                refuseAfterSwallow(
+                    reason: resolvedMuted
+                        ? "App rule mutes this site or window — expand aborted"
+                        : "Page or window title unknown, so an app rule could not be checked — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed,
+                    trace: trace
+                )
+                return
             }
             survivingCandidates = survivingCandidates.filter { candidate in
                 candidate.appliesTo(
-                    bundleID: pendingURLContext.bundleID,
-                    windowTitle: pendingURLContext.windowTitle,
+                    bundleID: pendingBundleID,
+                    windowTitle: pendingTitle,
                     browserURL: resolvedURL,
                     allowPendingURL: false
                 )
@@ -79,6 +133,8 @@ extension EventTapEngine {
                 return
             }
         }
+
+        let expansionPolicyOverride = effectivePolicyOverride
 
         // AX / AppKit / Secure Input must run on main (avoid off-main IPC flake + nested main.sync).
         // §8.3: this caller is off main, so it owns the focus-query retry — each attempt hops to
@@ -1003,6 +1059,7 @@ extension EventTapEngine {
                     triggerKeyword: "",
                     replacementText: text
                 )
+                let currentContext = self.externalFrontmostContext
                 let suspension = EventTapEngine.shared.suspendMatching(reason: "aiTransformInject")
                 self.pipeline.inject(
                     snippet: carrier,
@@ -1012,6 +1069,8 @@ extension EventTapEngine {
                     erasePlan: .empty,
                     preResolvedText: text,
                     secureClipboardPaste: true,
+                    windowTitle: currentContext.windowTitle,
+                    browserURL: currentContext.browserURL,
                     completion: { _ in
                         suspension.release()
                         completion?()
@@ -1199,6 +1258,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1222,6 +1282,8 @@ extension EventTapEngine {
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL,
             onDeliveryBudgetCommitted: { [weak self] budget in
                 self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
             },
@@ -1417,6 +1479,7 @@ extension EventTapEngine {
             )
         }
 
+        let currentContext = frontmostContext
         pipeline.inject(
             snippet: snippet,
             triggerLength: triggerUTF16Length,
@@ -1432,6 +1495,8 @@ extension EventTapEngine {
             trace: trace,
             deferredMacroRender: deferredRender,
             deferredClipboardReader: env.clipboardString,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL,
             onDeliveryBudgetCommitted: { [weak self] budget in
                 self?.extendTypeAheadDeadline(forDeliveryBudget: budget)
             },
@@ -1978,6 +2043,7 @@ extension EventTapEngine {
             }
         }
 
+        let currentContext = frontmostContext
         let suspension = suspendMatching(reason: "scriptMacroInject")
         pipeline.inject(
             snippet: snippet,
@@ -1997,7 +2063,9 @@ extension EventTapEngine {
             snippetLookup: lookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
-            trace: trace
+            trace: trace,
+            windowTitle: currentContext.windowTitle,
+            browserURL: currentContext.browserURL
         ) { [weak self] outcome in
             suspension.release()
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
