@@ -15,10 +15,12 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
 
     public let descriptor: CorrectionProviderDescriptor
     private let kind: AITransformKind
+    private let router: AITransformRouter
     private let fallback = DeterministicCorrector()
 
-    public init(kind: AITransformKind = .proofread) {
+    public init(kind: AITransformKind = .proofread, router: AITransformRouter = .shared) {
         self.kind = kind
+        self.router = router
         self.descriptor = CorrectionProviderDescriptor(
             id: Self.id(for: kind),
             displayName: "Apple Intelligence (\(kind.rawValue))",
@@ -50,39 +52,31 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
         guard AIPreferences.isEnabled, VoicePreferences.isProofreadBeforeInsertEnabled else {
             return .requiresConfiguration(.disabledInSettings)
         }
-        guard AITextTransformSupport.isRunningOnCompatibleOS else {
-            return .incompatible(reason: .modelNotFound)
-        }
 
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            guard await AITextTransformer.shared.isAvailable else {
-                return .temporarilyUnavailable(retryAfterSeconds: nil, reason: .modelNotFound)
-            }
+        switch await router.onDeviceAvailability() {
+        case .available:
             return .ready(ProviderEvidence(
                 providerID: descriptor.id,
                 modelVersion: descriptor.modelVersion,
                 probeTimestamp: Date(),
                 capabilities: ["appleIntelligence", kind.rawValue, "onDevicePrivate"]
             ))
+        case .unavailable(.unsupportedOS), .unavailable(.buildLacksFoundationModels), .unavailable(.deviceNotEligible):
+            return .incompatible(reason: .modelNotFound)
+        case .unavailable:
+            return .temporarilyUnavailable(retryAfterSeconds: nil, reason: .modelNotFound)
         }
-        #endif
-        return .incompatible(reason: .modelNotFound)
     }
 
     public func correct(_ request: CorrectionRequest) async throws -> CorrectionCandidate {
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            if let text = await transform(request) {
-                return CorrectionCandidate(
-                    text: text,
-                    providerID: descriptor.id,
-                    modelVersion: descriptor.modelVersion,
-                    promptVersion: kind.rawValue
-                )
-            }
+        if let text = await transform(request) {
+            return CorrectionCandidate(
+                text: text,
+                providerID: descriptor.id,
+                modelVersion: descriptor.modelVersion,
+                promptVersion: kind.rawValue
+            )
         }
-        #endif
         // Unavailable, declined, or over deadline. Deterministic rules still run, so the
         // user gets punctuation and capitalisation rather than a raw transcript.
         return try await fallback.correct(request)
@@ -92,11 +86,16 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
 
     // MARK: - Transform
 
-    #if canImport(FoundationModels)
-    @available(macOS 26.0, *)
     private func transform(_ request: CorrectionRequest) async -> String? {
         let budget = request.deadline.timeIntervalSinceNow
         guard budget > 0.2 else { return nil }
+
+        let instructions = CorrectionPromptBuilder.systemPrompt(
+            policy: request.policy,
+            protectedSpans: request.protectedSpans,
+            locale: request.locale,
+            dictationLanguage: request.dictationLanguage
+        )
 
         // Dictation can exceed the on-device context window, so the same chunking the
         // Foundation Models corrector uses applies here — a long dictation must not lose
@@ -104,12 +103,7 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
         let chunks = FoundationLanguageModelCorrector.chunk(
             request.rawTranscript,
             budgetTokens: FoundationLanguageModelCorrector.inputTokenBudget(
-                instructions: CorrectionPromptBuilder.systemPrompt(
-                    policy: request.policy,
-                    protectedSpans: request.protectedSpans,
-                    locale: request.locale,
-                    dictationLanguage: request.dictationLanguage
-                )
+                instructions: instructions
             )
         )
 
@@ -124,7 +118,7 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
             let spans = chunks.count == 1
                 ? request.protectedSpans
                 : CorrectionPromptBuilder.spans(request.protectedSpans, mentionedIn: chunk)
-            let result = await AITextTransformer.shared.transform(
+            let result = await router.transform(
                 kind: kind,
                 input: chunk,
                 customInstructions: CorrectionPromptBuilder.systemPrompt(
@@ -132,11 +126,16 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                     protectedSpans: spans,
                     locale: request.locale,
                     dictationLanguage: request.dictationLanguage
-                )
+                ),
+                bundleID: request.targetBundleID,
+                // The descriptor promises `.onDeviceOnly`, and that is what lets this corrector
+                // into a session. The router enforces it at dispatch, so changing the provider
+                // to a cloud one mid-dictation cannot send the transcript there.
+                requiresOnDevice: true
             )
             switch result {
             case .success(let output):
-                // `.preserve`, deliberately: this output came from `AITextTransformer`,
+                // `.preserve`, deliberately: this output came from `AITransformRouter`,
                 // which already applied `kind.markdownPolicy` to it. A second pass under a
                 // different policy would both override that kind's contract and be the one
                 // place where the stripper runs twice over the same text — which is exactly
@@ -151,6 +150,12 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                     output: cleaned, chunk: chunk, spans: request.protectedSpans
                 )
                 corrected.append(isUsable ? cleaned : chunk)
+            case .failure(.egressBlocked(let reason)):
+                DevTypeLog.voice.info("[Voice] \(self.kind.rawValue) pass blocked by policy: \(reason.rawValue)")
+                return nil
+            case .failure(.unavailable(let reason)):
+                DevTypeLog.voice.info("[Voice] \(self.kind.rawValue) pass unavailable: \(String(describing: reason))")
+                return nil
             case .failure(let error):
                 DevTypeLog.voice.info("[Voice] \(self.kind.rawValue) pass declined: \(error.localizedDescription)")
                 corrected.append(chunk)   // this chunk stays as spoken
@@ -161,5 +166,4 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.isEmpty ? nil : joined
     }
-    #endif
 }

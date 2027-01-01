@@ -291,7 +291,7 @@ final class SourceContractTests: XCTestCase {
             controller.range(of: "let destination = lock.withLock { sessionSourceApp }"),
             "the dictation's own target app must be captured for the transform"
         )
-        let transform = try XCTUnwrap(controller.range(of: "AITextTransformer.shared.transform("))
+        let transform = try XCTUnwrap(controller.range(of: "AITransformRouter.shared"))
         XCTAssertTrue(
             capture.upperBound <= transform.lowerBound,
             "Reading the destination after the transform completes reads a focus that may have moved"

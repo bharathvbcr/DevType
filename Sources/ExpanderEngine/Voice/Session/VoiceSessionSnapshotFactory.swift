@@ -158,19 +158,27 @@ public enum VoiceSessionSnapshotFactory {
     ) -> CorrectionProviderPlan {
         // Proofread-before-insert replaces the correction stage for every engine, including
         // Gemini: the user asked for their words to be proofread, and which recognizer
-        // produced them does not change that. The registry probes it and falls back on its
-        // own if Apple Intelligence is unavailable.
-        if VoicePreferences.isProofreadBeforeInsertEnabled, #available(macOS 26.0, *) {
+        // produced them does not change that. The engine's ordinary correctors stay behind it,
+        // so turning the mode on where no on-device model is ready loses nothing.
+        let enginePlan = engineCorrectionProviderPlan(for: engine)
+        if VoicePreferences.isProofreadBeforeInsertEnabled {
             return CorrectionProviderPlan(
                 preferred: descriptor(
                     id: ProviderID.proofreadCorrector,
                     name: "Apple Intelligence (proofread)",
                     route: .onDeviceOnly
                 ),
-                fallbackIDs: []
+                // The deterministic corrector is the registry's own final floor.
+                fallbackIDs: ([enginePlan.preferred.id] + enginePlan.fallbackIDs)
+                    .filter { $0 != ProviderID.deterministicCorrector }
             )
         }
+        return enginePlan
+    }
 
+    private static func engineCorrectionProviderPlan(
+        for engine: TranscriptionEngine
+    ) -> CorrectionProviderPlan {
         switch engine {
         case .gemini:
             // Gemini punctuates and formats during transcription; a second correction
