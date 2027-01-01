@@ -79,6 +79,36 @@ final class VoiceDictationLifecycleTests: XCTestCase {
         XCTAssertEqual(lifecycle.toggle(), .ignore)
     }
 
+    func testMarkFinishingBlocksStopAndToggleWhileKeepingCancelActive() {
+        var lifecycle = VoiceDictationLifecycle()
+
+        XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 1))
+        XCTAssertEqual(lifecycle.beginCoordinatorStart(attempt: 1)?.rawValue, 1)
+        XCTAssertTrue(lifecycle.coordinatorDidStart(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .active(attempt: 1))
+
+        XCTAssertFalse(lifecycle.markFinishing(attempt: 2))
+        XCTAssertEqual(lifecycle.phase, .active(attempt: 1))
+
+        XCTAssertTrue(lifecycle.markFinishing(attempt: 1))
+        XCTAssertEqual(lifecycle.phase, .finishing(attempt: 1))
+        XCTAssertFalse(lifecycle.markFinishing(attempt: 1))
+
+        XCTAssertEqual(lifecycle.toggle(), .ignore)
+        XCTAssertEqual(lifecycle.requestStop(), .alreadyFinishing(attempt: 1))
+        XCTAssertEqual(lifecycle.requestCancel(), .stop(attempt: 1))
+
+        lifecycle.finishCurrentSession()
+
+        XCTAssertEqual(lifecycle.toggle(), .begin(attempt: 2))
+        XCTAssertEqual(lifecycle.beginCoordinatorStart(attempt: 2)?.rawValue, 2)
+        XCTAssertTrue(lifecycle.markFinishing(attempt: 2))
+        XCTAssertEqual(lifecycle.phase, .finishing(attempt: 2))
+        XCTAssertEqual(lifecycle.toggle(), .ignore)
+        XCTAssertEqual(lifecycle.requestStop(), .alreadyFinishing(attempt: 2))
+        XCTAssertEqual(lifecycle.requestCancel(), .stop(attempt: 2))
+    }
+
     func testTerminalCompletionReleasesSingleFlightForANewerGeneration() {
         var lifecycle = VoiceDictationLifecycle()
 

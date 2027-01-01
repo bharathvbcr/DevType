@@ -158,6 +158,18 @@ public enum VoiceSessionReducer {
             commands.append(.notifyHUD(phase: .finalizingAudio))
             commands.append(.persistManifest(phase: .finalizingAudio))
 
+        // Automatic capture stops (duration limit or input interruption) can transition
+        // to post-capture phases before a user's stop gesture arrives; absorb late
+        // `.stopCapture` events without faulting the in-flight session.
+        case (.finalizingAudio, .stopCapture),
+             (.recognizing, .stopCapture),
+             (.validatingRaw, .stopCapture),
+             (.correcting, .stopCapture),
+             (.validatingCorrection, .stopCapture),
+             (.readyForDelivery, .stopCapture),
+             (.delivering, .stopCapture):
+            return .success(commands)
+
         // Finalizing Audio -> Recognizing
         case (.finalizingAudio, .audioFinalized(let artifact)):
             // The one owner of "an artifact worth recognizing". An artifact with no frames, no

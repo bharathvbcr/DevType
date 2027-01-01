@@ -161,6 +161,18 @@ struct VoiceDictationLifecycle {
         return true
     }
 
+    /// Transitions an active or starting attempt into `.finishing` when capture ends
+    /// automatically, preventing late stop/toggle gestures from re-dispatching stop while
+    /// keeping explicit cancellation active.
+    @discardableResult
+    mutating func markFinishing(attempt: Attempt) -> Bool {
+        guard phase == .starting(attempt: attempt) || phase == .active(attempt: attempt) else {
+            return false
+        }
+        phase = .finishing(attempt: attempt)
+        return true
+    }
+
     /// Ends only the matching attempt. A late permission result or start failure from an older
     /// generation cannot clear a newer session.
     @discardableResult
@@ -1503,6 +1515,9 @@ public final class VoiceDictationController: @unchecked Sendable {
             switch phase {
             case .capturing(let mode):
                 activeDictationMode = mode
+            case .finalizingAudio, .recognizing, .validatingRaw, .correcting, .validatingCorrection,
+                 .readyForDelivery, .delivering:
+                _ = lifecycle.markFinishing(attempt: attempt)
             case .completed, .failed, .cancelled, .recoverable:
                 _ = lifecycle.finish(attempt: attempt)
                 if coordinatorStartTask?.attempt == attempt {

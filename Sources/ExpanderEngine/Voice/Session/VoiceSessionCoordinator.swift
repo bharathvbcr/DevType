@@ -827,6 +827,7 @@ public actor VoiceSessionCoordinator {
         let pendingCaptureStart = captureStartTask
         await pendingCaptureStart?.value
         guard let state = activeState, taskBag != nil else { return false }
+        guard case .capturing(.hold) = state.phase else { return false }
         let generation = state.snapshot.generation
         return processEvent(.lockInHandsFree, generation: generation)
     }
