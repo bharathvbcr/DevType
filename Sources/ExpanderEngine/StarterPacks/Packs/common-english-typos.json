@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 3,
+  "groups": [
+    {
+      "name": "Common English Typos",
+      "enabled": true,
+      "symbol": "textformat.abc.dottedunderline",
+      "colorHex": "#3478F6",
+      "starterPackID": "starter.english-typos",
+      "includeApps": [],
+      "excludeApps": [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "net.kovidgoyal.kitty",
+        "io.alacritty",
+        "dev.warp.warp-stable",
+        "com.apple.dt.Xcode",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",
+        "dev.zed.Zed"
+      ],
+      "snippets": [
+        { "title": "teh → the", "triggerKeyword": "teh", "replacementText": "the", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "recieve → receive", "triggerKeyword": "recieve", "replacementText": "receive", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "seperate → separate", "triggerKeyword": "seperate", "replacementText": "separate", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "occured → occurred", "triggerKeyword": "occured", "replacementText": "occurred", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "definately → definitely", "triggerKeyword": "definately", "replacementText": "definitely", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "accomodate → accommodate", "triggerKeyword": "accomodate", "replacementText": "accommodate", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "acheive → achieve", "triggerKeyword": "acheive", "replacementText": "achieve", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "beleive → believe", "triggerKeyword": "beleive", "replacementText": "believe", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "calender → calendar", "triggerKeyword": "calender", "replacementText": "calendar", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "commitee → committee", "triggerKeyword": "commitee", "replacementText": "committee", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "concious → conscious", "triggerKeyword": "concious", "replacementText": "conscious", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "enviroment → environment", "triggerKeyword": "enviroment", "replacementText": "environment", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "existance → existence", "triggerKeyword": "existance", "replacementText": "existence", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "goverment → government", "triggerKeyword": "goverment", "replacementText": "government", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "independant → independent", "triggerKeyword": "independant", "replacementText": "independent", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "knowlege → knowledge", "triggerKeyword": "knowlege", "replacementText": "knowledge", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "liason → liaison", "triggerKeyword": "liason", "replacementText": "liaison", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "millenium → millennium", "triggerKeyword": "millenium", "replacementText": "millennium", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "neccessary → necessary", "triggerKeyword": "neccessary", "replacementText": "necessary", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "occassion → occasion", "triggerKeyword": "occassion", "replacementText": "occasion", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "persistant → persistent", "triggerKeyword": "persistant", "replacementText": "persistent", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "posession → possession", "triggerKeyword": "posession", "replacementText": "possession", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "priviledge → privilege", "triggerKeyword": "priviledge", "replacementText": "privilege", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "publically → publicly", "triggerKeyword": "publically", "replacementText": "publicly", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "recomend → recommend", "triggerKeyword": "recomend", "replacementText": "recommend", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "refered → referred", "triggerKeyword": "refered", "replacementText": "referred", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "relavant → relevant", "triggerKeyword": "relavant", "replacementText": "relevant", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "succesful → successful", "triggerKeyword": "succesful", "replacementText": "successful", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "tommorow → tomorrow", "triggerKeyword": "tommorow", "replacementText": "tomorrow", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true },
+        { "title": "untill → until", "triggerKeyword": "untill", "replacementText": "until", "isCaseSensitive": false, "propagateCase": true, "requireWordBoundary": true, "delimiterModeOverride": "keepDelimiter", "isPlainText": true, "enabled": true }
+      ]
+    }
+  ]
+}

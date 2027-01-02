@@ -152,7 +152,8 @@ let package = Package(
             // UI string tables, one .strings file per table under <lang>.lproj. Loaded explicitly per
             // language by LocalizationTables; Scripts/package-app.sh ships the resulting bundle.
             resources: [
-                .process("Localization/Resources")
+                .process("Localization/Resources"),
+                .copy("StarterPacks/Packs")
             ],
             linkerSettings: [
                 .linkedFramework("Accelerate"),

@@ -5,7 +5,7 @@ final class SnippetTemplateKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Sheet listing AI + general snippet templates. Selecting a row opens the editor pre-filled.
+/// Sheet listing AI + general snippet templates and curated opt-in starter packs.
 enum SnippetTemplatePanel {
     /// Sized once here so the panel and the size lock can never disagree.
     static let panelSize = NSSize(width: 420, height: 480)
@@ -17,6 +17,8 @@ enum SnippetTemplatePanel {
     static func present(
         from hostWindow: NSWindow?,
         loc: LocalizationManager = .shared,
+        store: SnippetStore = .shared,
+        onStarterPackChanged: (() -> Void)? = nil,
         onPick: @escaping (SnippetTemplate) -> Void
     ) {
         if presenter.isOpen { return }
@@ -39,6 +41,8 @@ enum SnippetTemplatePanel {
 
         let controller = SnippetTemplateController(
             loc: loc,
+            store: store,
+            onStarterPackChanged: onStarterPackChanged,
             onFinish: { template in
                 presenter.dismiss {
                     if let template {
@@ -71,27 +75,56 @@ enum SnippetTemplatePanel {
 // MARK: - Controller
 
 final class SnippetTemplateController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    enum Mode: Int {
+        case templates = 0
+        case starterPacks = 1
+    }
+
     private enum Row {
         case header(String)
         case template(SnippetTemplate)
+        case starterPack(StarterPackTemplate)
     }
 
     private let loc: LocalizationManager
+    private let store: SnippetStore
+    private let onStarterPackChanged: (() -> Void)?
     private let onFinish: (SnippetTemplate?) -> Void
-    private let rows: [Row]
+    private let templateRows: [Row]
+    private let starterPackRows: [Row]
+    private var mode: Mode = .templates
+    private var rows: [Row] {
+        mode == .templates ? templateRows : starterPackRows
+    }
+
     let tableView = NSTableView()
+    private var modeControl: NSSegmentedControl?
+    private var hintLabel: NSTextField?
+    private var uninstallButton: CapsuleButton?
     private var cancelButton: CapsuleButton?
     private var useButton: CapsuleButton?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
-    init(loc: LocalizationManager, onFinish: @escaping (SnippetTemplate?) -> Void) {
+    var modeControlForTesting: NSSegmentedControl? { modeControl }
+    var uninstallButtonForTesting: NSButton? { uninstallButton }
+    var useButtonForTesting: NSButton? { useButton }
+
+    init(
+        loc: LocalizationManager,
+        store: SnippetStore = .shared,
+        onStarterPackChanged: (() -> Void)? = nil,
+        onFinish: @escaping (SnippetTemplate?) -> Void
+    ) {
         self.loc = loc
+        self.store = store
+        self.onStarterPackChanged = onStarterPackChanged
         self.onFinish = onFinish
         var built: [Row] = [.header(loc.s("manager.template.section.ai"))]
         built += SnippetTemplateCatalog.aiTemplates.map { .template($0) }
         built.append(.header(loc.s("manager.template.section.general")))
         built += SnippetTemplateCatalog.generalTemplates.map { .template($0) }
-        self.rows = built
+        self.templateRows = built
+        self.starterPackRows = SnippetTemplateCatalog.starterPacks.map { .starterPack($0) }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -120,6 +153,20 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
+        let segmented = NSSegmentedControl(
+            labels: [
+                loc.s("manager.template.tab.templates"),
+                loc.s("manager.template.tab.starterPacks")
+            ],
+            trackingMode: .selectOne,
+            target: self,
+            action: #selector(modeChanged(_:))
+        )
+        segmented.selectedSegment = Mode.templates.rawValue
+        segmented.segmentStyle = .rounded
+        segmented.translatesAutoresizingMaskIntoConstraints = false
+        modeControl = segmented
+
         let subtitle = DevTypeTheme.makeLabel(
             loc.s("manager.template.subtitle"),
             style: .caption2,
@@ -135,6 +182,7 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
             wrapping: true
         )
         aiHint.translatesAutoresizingMaskIntoConstraints = false
+        hintLabel = aiHint
 
         tableView.headerView = nil
         tableView.dtBindRowHeight(base: 36)
@@ -162,6 +210,16 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
         scroll.drawsBackground = false
         scroll.documentView = tableView
 
+        let uninstall = CapsuleButton(
+            title: loc.s("manager.starterPack.uninstall"),
+            symbol: "trash",
+            style: .destructive,
+            target: self,
+            action: #selector(uninstallSelectedStarterPack)
+        )
+        uninstall.isHidden = true
+        uninstallButton = uninstall
+
         let cancel = CapsuleButton(
             title: loc.s("common.cancel"),
             symbol: nil,
@@ -178,13 +236,14 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
             action: #selector(useSelected)
         )
         useButton = use
-        let buttons = NSStackView(views: [cancel, use])
+        let buttons = NSStackView(views: [uninstall, cancel, use])
         buttons.orientation = .horizontal
         buttons.spacing = 10
         buttons.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(badge)
         root.addSubview(title)
+        root.addSubview(segmented)
         root.addSubview(subtitle)
         root.addSubview(aiHint)
         root.addSubview(scroll)
@@ -198,9 +257,13 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
             title.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             title.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
 
+            segmented.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            segmented.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            segmented.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
+
             subtitle.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             subtitle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            subtitle.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
+            subtitle.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 10),
 
             aiHint.leadingAnchor.constraint(equalTo: subtitle.leadingAnchor),
             aiHint.trailingAnchor.constraint(equalTo: subtitle.trailingAnchor),
@@ -215,21 +278,89 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
             buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
 
-        // Select first template row (skip AI header).
-        if let first = rows.firstIndex(where: {
-            if case .template = $0 { return true }
-            return false
-        }) {
-            tableView.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
-        }
+        selectFirstSelectableRow()
+        updateActionButtons()
 
         view = glass
         rebuildKeyViewLoop()
     }
 
+    func selectModeForTesting(_ newMode: Mode) {
+        modeControl?.selectedSegment = newMode.rawValue
+        switchMode(to: newMode)
+    }
+
+    @objc private func modeChanged(_ sender: NSSegmentedControl) {
+        let newMode = Mode(rawValue: sender.selectedSegment) ?? .templates
+        switchMode(to: newMode)
+    }
+
+    private func switchMode(to newMode: Mode) {
+        guard mode != newMode else { return }
+        mode = newMode
+        hintLabel?.stringValue = mode == .templates
+            ? loc.s("manager.template.ai.hint")
+            : loc.s("manager.starterPack.hint")
+        tableView.reloadData()
+        selectFirstSelectableRow()
+        updateActionButtons()
+        rebuildKeyViewLoop()
+    }
+
+    private func selectFirstSelectableRow() {
+        if let first = rows.firstIndex(where: {
+            switch $0 {
+            case .header: return false
+            case .template, .starterPack: return true
+            }
+        }) {
+            tableView.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
+        }
+    }
+
+    private func selectedStarterPack() -> StarterPackTemplate? {
+        let row = tableView.selectedRow
+        guard row >= 0, row < rows.count, case .starterPack(let pack) = rows[row] else {
+            return nil
+        }
+        return pack
+    }
+
+    private func updateActionButtons() {
+        switch mode {
+        case .templates:
+            useButton?.title = loc.s("manager.template.use")
+            uninstallButton?.isHidden = true
+        case .starterPacks:
+            guard let pack = selectedStarterPack() else {
+                useButton?.title = loc.s("manager.starterPack.install")
+                uninstallButton?.isHidden = true
+                return
+            }
+            if let group = store.installedStarterPackGroup(id: pack.id) {
+                useButton?.title = group.enabled
+                    ? loc.s("manager.starterPack.update")
+                    : loc.s("manager.starterPack.enable")
+                uninstallButton?.isHidden = false
+            } else {
+                useButton?.title = loc.s("manager.starterPack.install")
+                uninstallButton?.isHidden = true
+            }
+        }
+    }
+
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        let footerSection: [NSView] = [cancelButton, useButton].compactMap { $0 }
+        var footerSection: [NSView] = []
+        if let uninstallButton, !uninstallButton.isHidden {
+            footerSection.append(uninstallButton)
+        }
+        if let cancelButton {
+            footerSection.append(cancelButton)
+        }
+        if let useButton {
+            footerSection.append(useButton)
+        }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
@@ -253,13 +384,62 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
 
     @objc private func useSelected() {
         let row = tableView.selectedRow
-        guard row >= 0, row < rows.count, case .template(let template) = rows[row] else { return }
-        onFinish(template)
+        guard row >= 0, row < rows.count else { return }
+        switch rows[row] {
+        case .header:
+            return
+        case .template(let template):
+            onFinish(template)
+        case .starterPack(let pack):
+            performStarterPackPrimaryAction(for: pack, selectedRow: row)
+        }
+    }
+
+    private func performStarterPackPrimaryAction(for pack: StarterPackTemplate, selectedRow: Int) {
+        if let installed = store.installedStarterPackGroup(id: pack.id), !installed.enabled {
+            _ = store.setStarterPackEnabled(true, packID: pack.id)
+        } else {
+            do {
+                _ = try store.installStarterPack(pack.descriptor, mode: .merge)
+            } catch {
+                DevTypeAlert.warn(
+                    title: loc.s("manager.starterPack.error.title"),
+                    message: error.localizedDescription,
+                    window: view.window
+                )
+                return
+            }
+        }
+        tableView.reloadData()
+        if selectedRow >= 0, selectedRow < rows.count {
+            tableView.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+        }
+        updateActionButtons()
+        rebuildKeyViewLoop()
+        onStarterPackChanged?()
+    }
+
+    @objc private func uninstallSelectedStarterPack() {
+        let selectedRow = tableView.selectedRow
+        guard let pack = selectedStarterPack() else { return }
+        _ = store.uninstallStarterPack(id: pack.id)
+        tableView.reloadData()
+        if selectedRow >= 0, selectedRow < rows.count {
+            tableView.selectRowIndexes(IndexSet(integer: selectedRow), byExtendingSelection: false)
+        }
+        updateActionButtons()
+        rebuildKeyViewLoop()
+        onStarterPackChanged?()
     }
 
     // MARK: Table
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        updateActionButtons()
+        rebuildKeyViewLoop()
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         switch rows[row] {
@@ -289,6 +469,24 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
                 isAI: template.section == .ai
             )
             return cell
+
+        case .starterPack(let pack):
+            let cell = StarterPackRowView()
+            let installedGroup = store.installedStarterPackGroup(id: pack.id)
+            cell.configure(
+                title: pack.title(loc: loc),
+                description: pack.description(loc: loc),
+                countText: loc.s("manager.starterPack.count", pack.snippetCount),
+                previewText: pack.previewTriggers.joined(separator: "  ·  "),
+                symbol: pack.symbol,
+                statusText: installedGroup.map {
+                    $0.enabled
+                        ? loc.s("manager.starterPack.status.installed")
+                        : loc.s("manager.starterPack.status.disabled")
+                },
+                statusTint: installedGroup?.enabled == true ? DevTypeTheme.statusGreen : DevTypeTheme.statusGray
+            )
+            return cell
         }
     }
 
@@ -298,18 +496,113 @@ final class SnippetTemplateController: NSViewController, NSTableViewDataSource, 
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if case .template = rows[row] { return true }
-        return false
+        switch rows[row] {
+        case .header: return false
+        case .template, .starterPack: return true
+        }
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         let snapshot = ThemeEngine.currentSnapshot
-        if case .header = rows[row] { return snapshot.rowHeight(base: 26) }
-        return snapshot.rowHeight(base: 38)
+        switch rows[row] {
+        case .header: return snapshot.rowHeight(base: 26)
+        case .template: return snapshot.rowHeight(base: 38)
+        case .starterPack: return snapshot.rowHeight(base: 84)
+        }
     }
 }
 
-// MARK: - Row
+// MARK: - Rows
+
+private final class StarterPackRowView: NSTableCellView {
+    private let iconView = NSImageView()
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let countPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .micro, weight: .semibold)
+    private let statusPill = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, style: .micro, weight: .semibold)
+    private let descriptionLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
+    private let previewLabel = DevTypeTheme.makeLabel("", style: .micro, family: .monospaced, color: DevTypeTheme.textTertiary)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.lineBreakMode = .byTruncatingTail
+        descriptionLabel.translatesAutoresizingMaskIntoConstraints = false
+        descriptionLabel.maximumNumberOfLines = 2
+        descriptionLabel.lineBreakMode = .byTruncatingTail
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewLabel.lineBreakMode = .byTruncatingTail
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let headerRow = NSStackView(views: [iconView, titleLabel, spacer, statusPill, countPill])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentStack = NSStackView(views: [headerRow, descriptionLabel, previewLabel])
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 3
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+            iconView.heightAnchor.constraint(equalToConstant: 14),
+
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            descriptionLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            previewLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(
+        title: String,
+        description: String,
+        countText: String,
+        previewText: String,
+        symbol: String,
+        statusText: String?,
+        statusTint: NSColor
+    ) {
+        titleLabel.stringValue = title
+        descriptionLabel.stringValue = description
+        previewLabel.stringValue = previewText
+        countPill.update(text: countText, tint: DevTypeTheme.accent)
+        if let statusText {
+            statusPill.isHidden = false
+            statusPill.update(text: statusText, tint: statusTint)
+        } else {
+            statusPill.isHidden = true
+        }
+        iconView.image = DevTypeTheme.tintedSymbol(
+            symbol,
+            size: 13,
+            weight: .semibold,
+            color: DevTypeTheme.accent
+        )
+        let axSummary = [title, countText, statusText, description]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: axSummary
+            )
+        )
+    }
+}
 
 private final class TemplateRowView: NSTableCellView {
     private let iconView = NSImageView()

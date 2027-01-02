@@ -56,7 +56,7 @@ extension SnippetStore {
                 created.append(copy.name)
 
             case .replaceGroup:
-                if let idx = Self.importTargetIndex(named: group.name, in: current) {
+                if let idx = Self.importTargetIndex(for: group, in: current) {
                     added += group.snippets.count
                     var replacement = group
                     // Replacement keeps the local entity's identity; importing a vendor UUID
@@ -75,8 +75,15 @@ extension SnippetStore {
                 }
 
             case .merge:
-                if let idx = Self.importTargetIndex(named: group.name, in: current) {
+                if let idx = Self.importTargetIndex(for: group, in: current) {
                     let scopeChanged = Self.mergeGroupScopes(from: group, into: &current[idx])
+                    let starterPackStamped: Bool
+                    if current[idx].starterPackID == nil, let packID = group.starterPackID, !packID.isEmpty {
+                        current[idx].starterPackID = packID
+                        starterPackStamped = true
+                    } else {
+                        starterPackStamped = false
+                    }
                     let result = Self.mergeSnippets(
                         incoming: group.snippets,
                         into: current[idx].snippets,
@@ -86,8 +93,8 @@ extension SnippetStore {
                     added += result.added
                     changed += result.updated
                     unchanged += result.unchanged
-                    if result.added > 0 || result.updated > 0 || scopeChanged {
-                        updatedGroups.append(group.name)
+                    if result.added > 0 || result.updated > 0 || scopeChanged || starterPackStamped {
+                        updatedGroups.append(current[idx].name)
                     }
                 } else {
                     var copy = group
@@ -100,7 +107,7 @@ extension SnippetStore {
                 }
 
             case .skipConflicts:
-                if let idx = Self.importTargetIndex(named: group.name, in: current) {
+                if let idx = Self.importTargetIndex(for: group, in: current) {
                     let result = Self.mergeSnippets(
                         incoming: group.snippets,
                         into: current[idx].snippets,
@@ -110,7 +117,7 @@ extension SnippetStore {
                     added += result.added
                     unchanged += result.unchanged
                     if result.added > 0 {
-                        updatedGroups.append(group.name)
+                        updatedGroups.append(current[idx].name)
                     }
                 } else {
                     var copy = group
@@ -198,7 +205,7 @@ extension SnippetStore {
                 })
 
             case .replaceGroup:
-                if let index = importTargetIndex(named: group.name, in: projected) {
+                if let index = importTargetIndex(for: group, in: projected) {
                     var replacement = group
                     replacement.id = projected[index].id
                     projected[index] = replacement
@@ -215,7 +222,7 @@ extension SnippetStore {
                 })
 
             case .merge:
-                if let index = importTargetIndex(named: group.name, in: projected) {
+                if let index = importTargetIndex(for: group, in: projected) {
                     _ = mergeGroupScopes(from: group, into: &projected[index])
                     let merge = mergeSnippets(
                         incoming: group.snippets,
@@ -224,7 +231,7 @@ extension SnippetStore {
                     )
                     projected[index].snippets = merge.snippets
                     items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
-                        ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
+                        ImportPreview.Item(snippet: snippet, groupName: projected[index].name, status: status)
                     })
                 } else {
                     var copy = group
@@ -239,7 +246,7 @@ extension SnippetStore {
                 }
 
             case .skipConflicts:
-                if let index = importTargetIndex(named: group.name, in: projected) {
+                if let index = importTargetIndex(for: group, in: projected) {
                     let merge = mergeSnippets(
                         incoming: group.snippets,
                         into: projected[index].snippets,
@@ -247,7 +254,7 @@ extension SnippetStore {
                     )
                     projected[index].snippets = merge.snippets
                     items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
-                        ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
+                        ImportPreview.Item(snippet: snippet, groupName: projected[index].name, status: status)
                     })
                 } else {
                     var copy = group
@@ -271,8 +278,14 @@ extension SnippetStore {
         )
     }
 
-    private static func importTargetIndex(named name: String, in groups: [SnippetGroup]) -> Int? {
-        groups.firstIndex { $0.name == name && $0.id != SnippetDocument.secretGroupID }
+    private static func importTargetIndex(for group: SnippetGroup, in groups: [SnippetGroup]) -> Int? {
+        if let packID = group.starterPackID, !packID.isEmpty,
+           let byPackID = groups.firstIndex(where: {
+               $0.starterPackID == packID && $0.id != SnippetDocument.secretGroupID
+           }) {
+            return byPackID
+        }
+        return groups.firstIndex { $0.name == group.name && $0.id != SnippetDocument.secretGroupID }
     }
 
     private static func freshGroupID(excluding groups: [SnippetGroup]) -> UUID {
@@ -575,6 +588,63 @@ extension SnippetStore {
             // does not reference; never run a broad orphan sweep here.
             materialized.removeUnreferenced(from: loadGroups())
             return ((materialized.result, summary), imported.notify)
+        }
+    }
+
+    // MARK: - Starter Packs
+
+    /// Returns the installed `SnippetGroup` matching `packID`, if present.
+    public func installedStarterPackGroup(id packID: String) -> SnippetGroup? {
+        loadGroups().first { $0.starterPackID == packID }
+    }
+
+    /// Returns the set of `starterPackID` values currently installed in the library.
+    public func installedStarterPackIDs() -> Set<String> {
+        Set(loadGroups().compactMap(\.starterPackID))
+    }
+
+    /// Loads a curated starter pack through `DevTypeJSONImporter` and merges it into the library.
+    /// Re-installing updates the existing `starterPackID` group in place without duplicating groups
+    /// or snippets.
+    @discardableResult
+    public func installStarterPack(
+        _ descriptor: StarterPackDescriptor,
+        mode: ImportMode = .merge,
+        bundle: Bundle = .module
+    ) throws -> ImportSummary {
+        let groups = try StarterPackCatalog.loadGroups(for: descriptor, bundle: bundle)
+        return importGroups(groups, mode: mode)
+    }
+
+    /// Toggles the `enabled` state of an installed starter pack group.
+    @discardableResult
+    public func setStarterPackEnabled(_ enabled: Bool, packID: String) -> SaveOutcome {
+        withRMWLock {
+            var current = loadGroups()
+            guard let idx = current.firstIndex(where: { $0.starterPackID == packID }) else {
+                return (.saved, nil)
+            }
+            guard current[idx].enabled != enabled else {
+                return (.saved, nil)
+            }
+            current[idx].enabled = enabled
+            let commit = commitGroupsSerialized(current, safetyKind: nil, bypassLatch: false)
+            return (commit.write.outcome, commit.notify)
+        }
+    }
+
+    /// Cleanly removes the `SnippetGroup` installed for `packID`.
+    @discardableResult
+    public func uninstallStarterPack(id packID: String) -> SaveOutcome {
+        withRMWLock {
+            var current = loadGroups()
+            let before = current.count
+            current.removeAll { $0.starterPackID == packID }
+            guard current.count != before else {
+                return (.saved, nil)
+            }
+            let commit = commitGroupsSerialized(current, safetyKind: nil, bypassLatch: false)
+            return (commit.write.outcome, commit.notify)
         }
     }
 }

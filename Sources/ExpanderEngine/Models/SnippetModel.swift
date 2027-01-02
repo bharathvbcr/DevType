@@ -1101,6 +1101,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
     /// Composed inner-to-outer along the `SnippetGroupTree` ancestor chain.
     public var triggerSuffix: String
+    /// Optional curated starter-pack identifier (for example, `"starter.english-typos"`).
+    /// Backward-compatible via `decodeIfPresent` (defaults to `nil` for user-created groups).
+    public var starterPackID: String?
     /// Transient runtime metadata for groups originating from a mounted secondary folder.
     /// Never persisted to disk and excluded from `Equatable`/`Hashable`.
     public var mountOrigin: MountOrigin?
@@ -1137,7 +1140,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         parentID: UUID? = nil,
         includeInQuickSearch: Bool = true,
         triggerPrefix: String = "",
-        triggerSuffix: String = ""
+        triggerSuffix: String = "",
+        starterPackID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1161,6 +1165,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.includeInQuickSearch = includeInQuickSearch
         self.triggerPrefix = triggerPrefix
         self.triggerSuffix = triggerSuffix
+        self.starterPackID = starterPackID
         self.mountOrigin = nil
     }
 
@@ -1186,6 +1191,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
             && lhs.includeInQuickSearch == rhs.includeInQuickSearch
             && lhs.triggerPrefix == rhs.triggerPrefix
             && lhs.triggerSuffix == rhs.triggerSuffix
+            && lhs.starterPackID == rhs.starterPackID
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -1210,6 +1216,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         hasher.combine(includeInQuickSearch)
         hasher.combine(triggerPrefix)
         hasher.combine(triggerSuffix)
+        hasher.combine(starterPackID)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1218,6 +1225,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeWindowTitleRegexes, excludeWindowTitleRegexes
         case includeExecPatterns, excludeExecPatterns
         case expansionPolicy, caseMode, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
+        case starterPackID
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1264,6 +1272,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         if !triggerSuffix.isEmpty {
             try c.encode(triggerSuffix, forKey: .triggerSuffix)
         }
+        try c.encodeIfPresent(starterPackID, forKey: .starterPackID)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1290,6 +1299,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
         triggerPrefix = try c.decodeIfPresent(String.self, forKey: .triggerPrefix) ?? ""
         triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
+        starterPackID = try c.decodeIfPresent(String.self, forKey: .starterPackID)
         mountOrigin = nil
     }
 }

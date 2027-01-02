@@ -1001,3 +1001,13 @@
 "prefs.permissions.summary.triggersOff" = "Typed triggers are off until you allow Input Monitoring. The Command Palette and hotkeys still work.";
 "prefs.permissions.relaunch.detail" = "If DevType is already on in System Settings, relaunch DevType.";
 "prefs.voice.mic.test.help" = "Listens for 10 seconds. Speak after you press it. Nothing is recorded or saved.";
+"prefs.autocorrect.card" = "Auto-Correction";
+"prefs.autocorrect.doubleCapitals" = "Fix accidental double-initial capitals (THis → This)";
+"prefs.autocorrect.sentenceStart" = "Capitalize the first word of a new sentence";
+"prefs.autocorrect.hint" = "Opt-in rules run only when no snippet matches and never in Secure Input fields. Press Backspace right after a fix to undo it. Terminals and IDEs are excluded by default.";
+"prefs.autocorrect.excluded.title" = "Excluded apps (bundle IDs)";
+"prefs.autocorrect.excluded.placeholder" = "com.example.app";
+"prefs.autocorrect.excluded.add" = "Add";
+"prefs.autocorrect.excluded.reset" = "Reset Defaults";
+"prefs.autocorrect.excluded.remove.ax" = "Remove %@ from auto-correction exclusions";
+"prefs.autocorrect.excluded.empty" = "No custom exclusions. Terminals remain excluded automatically.";

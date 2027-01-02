@@ -996,3 +996,13 @@
 "prefs.permissions.summary.triggersOff" = "입력 모니터링을 허용하기 전까지는 트리거를 입력해도 작동하지 않습니다. 명령 팔레트와 단축키는 계속 사용할 수 있습니다.";
 "prefs.permissions.relaunch.detail" = "시스템 설정에서 DevType이 이미 켜져 있다면 DevType을 다시 실행하세요.";
 "prefs.voice.mic.test.help" = "10초 동안 듣습니다. 버튼을 누른 다음 말해 보세요. 녹음되거나 저장되지 않습니다.";
+"prefs.autocorrect.card" = "자동 수정";
+"prefs.autocorrect.doubleCapitals" = "앞 두 글자 대문자 오타 수정 (THis → This)";
+"prefs.autocorrect.sentenceStart" = "새 문장의 첫 단어 대문자화";
+"prefs.autocorrect.hint" = "선택형 규칙은 일치하는 스니펫이 없을 때만 동작하며 보안 입력란에서는 실행되지 않습니다. 수정 직후 Backspace 키를 누르면 원래대로 되돌릴 수 있습니다. 터미널과 IDE는 기본적으로 제외됩니다.";
+"prefs.autocorrect.excluded.title" = "제외할 앱 (번들 ID)";
+"prefs.autocorrect.excluded.placeholder" = "com.example.app";
+"prefs.autocorrect.excluded.add" = "추가";
+"prefs.autocorrect.excluded.reset" = "기본값 복원";
+"prefs.autocorrect.excluded.remove.ax" = "자동 수정 제외 목록에서 %@ 제거";
+"prefs.autocorrect.excluded.empty" = "제외된 앱이 없습니다. 터미널은 계속 자동으로 제외됩니다.";

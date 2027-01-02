@@ -1444,7 +1444,7 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func templatesTapped() {
-        SnippetTemplatePanel.present(from: view.window) { [weak self] template in
+        SnippetTemplatePanel.present(from: view.window, store: store) { [weak self] template in
             guard let self else { return }
             let draft = template.makeDraft(loc: self.loc)
             let groups = self.store.loadGroups()

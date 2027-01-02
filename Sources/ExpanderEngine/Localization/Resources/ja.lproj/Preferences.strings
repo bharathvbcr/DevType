@@ -996,3 +996,13 @@
 "prefs.permissions.summary.triggersOff" = "入力監視を許可するまで、トリガーを入力しても展開されません。コマンドパレットとホットキーは引き続き使えます。";
 "prefs.permissions.relaunch.detail" = "システム設定で DevType がすでにオンになっている場合は、DevType を再起動してください。";
 "prefs.voice.mic.test.help" = "10秒間、音を確認します。押してから話してください。録音も保存もされません。";
+"prefs.autocorrect.card" = "自動修正";
+"prefs.autocorrect.doubleCapitals" = "先頭2文字の大文字ミスを修正 (THis → This)";
+"prefs.autocorrect.sentenceStart" = "新しい文の先頭単語を大文字にする";
+"prefs.autocorrect.hint" = "オプトインのルールはスニペットに一致しない場合のみ動作し、セキュア入力欄では実行されません。修正直後に Backspace キーで元に戻せます。ターミナルと IDE は既定で除外されます。";
+"prefs.autocorrect.excluded.title" = "除外するアプリ (バンドル ID)";
+"prefs.autocorrect.excluded.placeholder" = "com.example.app";
+"prefs.autocorrect.excluded.add" = "追加";
+"prefs.autocorrect.excluded.reset" = "既定に戻す";
+"prefs.autocorrect.excluded.remove.ax" = "%@ を自動修正の除外リストから削除";
+"prefs.autocorrect.excluded.empty" = "除外アプリはありません。ターミナルは引き続き自動で除外されます。";

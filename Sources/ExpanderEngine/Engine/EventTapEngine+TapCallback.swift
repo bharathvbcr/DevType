@@ -579,7 +579,24 @@ extension EventTapEngine {
             scopeContext: scopeContext
         )
 
-        guard let match = matchResult else {
+        var resolvedMatch = matchResult
+        var isAutoCorrection = false
+        if resolvedMatch == nil,
+           keyAction != .deleteLast,
+           length > 0,
+           !context.isMuted,
+           snapshotState.autoCorrectionEvaluator.rules.isAnyRuleEnabled,
+           !liveSecureInputProbe(),
+           let correction = snapshotState.autoCorrectionEvaluator.evaluate(
+               characters: bufferCharacters,
+               bundleID: context.bundleID,
+               isTerminal: context.isTerminal
+           ) {
+            resolvedMatch = correction.makeSnippetMatch()
+            isAutoCorrection = true
+        }
+
+        guard let match = resolvedMatch else {
             // No match. If a shorter trigger is being held, this keystroke decides its fate:
             // either the user is still typing toward a longer trigger, or no longer trigger can
             // follow and the held one must fire now (with the characters typed meanwhile).
@@ -634,7 +651,8 @@ extension EventTapEngine {
         // may never expand would silently eat input.
         // `fieldText` is nil for physical-Hangul matches, where the trigger cannot be
         // reconstructed — never hold one, since the erase could not be verified later.
-        if let fieldText = match.fieldText,
+        if !isAutoCorrection,
+           let fieldText = match.fieldText,
            snapshotState.prefixIndex.isAmbiguous(
                trigger: fieldText,
                caseSensitive: match.snippet.isCaseSensitive,
@@ -768,7 +786,7 @@ extension EventTapEngine {
         let matchedTypedTrigger = match.fieldText
         let matchedCaptures = match.captures
         let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
-        let expansionPolicyOverride = context.expansionPolicyOverride
+        let expansionPolicyOverride = isAutoCorrection ? nil : context.expansionPolicyOverride
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
