@@ -981,6 +981,69 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertTrue(pane.speechControlBar.isHidden)
     }
 
+    func testPalettePreviewPaneGatesReadAloudOnSpeechRendererWhilePreservingVisualPreview() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(
+            backend: backend,
+            snippetLookup: { abbreviation in
+                switch abbreviation {
+                case "sig":
+                    return "Best regards from DevType"
+                case "silent":
+                    return "%shell:echo hi%"
+                default:
+                    return nil
+                }
+            }
+        )
+        let pane = PalettePreviewPaneView(frame: NSRect(x: 0, y: 0, width: 240, height: 320), speechController: controller)
+        let loc = LocalizationManager.shared
+
+        let nonSpokenCases: [(SnippetModel, String?)] = [
+            (SnippetModel(title: "Shell", triggerKeyword: ";sh", replacementText: "%shell:echo hi%"), "[shell]"),
+            (SnippetModel(title: "Script", triggerKeyword: ";sc", replacementText: "%script:run.sh%"), "[script]"),
+            (SnippetModel(title: "Mustache Cursor", triggerKeyword: ";mc", replacementText: "{{cursor}}"), "{{cursor}}"),
+            (SnippetModel(title: "Percent Cursor", triggerKeyword: ";pc", replacementText: "%|"), nil),
+            (SnippetModel(title: "Key", triggerKeyword: ";k", replacementText: "%key:return%"), nil),
+            (
+                SnippetModel(
+                    title: "Rule",
+                    triggerKeyword: ";hr",
+                    replacementText: "---",
+                    isPlainText: false,
+                    contentFormat: .markdown
+                ),
+                "---"
+            ),
+            (SnippetModel(title: "Silent Nested", triggerKeyword: ";sn", replacementText: "%snippet:silent%"), "[silent]"),
+            (SnippetModel(title: "Whitespace", triggerKeyword: ";ws", replacementText: "   \n\t  "), nil)
+        ]
+
+        for (snippet, expectedPreview) in nonSpokenCases {
+            let hit = SearchHit(snippet: snippet, groupID: UUID(), groupName: "General", score: 100)
+            pane.configure(for: .snippet(hit), loc: loc)
+            XCTAssertTrue(pane.speechControlBar.isHidden, "Expected speech bar hidden for \(snippet.title)")
+            XCTAssertFalse(pane.startSpeechPlaybackIfEligible(), "Expected playback refused for \(snippet.title)")
+            if let expectedPreview {
+                XCTAssertEqual(pane.displayedBodyText, expectedPreview, "Expected visual preview preserved for \(snippet.title)")
+            }
+        }
+        XCTAssertTrue(backend.spokenTexts.isEmpty)
+
+        // A nested snippet that resolves to speakable text keeps the bar visible and playable.
+        let nestedSpeakable = SnippetModel(title: "Nested Sig", triggerKeyword: ";ns", replacementText: "%snippet:sig%")
+        pane.configure(
+            for: .snippet(SearchHit(snippet: nestedSpeakable, groupID: UUID(), groupName: "General", score: 100)),
+            loc: loc
+        )
+        XCTAssertFalse(pane.speechControlBar.isHidden)
+        XCTAssertEqual(pane.displayedBodyText, "[sig]")
+        XCTAssertTrue(pane.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenTexts.count == 1 }
+        XCTAssertEqual(backend.spokenTexts.first, "Best regards from DevType")
+    }
+
     // MARK: - Surface 2: SnippetInspectorPaneController
 
     func testSnippetInspectorHighlightsReadOnlyPreviewWithoutTouchingEditableBodyAndHidesForSecrets() {
@@ -1066,6 +1129,82 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertFalse(spoken.contains("[clipboard]"))
         XCTAssertFalse(spoken.contains("[selection]"))
         XCTAssertEqual(inspector.baselineContext?.snippet.replacementText, "Saved body")
+    }
+
+    func testSnippetInspectorGatesReadAloudOnSpeechRendererAndLiveDraftMarkdown() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(
+            backend: backend,
+            snippetLookup: { abbreviation in
+                switch abbreviation {
+                case "sig":
+                    return "Best regards from DevType"
+                case "silent":
+                    return "%shell:echo hi%"
+                default:
+                    return nil
+                }
+            }
+        )
+        let inspector = SnippetInspectorPaneController(loc: .shared, speechController: controller)
+        _ = inspector.view
+
+        let nonSpokenCases: [(SnippetModel, String?)] = [
+            (SnippetModel(title: "Shell", triggerKeyword: ";sh", replacementText: "%shell:echo hi%"), "[shell]"),
+            (SnippetModel(title: "Script", triggerKeyword: ";sc", replacementText: "%script:run.sh%"), "[script]"),
+            (SnippetModel(title: "Mustache Cursor", triggerKeyword: ";mc", replacementText: "{{cursor}}"), "{{cursor}}"),
+            (SnippetModel(title: "Percent Cursor", triggerKeyword: ";pc", replacementText: "%|"), nil),
+            (SnippetModel(title: "Key", triggerKeyword: ";k", replacementText: "%key:return%"), nil),
+            (
+                SnippetModel(
+                    title: "Rule",
+                    triggerKeyword: ";hr",
+                    replacementText: "---",
+                    isPlainText: false,
+                    contentFormat: .markdown
+                ),
+                "---"
+            ),
+            (SnippetModel(title: "Silent Nested", triggerKeyword: ";sn", replacementText: "%snippet:silent%"), "[silent]"),
+            (SnippetModel(title: "Whitespace", triggerKeyword: ";ws", replacementText: "   \n\t  "), nil)
+        ]
+
+        for (snippet, expectedPreview) in nonSpokenCases {
+            inspector.display(.single(.init(snippet: snippet, groupName: "General", groupID: nil)))
+            XCTAssertTrue(inspector.speechControlBar.isHidden, "Expected speech bar hidden for \(snippet.title)")
+            XCTAssertFalse(inspector.startSpeechPlaybackIfEligible(), "Expected playback refused for \(snippet.title)")
+            if let expectedPreview {
+                XCTAssertEqual(inspector.macroPreviewText, expectedPreview, "Expected visual preview preserved for \(snippet.title)")
+            }
+        }
+        XCTAssertTrue(backend.spokenTexts.isEmpty)
+
+        // Toggling an unsaved Markdown draft between speakable text and formatting-only Markdown
+        // updates speech bar visibility live while preserving baseline isMarkdownFormatted.
+        let markdownSnippet = SnippetModel(
+            title: "Notes",
+            triggerKeyword: ";md",
+            replacementText: "**Hello** DevType",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        inspector.display(.single(.init(snippet: markdownSnippet, groupName: "General", groupID: nil)))
+        XCTAssertFalse(inspector.speechControlBar.isHidden)
+
+        inspector.bodyTextView.string = "---"
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+        XCTAssertTrue(inspector.speechControlBar.isHidden)
+        XCTAssertEqual(inspector.macroPreviewText, "---")
+        XCTAssertFalse(inspector.startSpeechPlaybackIfEligible())
+
+        inspector.bodyTextView.string = "%snippet:sig%"
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+        XCTAssertFalse(inspector.speechControlBar.isHidden)
+        XCTAssertEqual(inspector.macroPreviewText, "[sig]")
+        XCTAssertTrue(inspector.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenTexts.count == 1 }
+        XCTAssertEqual(backend.spokenTexts.first, "Best regards from DevType")
     }
 
     // MARK: - Surface 3: AIPreviewPanel

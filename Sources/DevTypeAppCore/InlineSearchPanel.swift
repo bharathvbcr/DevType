@@ -170,15 +170,15 @@ enum InlineSearchPanel {
         for snippet: SnippetModel,
         mode: Mode,
         isOutOfScope: Bool = false,
-        isSpeechEnabled: Bool = VoicePreferences.isSpeechSynthesisEnabled
+        isSpeechEnabled: Bool = VoicePreferences.isSpeechSynthesisEnabled,
+        speechController: VoiceSpeechController = .shared
     ) -> [SnippetAction] {
         let copyOnly = mode.copiesSelection || isOutOfScope
         if snippet.isSecret {
             return copyOnly ? [.copy] : [.expand, .copy]
         }
         let canReadAloud = isSpeechEnabled
-            && !snippet.isImageSnippet
-            && !snippet.isAITransformSnippet
+            && speechController.hasSpeakableText(for: snippet)
         if copyOnly {
             var actions: [SnippetAction] = [.copy]
             if canReadAloud {
@@ -1732,7 +1732,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         let actions = InlineSearchPanel.availableActions(
             for: snippet,
             mode: mode,
-            isOutOfScope: hit.isOutOfScope
+            isOutOfScope: hit.isOutOfScope,
+            speechController: speechController as? VoiceSpeechController ?? .shared
         )
         guard !actions.isEmpty else { return }
         let popoverMode: InlineSearchPanel.Mode = hit.isOutOfScope && !mode.copiesSelection ? .copy : mode
@@ -1789,7 +1790,8 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         guard InlineSearchPanel.availableActions(
             for: hit.snippet,
             mode: mode,
-            isOutOfScope: hit.isOutOfScope
+            isOutOfScope: hit.isOutOfScope,
+            speechController: speechController as? VoiceSpeechController ?? .shared
         ).contains(action) else { return }
         if action == .readAloud, isPreviewVisible {
             closeActionPopover(restoreFocus: true)

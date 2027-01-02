@@ -512,6 +512,15 @@ public final class VoiceSpeechController: @unchecked Sendable {
         startPlayback(selection: selection).startupTask
     }
 
+    /// Returns `true` when `snippet` is eligible for Read Aloud and renders to non-empty spoken text
+    /// through this controller's `SnippetSpeechRenderer` pipeline.
+    public func hasSpeakableText(for snippet: SnippetModel) -> Bool {
+        guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else {
+            return false
+        }
+        return !coordinator.renderedSpeechText(for: snippet).isEmpty
+    }
+
     /// Synchronously issues a `SpeechPlaybackHandle` for a local non-secret snippet body.
     @discardableResult
     public func startPlayback(

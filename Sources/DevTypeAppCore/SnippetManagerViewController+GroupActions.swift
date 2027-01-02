@@ -893,7 +893,7 @@ extension SnippetManagerViewController {
         let row = tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
         let snippet = snippets[row]
-        guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else { return }
+        guard VoiceSpeechController.shared.hasSpeakableText(for: snippet) else { return }
         if !inspectorCard.isHidden, inspectorController.inspectedSnippetID == snippet.id {
             _ = inspectorController.startSpeechPlaybackIfEligible()
         } else {
@@ -1006,9 +1006,7 @@ extension SnippetManagerViewController {
 
             items.append(edit)
             if VoiceSpeechController.shared.isSpeechSynthesisEnabled,
-               !snippet.isSecret,
-               !snippet.isImageSnippet,
-               !snippet.isAITransformSnippet {
+               VoiceSpeechController.shared.hasSpeakableText(for: snippet) {
                 let listen = NSMenuItem(
                     title: loc.s("manager.snippet.listen"),
                     action: #selector(listenToSelectedSnippet),

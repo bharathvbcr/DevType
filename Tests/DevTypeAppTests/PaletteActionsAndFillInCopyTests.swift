@@ -49,6 +49,100 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
         )
     }
 
+    func testNonSpokenSnippetsOmitReadAloudWhileSpeakableAndResolvedNestedSnippetsKeepIt() {
+        let coordinator = SpeechSynthesisCoordinator(
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            snippetLookup: { abbreviation in
+                switch abbreviation {
+                case "sig":
+                    return "Best regards from DevType"
+                case "silent":
+                    return "%shell:echo hi%"
+                default:
+                    return nil
+                }
+            },
+            isEnabledProvider: { true }
+        )
+        let controller = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil },
+            isEnabledProvider: { true },
+            activityPublisher: { _ in }
+        )
+
+        let nonSpokenSnippets = [
+            SnippetModel(title: "Shell", triggerKeyword: ";sh", replacementText: "%shell:echo hi%"),
+            SnippetModel(title: "Script", triggerKeyword: ";sc", replacementText: "%script:run.sh%"),
+            SnippetModel(title: "Mustache Cursor", triggerKeyword: ";mc", replacementText: "{{cursor}}"),
+            SnippetModel(title: "Percent Cursor", triggerKeyword: ";pc", replacementText: "%|"),
+            SnippetModel(title: "Key", triggerKeyword: ";k", replacementText: "%key:return%"),
+            SnippetModel(
+                title: "Rule",
+                triggerKeyword: ";hr",
+                replacementText: "---",
+                isPlainText: false,
+                contentFormat: .markdown
+            ),
+            SnippetModel(title: "Silent Nested", triggerKeyword: ";sn", replacementText: "%snippet:silent%"),
+            SnippetModel(title: "Whitespace", triggerKeyword: ";ws", replacementText: "   \n\t  ")
+        ]
+
+        for snippet in nonSpokenSnippets {
+            XCTAssertFalse(
+                controller.hasSpeakableText(for: snippet),
+                "Expected hasSpeakableText == false for \(snippet.title)"
+            )
+            XCTAssertFalse(
+                InlineSearchPanel.availableActions(
+                    for: snippet,
+                    mode: .insert,
+                    isSpeechEnabled: true,
+                    speechController: controller
+                ).contains(.readAloud),
+                "Expected .readAloud omitted in insert mode for \(snippet.title)"
+            )
+            XCTAssertFalse(
+                InlineSearchPanel.availableActions(
+                    for: snippet,
+                    mode: .copy,
+                    isSpeechEnabled: true,
+                    speechController: controller
+                ).contains(.readAloud),
+                "Expected .readAloud omitted in copy mode for \(snippet.title)"
+            )
+        }
+
+        let speakableMarkdown = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";md",
+            replacementText: "**Hello** DevType",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+        let resolvedNested = SnippetModel(
+            title: "Nested Sig",
+            triggerKeyword: ";ns",
+            replacementText: "%snippet:sig%"
+        )
+
+        for snippet in [speakableMarkdown, resolvedNested] {
+            XCTAssertTrue(
+                controller.hasSpeakableText(for: snippet),
+                "Expected hasSpeakableText == true for \(snippet.title)"
+            )
+            XCTAssertTrue(
+                InlineSearchPanel.availableActions(
+                    for: snippet,
+                    mode: .insert,
+                    isSpeechEnabled: true,
+                    speechController: controller
+                ).contains(.readAloud),
+                "Expected .readAloud present for \(snippet.title)"
+            )
+        }
+    }
+
     func testSecretSnippetNeverExposesEditDuplicateOrDelete() {
         let secret = SnippetModel(
             title: "API Key",
