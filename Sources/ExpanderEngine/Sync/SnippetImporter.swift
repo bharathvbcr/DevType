@@ -991,7 +991,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, an aText data folder or .atext file, a DevType or Raycast .json file, a .csv file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings) or .textexpander group file, an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, an aText data folder or .atext file, a DevType or Raycast .json file, a .csv, .tsv, or tab-delimited .txt file, an Alfred snippets folder or .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1308,6 +1308,8 @@ public enum SnippetImporter {
                 return .aText
             case "csv", "tsv":
                 return .csv
+            case "txt":
+                return try sniffTabularTextKind(at: url, budget: budget)
             case "devtypelib":
                 return .devTypeArchive
             case "alfredsnippets":
@@ -1501,6 +1503,24 @@ public enum SnippetImporter {
         return MacOSTextReplacementImporter.canImport(propertyList: parsed)
             ? .macOSTextReplacement
             : nil
+    }
+
+    /// Bounded content sniffing for `.txt` files to recognize valid tabular exports
+    /// (such as Typinator's tab-delimited text) while rejecting plain prose files.
+    private static func sniffTabularTextKind(at url: URL, budget: ResourceBudget) throws -> SourceKind? {
+        guard let data = try SnippetImportLimits.boundedSourceData(at: url) else {
+            throw ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        try budget.consumeBytes(data.count, from: url)
+
+        guard var text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        if text.hasPrefix("\u{FEFF}") {
+            text.removeFirst()
+        }
+
+        return CSVImporter.canImportTabularText(text) ? .csv : nil
     }
 
     // MARK: - Import

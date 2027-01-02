@@ -20,6 +20,53 @@ public enum CSVImporter {
         case headerlessTextExpander(hasLabel: Bool)
     }
 
+    private struct DetectedTable {
+        let delimiter: Character
+        let rows: [[String]]
+        let schema: Schema
+    }
+
+    private struct DelimiterScore: Comparable {
+        let schemaTier: Int
+        let allRowsConsistent: Int
+        let consistentRowCount: Int
+        let totalRowCount: Int
+        let nonEmptyTriggerCount: Int
+        let cleanTriggerCount: Int
+        let cleanSecondCellCount: Int
+        let columnCount: Int
+        let extensionPreference: Int
+
+        static func < (lhs: DelimiterScore, rhs: DelimiterScore) -> Bool {
+            if lhs.schemaTier != rhs.schemaTier { return lhs.schemaTier < rhs.schemaTier }
+            if lhs.allRowsConsistent != rhs.allRowsConsistent {
+                return lhs.allRowsConsistent < rhs.allRowsConsistent
+            }
+            let lhsRatio = lhs.consistentRowCount * rhs.totalRowCount
+            let rhsRatio = rhs.consistentRowCount * lhs.totalRowCount
+            if lhsRatio != rhsRatio { return lhsRatio < rhsRatio }
+            if lhs.nonEmptyTriggerCount != rhs.nonEmptyTriggerCount {
+                return lhs.nonEmptyTriggerCount < rhs.nonEmptyTriggerCount
+            }
+            if lhs.cleanTriggerCount != rhs.cleanTriggerCount {
+                return lhs.cleanTriggerCount < rhs.cleanTriggerCount
+            }
+            if lhs.cleanSecondCellCount != rhs.cleanSecondCellCount {
+                return lhs.cleanSecondCellCount < rhs.cleanSecondCellCount
+            }
+            if lhs.columnCount != rhs.columnCount { return lhs.columnCount < rhs.columnCount }
+            return lhs.extensionPreference < rhs.extensionPreference
+        }
+    }
+
+    private struct MacroTranslation {
+        let originalText: String
+        let text: String
+        let adapted: DynamicPlaceholderAdapter.Result
+        let dateTranslation: TextExpanderDateTokenTranslator.TranslationResult
+    }
+
+    private static let candidateDelimiters: [Character] = ["\t", ",", ";"]
     private static let formulaLeadingCharacters: Set<Character> = ["=", "+", "-", "@", "\t", "\r"]
 
     private static let triggerHeaders: Set<String> = [
@@ -57,18 +104,7 @@ public enum CSVImporter {
             text.removeFirst()
         }
 
-        let delimiter: Character = url.pathExtension.lowercased() == "tsv" ? "\t" : ","
-        let rows: [[String]]
-        do {
-            rows = try parseRFC4180(text, delimiter: delimiter)
-        } catch {
-            throw SnippetImporter.ImportError.malformedSource(url.path)
-        }
-
-        let nonEmptyRows = rows.filter { row in
-            row.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        }
-        guard let firstRow = nonEmptyRows.first else {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ImportResult(
                 groups: [],
                 snippetCount: 0,
@@ -80,9 +116,11 @@ public enum CSVImporter {
             )
         }
 
-        guard let schema = detectSchema(firstRow: firstRow) else {
+        guard let detected = detectTable(in: text, pathExtension: url.pathExtension.lowercased()) else {
             throw SnippetImporter.ImportError.malformedSource(url.path)
         }
+        let nonEmptyRows = detected.rows
+        let schema = detected.schema
 
         let stem = url.deletingPathExtension().lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,9 +237,9 @@ public enum CSVImporter {
                 let rawGroup = groupIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
                 let groupName = rawGroup.isEmpty ? fallbackGroupName : rawGroup
                 let diagnosticTitle = title.isEmpty ? label : title
-                let replacement = cell(row, at: replacementIdx)
+                let rawReplacement = cell(row, at: replacementIdx)
                 let isSearchOnly = trigger.isEmpty
-                if isSearchOnly && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if isSearchOnly && rawReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -212,6 +250,8 @@ public enum CSVImporter {
                     ))
                     continue
                 }
+                let translation = translateCompetitorMacros(in: rawReplacement)
+                let replacement = translation.text
                 let resolvedTitle = title.isEmpty
                     ? (label.isEmpty ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger) : label)
                     : title
@@ -235,6 +275,12 @@ public enum CSVImporter {
                     replacementText: replacement,
                     invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
+                appendPlaceholderDiagnostics(
+                    from: translation,
+                    for: snippet,
+                    groupName: groupName,
+                    into: &diagnostics
+                )
                 if snippetsByGroup[groupName] == nil {
                     groupOrder.append(groupName)
                 }
@@ -243,10 +289,10 @@ public enum CSVImporter {
 
             case .headerlessTextExpander(let hasLabel):
                 let trigger = cell(row, at: 0).trimmingCharacters(in: .whitespacesAndNewlines)
-                let replacement = cell(row, at: 1)
+                let rawReplacement = cell(row, at: 1)
                 let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let isSearchOnly = trigger.isEmpty
-                if isSearchOnly && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if isSearchOnly && rawReplacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: "",
@@ -257,6 +303,8 @@ public enum CSVImporter {
                     ))
                     continue
                 }
+                let translation = translateCompetitorMacros(in: rawReplacement)
+                let replacement = translation.text
                 let resolvedTitle = label.isEmpty
                     ? (trigger.isEmpty ? RaycastJSONImporter.derivedTitle(from: replacement) : trigger)
                     : label
@@ -280,6 +328,12 @@ public enum CSVImporter {
                     replacementText: replacement,
                     invocationMode: isSearchOnly ? .searchOnly : .typedAndSearch
                 )
+                appendPlaceholderDiagnostics(
+                    from: translation,
+                    for: snippet,
+                    groupName: fallbackGroupName,
+                    into: &diagnostics
+                )
                 if snippetsByGroup[fallbackGroupName] == nil {
                     groupOrder.append(fallbackGroupName)
                 }
@@ -302,6 +356,239 @@ public enum CSVImporter {
             clearedImagePaths: clearedImagePaths,
             diagnostics: diagnostics
         )
+    }
+
+    // MARK: - Delimiter & Schema Detection
+
+    /// Returns `true` when `.txt` content parses as a valid tabular snippet export
+    /// (explicit recognized header for any supported delimiter, or consistent tab-delimited
+    /// 2–3 column rows) while rejecting plain prose text files.
+    static func canImportTabularText(_ text: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let detected = detectTable(in: text, pathExtension: "txt"),
+              let firstRow = detected.rows.first else {
+            return false
+        }
+
+        switch detected.schema {
+        case .devType, .generic:
+            return firstRow.count >= 2
+        case .headerlessTextExpander:
+            guard detected.delimiter == "\t" else { return false }
+            let expectedColumns = firstRow.count
+            guard detected.rows.allSatisfy({ $0.count == expectedColumns }) else {
+                return false
+            }
+            return detected.rows.contains { row in
+                !cell(row, at: 0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !cell(row, at: 1).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+    }
+
+    private static func detectTable(in text: String, pathExtension: String) -> DetectedTable? {
+        var best: (table: DetectedTable, score: DelimiterScore)?
+
+        for delimiter in candidateDelimiters {
+            guard let parsedRows = try? parseRFC4180(text, delimiter: delimiter) else {
+                continue
+            }
+            let nonEmptyRows = parsedRows.filter { row in
+                row.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }
+            guard let firstRow = nonEmptyRows.first,
+                  let schema = detectSchema(firstRow: firstRow) else {
+                continue
+            }
+
+            let score = scoreCandidate(
+                delimiter: delimiter,
+                rows: nonEmptyRows,
+                schema: schema,
+                pathExtension: pathExtension
+            )
+            let table = DetectedTable(delimiter: delimiter, rows: nonEmptyRows, schema: schema)
+            if let currentBest = best {
+                if score > currentBest.score {
+                    best = (table, score)
+                }
+            } else {
+                best = (table, score)
+            }
+        }
+
+        return best?.table
+    }
+
+    private static func scoreCandidate(
+        delimiter: Character,
+        rows: [[String]],
+        schema: Schema,
+        pathExtension: String
+    ) -> DelimiterScore {
+        let expectedColumns = rows.first?.count ?? 0
+        let consistentRowCount = rows.reduce(into: 0) { count, row in
+            if row.count == expectedColumns { count += 1 }
+        }
+        let allRowsConsistent = consistentRowCount == rows.count ? 1 : 0
+
+        let schemaTier: Int
+        switch schema {
+        case .devType:
+            schemaTier = 3
+        case .generic:
+            schemaTier = 2
+        case .headerlessTextExpander:
+            schemaTier = 1
+        }
+
+        let nonEmptyTriggerCount: Int
+        let cleanTriggerCount: Int
+        let cleanSecondCellCount: Int
+        if case .headerlessTextExpander = schema {
+            var nonEmptyTriggers = 0
+            var cleanTriggers = 0
+            var cleanSecondCells = 0
+            for row in rows {
+                let rawTrigger = cell(row, at: 0)
+                let trimmedTrigger = rawTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedTrigger.isEmpty {
+                    nonEmptyTriggers += 1
+                    if trimmedTrigger.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
+                        cleanTriggers += 1
+                    }
+                }
+                if row.count >= 2 && !row[1].hasPrefix(" ") {
+                    cleanSecondCells += 1
+                }
+            }
+            nonEmptyTriggerCount = nonEmptyTriggers
+            cleanTriggerCount = cleanTriggers
+            cleanSecondCellCount = cleanSecondCells
+        } else {
+            nonEmptyTriggerCount = 0
+            cleanTriggerCount = 0
+            cleanSecondCellCount = 0
+        }
+
+        let extensionPreference: Int
+        if pathExtension == "tsv" || pathExtension == "txt" {
+            switch delimiter {
+            case "\t": extensionPreference = 3
+            case ",": extensionPreference = 2
+            default: extensionPreference = 1
+            }
+        } else {
+            switch delimiter {
+            case ",": extensionPreference = 3
+            case ";": extensionPreference = 2
+            default: extensionPreference = 1
+            }
+        }
+
+        return DelimiterScore(
+            schemaTier: schemaTier,
+            allRowsConsistent: allRowsConsistent,
+            consistentRowCount: consistentRowCount,
+            totalRowCount: max(1, rows.count),
+            nonEmptyTriggerCount: nonEmptyTriggerCount,
+            cleanTriggerCount: cleanTriggerCount,
+            cleanSecondCellCount: cleanSecondCellCount,
+            columnCount: expectedColumns,
+            extensionPreference: extensionPreference
+        )
+    }
+
+    // MARK: - Competitor Macro Translation
+
+    private static func translateCompetitorMacros(in rawReplacement: String) -> MacroTranslation {
+        let adapted = DynamicPlaceholderAdapter.adapt(rawReplacement, dialect: .typinator)
+        let dateTranslation = TextExpanderDateTokenTranslator.translate(adapted.text)
+        return MacroTranslation(
+            originalText: rawReplacement,
+            text: dateTranslation.text,
+            adapted: adapted,
+            dateTranslation: dateTranslation
+        )
+    }
+
+    private static func appendPlaceholderDiagnostics(
+        from translation: MacroTranslation,
+        for snippet: SnippetModel,
+        groupName: String,
+        into diagnostics: inout [SnippetImporter.ImportDiagnostic]
+    ) {
+        if translation.adapted.hasExecutableScript {
+            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .needsReview,
+                reason: .executableRequiresApproval,
+                snippetID: snippet.id
+            ))
+        }
+
+        var seenUnsupportedTokens: Set<String> = []
+        for node in translation.adapted.unsupportedNodes
+            where seenUnsupportedTokens.insert(node.rawToken).inserted {
+            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .unsupportedPlaceholder,
+                snippetID: snippet.id,
+                sourceToken: node.rawToken,
+                beforePreview: translation.originalText,
+                afterPreview: translation.text
+            ))
+        }
+        for token in translation.dateTranslation.unsupportedTokens
+            where seenUnsupportedTokens.insert(token).inserted {
+            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .unsupportedPlaceholder,
+                snippetID: snippet.id,
+                sourceToken: token,
+                beforePreview: translation.originalText,
+                afterPreview: translation.text
+            ))
+        }
+
+        var seenApproximateTokens: Set<String> = []
+        for node in translation.adapted.approximateNodes
+            where seenApproximateTokens.insert(node.rawToken).inserted {
+            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .placeholderApproximate,
+                snippetID: snippet.id,
+                sourceToken: node.rawToken,
+                beforePreview: translation.originalText,
+                afterPreview: translation.text
+            ))
+        }
+
+        let didTranslateExact = translation.adapted.nodes.contains { $0.confidence == .exact }
+            || translation.dateTranslation.didTranslate
+        if didTranslateExact {
+            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: snippet.triggerKeyword,
+                title: snippet.title,
+                groupName: groupName,
+                severity: .translated,
+                reason: .placeholderTranslated,
+                snippetID: snippet.id,
+                beforePreview: translation.originalText,
+                afterPreview: translation.text
+            ))
+        }
     }
 
     // MARK: - Schema detection

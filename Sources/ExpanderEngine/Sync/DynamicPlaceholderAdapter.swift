@@ -1506,13 +1506,13 @@ public enum DynamicPlaceholderAdapter {
 
         let mapping: (preset: String, defaultUnit: Character?, component: String)?
         switch token {
-        case "YYYY": mapping = ("year", "y", "year")
-        case "YY": mapping = ("yy", "y", "year")
+        case "YYYY", "yyyy": mapping = ("year", "y", "year")
+        case "YY", "yy": mapping = ("yy", "y", "year")
         case "MM": mapping = ("MM", "M", "month")
         case "M": mapping = ("M", "M", "month")
         case "Month": mapping = ("MMMM", "M", "month")
         case "Mon": mapping = ("MMM", "M", "month")
-        case "DD": mapping = ("day", "d", "day")
+        case "DD", "dd": mapping = ("day", "d", "day")
         case "D": mapping = ("d", "d", "day")
         case "Weekday": mapping = ("weekday", "d", "weekday")
         case "Wday": mapping = ("EEE", "d", "weekday")
