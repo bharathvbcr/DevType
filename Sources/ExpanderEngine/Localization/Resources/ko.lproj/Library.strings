@@ -185,6 +185,9 @@
 "manager.delete.confirm.message" = "“%@”이(가) 영구적으로 삭제됩니다.";
 "manager.group.add" = "새 그룹";
 "manager.group.edit" = "그룹 편집…";
+"manager.group.export" = "그룹 내보내기…";
+"manager.group.duplicate" = "그룹 복제";
+"manager.group.duplicateToLocal" = "로컬 복사본으로 복제";
 "manager.group.enable" = "그룹 활성화";
 "manager.group.disable" = "그룹 비활성화";
 "manager.group.delete" = "그룹 삭제…";
@@ -217,6 +220,7 @@
 "manager.undo.toggle" = "스니펫 전환";
 "manager.undo.addGroup" = "그룹 추가";
 "manager.undo.editGroup" = "그룹 편집";
+"manager.undo.duplicateGroup" = "그룹 복제";
 "manager.undo.deleteGroup" = "그룹 삭제";
 "manager.undo.toggleGroup" = "그룹 전환";
 "manager.undo.reorderGroups" = "그룹 순서 변경";

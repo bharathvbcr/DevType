@@ -506,12 +506,281 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc func exportSelectedGroup() {
+        guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        let snippetIDs = exportableSnippetIDs(forGroupID: group.id)
+        guard !snippetIDs.isEmpty else { return }
+        LibraryExporter.present(from: view.window, store: library, restrictedTo: snippetIDs)
+    }
+
+    func exportableSnippetIDs(forGroupID groupID: UUID) -> Set<UUID> {
+        Set(groupTree.snippets(inSubtreeOf: groupID).map(\.id))
+    }
+
+    @objc func duplicateSelectedGroup() {
+        guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        duplicateGroup(group.id)
+    }
+
+    func duplicateGroup(
+        _ sourceGroupID: UUID,
+        completion: ((SnippetStore.GroupMutationResult?) -> Void)? = nil
+    ) {
+        let store = library
+        let actionName = loc.s("manager.undo.duplicateGroup")
+        let imageDuplicator = duplicateImageOverride
+        let stagedImageDeleter = deleteStagedImageOverride
+        store.mutationQueue.async { [weak self] in
+            let preflightGroups = store.loadGroups()
+            let preflightTree = SnippetGroupTree(groups: preflightGroups)
+            let preflightSubtreeGroups = preflightTree.subtreeIDs(of: sourceGroupID)
+                .compactMap { preflightTree.group(for: $0) }
+            guard !preflightSubtreeGroups.isEmpty else {
+                DispatchQueue.main.async {
+                    self?.applyMutationCompletion(
+                        .rejected(current: preflightGroups),
+                        completion: .stale(cleanupFailures: 0),
+                        actionName: actionName,
+                        hadStagedImages: false
+                    )
+                    completion?(.rejected(current: preflightGroups))
+                }
+                return
+            }
+
+            var stagedBySnippetID: [UUID: (sourcePath: String, copiedPath: String)] = [:]
+            var stagedImagePaths: [String] = []
+            do {
+                for sourceGroup in preflightSubtreeGroups {
+                    for snippet in sourceGroup.snippets where snippet.isImageSnippet {
+                        let sourceDir = snippet.mountOrigin?.imagesDirectory ?? sourceGroup.mountOrigin?.imagesDirectory
+                        let copied = try Self.duplicateGroupImageAttachment(
+                            snippet.imagePath,
+                            sourceDirectory: sourceDir,
+                            override: imageDuplicator
+                        )
+                        guard !copied.isEmpty else {
+                            throw ImageAttachmentStore.StoreError.saveFailed(snippet.imagePath)
+                        }
+                        stagedBySnippetID[snippet.id] = (sourcePath: snippet.imagePath, copiedPath: copied)
+                        stagedImagePaths.append(copied)
+                    }
+                }
+            } catch {
+                let cleanupFailures = stagedImagePaths.reduce(into: 0) { failures, path in
+                    if !Self.deleteManagedImage(path, in: store, deleteFile: stagedImageDeleter) { failures += 1 }
+                }
+                DispatchQueue.main.async {
+                    self?.presentFailedGroupDuplication(error, cleanupFailures: cleanupFailures)
+                    completion?(nil)
+                }
+                return
+            }
+
+            var clonedRootID: UUID?
+            let result = store.mutateGroups { latest in
+                do {
+                    guard let plan = try Self.cloneGroupSubtree(
+                        rootID: sourceGroupID,
+                        in: latest,
+                        duplicateImage: { snippet, _ in
+                            guard let staged = stagedBySnippetID[snippet.id],
+                                  staged.sourcePath == snippet.imagePath else {
+                                throw ImageAttachmentStore.StoreError.saveFailed(snippet.imagePath)
+                            }
+                            return staged.copiedPath
+                        }
+                    ) else {
+                        return false
+                    }
+                    latest.append(contentsOf: plan.clonedGroups)
+                    clonedRootID = plan.clonedRootID
+                    return true
+                } catch {
+                    return false
+                }
+            }
+
+            let cleanupOutcome = SnippetManagerMutationCommitter.finish(
+                result,
+                stagedImagePaths: stagedImagePaths,
+                deleteImage: { path in
+                    Self.deleteManagedImage(path, in: store, deleteFile: stagedImageDeleter)
+                }
+            )
+            DispatchQueue.main.async {
+                self?.applyMutationCompletion(
+                    result,
+                    completion: cleanupOutcome,
+                    actionName: actionName,
+                    hadStagedImages: !stagedImagePaths.isEmpty,
+                    onCommit: {
+                        if let clonedRootID {
+                            self?.sidebarSelection = .group(clonedRootID)
+                        }
+                    }
+                )
+                completion?(result)
+            }
+        }
+    }
+
+    static func cloneGroupSubtree(
+        rootID: UUID,
+        in groups: [SnippetGroup],
+        duplicateImage: (SnippetModel, SnippetGroup) throws -> String
+    ) throws -> (clonedGroups: [SnippetGroup], clonedRootID: UUID)? {
+        let tree = SnippetGroupTree(groups: groups)
+        let subtreeIDs = tree.subtreeIDs(of: rootID)
+        guard !subtreeIDs.isEmpty else { return nil }
+        let subtreeGroups = subtreeIDs.compactMap { tree.group(for: $0) }
+        guard subtreeGroups.count == subtreeIDs.count else { return nil }
+
+        var idMap: [UUID: UUID] = [:]
+        idMap.reserveCapacity(subtreeIDs.count)
+        for oldID in subtreeIDs {
+            idMap[oldID] = UUID()
+        }
+        guard let clonedRootID = idMap[rootID] else { return nil }
+
+        let rootGroup = subtreeGroups[0]
+        let rootSourceParentID = tree.effectiveParentID(for: rootID)
+        let clonedRootParentID: UUID?
+        if !rootGroup.isMounted,
+           !rootGroup.isReadOnly,
+           let parentID = rootSourceParentID,
+           let parentGroup = tree.group(for: parentID),
+           !parentGroup.isMounted,
+           !parentGroup.isReadOnly {
+            clonedRootParentID = parentID
+        } else {
+            clonedRootParentID = nil
+        }
+
+        var planner = SnippetDuplicationPlanner(existing: groups.flatMap(\.snippets))
+        var occupiedNames = Set(groups.map { $0.name.lowercased() })
+        var clonedGroups: [SnippetGroup] = []
+        clonedGroups.reserveCapacity(subtreeGroups.count)
+
+        for sourceGroup in subtreeGroups {
+            guard let newGroupID = idMap[sourceGroup.id] else { continue }
+            let newParentID: UUID?
+            if sourceGroup.id == rootID {
+                newParentID = clonedRootParentID
+            } else {
+                newParentID = tree.effectiveParentID(for: sourceGroup.id).flatMap { idMap[$0] }
+            }
+            let newName = uniqueDuplicateGroupName(basedOn: sourceGroup.name, occupiedNames: &occupiedNames)
+            let clonedSnippets = try sourceGroup.snippets.map { snippet in
+                try planner.duplicate(snippet) { _ in
+                    try duplicateImage(snippet, sourceGroup)
+                }
+            }
+            var cloned = SnippetGroup(
+                id: newGroupID,
+                name: newName,
+                enabled: sourceGroup.enabled,
+                symbol: sourceGroup.symbol,
+                colorHex: sourceGroup.colorHex,
+                includeApps: sourceGroup.includeApps,
+                excludeApps: sourceGroup.excludeApps,
+                includeWindowTitles: sourceGroup.includeWindowTitles,
+                excludeWindowTitles: sourceGroup.excludeWindowTitles,
+                includeWindowTitleRegexes: sourceGroup.includeWindowTitleRegexes,
+                excludeWindowTitleRegexes: sourceGroup.excludeWindowTitleRegexes,
+                includeURLs: sourceGroup.includeURLs,
+                excludeURLs: sourceGroup.excludeURLs,
+                includeExecPatterns: sourceGroup.includeExecPatterns,
+                excludeExecPatterns: sourceGroup.excludeExecPatterns,
+                expansionPolicy: sourceGroup.expansionPolicy,
+                caseMode: sourceGroup.caseMode,
+                snippets: clonedSnippets,
+                parentID: newParentID,
+                includeInQuickSearch: sourceGroup.includeInQuickSearch,
+                triggerPrefix: sourceGroup.triggerPrefix,
+                triggerSuffix: sourceGroup.triggerSuffix
+            )
+            cloned.mountOrigin = nil
+            clonedGroups.append(cloned)
+        }
+
+        return (clonedGroups: clonedGroups, clonedRootID: clonedRootID)
+    }
+
+    private static func uniqueDuplicateGroupName(
+        basedOn baseName: String,
+        occupiedNames: inout Set<String>
+    ) -> String {
+        let stem = baseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Group" : baseName
+        var attempt = 1
+        var candidate = "\(stem) Copy"
+        while occupiedNames.contains(candidate.lowercased()) {
+            attempt += 1
+            candidate = "\(stem) Copy \(attempt)"
+        }
+        occupiedNames.insert(candidate.lowercased())
+        return candidate
+    }
+
+    private static func duplicateGroupImageAttachment(
+        _ path: String,
+        sourceDirectory: URL?,
+        override: ((String) throws -> String)?,
+        imageStore: ImageAttachmentStore = .shared
+    ) throws -> String {
+        if let override {
+            return try override(path)
+        }
+        guard let sourceURL = imageStore.containedURL(forImagePath: path, in: sourceDirectory) else {
+            throw ImageAttachmentStore.StoreError.unreadableImage(path)
+        }
+        return try imageStore.importImage(from: sourceURL)
+    }
+
+    private func presentFailedGroupDuplication(_ error: Error, cleanupFailures: Int) {
+        DevTypeAlert.warn(
+            title: loc.s("manager.group.duplicate"),
+            message: error.localizedDescription,
+            window: view.window
+        )
+        if cleanupFailures > 0 {
+            DevTypeLog.app.error(
+                "[Manager] attachment cleanup incomplete count=\(cleanupFailures, privacy: .public)"
+            )
+            DevTypeAlert.warn(
+                title: loc.s("manager.resources.cleanupFailed.title"),
+                message: loc.s("manager.resources.cleanupFailed.message", cleanupFailures),
+                window: view.window
+            )
+        }
+        reloadGroups()
+    }
+
     private func buildGroupContextMenu(_ menu: NSMenu) {
         let row = groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow
         guard let group = group(atOutlineRow: row) else { return }
         if groupOutline.selectedRow != row {
             groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
+
+        let hasSnippets = groupTree.totalSnippetCount(inSubtreeOf: group.id) > 0
+        let duplicateGroup = NSMenuItem(
+            title: loc.s(group.isMounted ? "manager.group.duplicateToLocal" : "manager.group.duplicate"),
+            action: #selector(duplicateSelectedGroup),
+            keyEquivalent: "d"
+        )
+        duplicateGroup.keyEquivalentModifierMask = [.command]
+        duplicateGroup.target = self
+        duplicateGroup.image = DevTypeTheme.menuIcon("plus.square.on.square")
+
+        let exportGroup = NSMenuItem(
+            title: loc.s("manager.group.export"),
+            action: #selector(exportSelectedGroup),
+            keyEquivalent: ""
+        )
+        exportGroup.target = self
+        exportGroup.image = DevTypeTheme.menuIcon("square.and.arrow.up")
+        exportGroup.isEnabled = hasSnippets
 
         if group.isReadOnly {
             let badge = NSMenuItem(
@@ -530,7 +799,7 @@ extension SnippetManagerViewController {
             unmount.target = self
             unmount.image = DevTypeTheme.menuIcon("eject")
 
-            menu.items = [badge, .separator(), unmount]
+            menu.items = [badge, .separator(), duplicateGroup, exportGroup, .separator(), unmount]
             return
         }
 
@@ -563,6 +832,7 @@ extension SnippetManagerViewController {
             addSub.image = DevTypeTheme.menuIcon("folder.badge.plus")
             items.append(addSub)
         }
+        items.append(duplicateGroup)
 
         let upKey = UnicodeScalar(NSUpArrowFunctionKey).map(String.init) ?? ""
         let downKey = UnicodeScalar(NSDownArrowFunctionKey).map(String.init) ?? ""
@@ -603,6 +873,9 @@ extension SnippetManagerViewController {
             items.append(moveToParent)
         }
 
+        items.append(.separator())
+        items.append(exportGroup)
+
         if group.isMounted {
             let unmount = NSMenuItem(
                 title: loc.s("mount.action.unmount"),
@@ -611,7 +884,6 @@ extension SnippetManagerViewController {
             )
             unmount.target = self
             unmount.image = DevTypeTheme.menuIcon("eject")
-            items.append(.separator())
             items.append(unmount)
         } else {
             let publish = NSMenuItem(
@@ -621,7 +893,6 @@ extension SnippetManagerViewController {
             )
             publish.target = self
             publish.image = DevTypeTheme.menuIcon("folder.badge.person.crop")
-            items.append(.separator())
             items.append(publish)
         }
 
@@ -774,10 +1045,15 @@ extension SnippetManagerViewController {
         return false
     }
 
-    /// ⇧⌘N adds a subgroup, ⌃⌘M moves to parent, ⌥⌘↑/↓ reorders siblings, Return edits, Delete removes, Space toggles.
+    /// ⇧⌘N adds a subgroup, ⌘D duplicates, ⌃⌘M moves to parent, ⌥⌘↑/↓ reorders siblings, Return edits, Delete removes, Space toggles.
     func handleGroupKeyDown(_ event: NSEvent) -> Bool {
         if KeyboardNavigation.isAddSubgroupShortcut(event) {
             return performAddSubgroupCommand()
+        }
+        if KeyboardNavigation.isDuplicateShortcut(event) {
+            guard group(atOutlineRow: groupOutline.selectedRow) != nil else { return false }
+            duplicateSelectedGroup()
+            return true
         }
         if KeyboardNavigation.isMoveToGroupShortcut(event) {
             return presentMoveGroupToParentMenuForSelection()
