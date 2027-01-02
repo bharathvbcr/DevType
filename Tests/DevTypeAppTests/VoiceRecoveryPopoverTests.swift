@@ -181,6 +181,76 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
         XCTAssertEqual(opened, [.systemSettings(.microphone), .voicePreferences, .soundSettings])
     }
 
+    func testVoiceHUDSpeakingFallbackSetupActionStopsSpeechBeforeOpeningPreferences() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+
+        var events: [String] = []
+        var opened: [VoiceSetupDestination] = []
+        hud.onStopSpeaking = {
+            events.append("stop")
+        }
+        hud.openSetupDestination = { destination in
+            events.append("open")
+            opened.append(destination)
+        }
+
+        let fallback = SpeechVoiceFallbackInfo(
+            removedVoiceIdentifier: "com.apple.voice.enhanced.en-US.MissingSynced",
+            fallbackVoiceName: "Samantha",
+            source: .synced
+        )
+        let progress = SpeechSynthesisProgress(utf16Location: 0, utf16Length: 8, totalUTF16Length: 16)
+
+        hud.updateState(.speaking(
+            text: "Fallback speech.",
+            progress: progress,
+            isPaused: false,
+            voiceName: "Samantha",
+            voiceFallback: fallback
+        ))
+        let button = hud.recoverButtonForTesting
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["stop", "open"])
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
+
+        events.removeAll()
+        opened.removeAll()
+
+        hud.updateState(.speaking(
+            text: "Fallback speech.",
+            progress: progress,
+            isPaused: true,
+            voiceName: "Samantha",
+            voiceFallback: fallback
+        ))
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["stop", "open"])
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
+
+        events.removeAll()
+        opened.removeAll()
+
+        hud.updateState(.error(
+            message: loc.s("voice.error.geminiKeyMissing"),
+            action: .setup(.voicePreferences)
+        ))
+        XCTAssertFalse(button.isHidden)
+
+        button.performClick(nil)
+        XCTAssertEqual(events, ["open"], "Non-speaking error setup actions must not invoke onStopSpeaking.")
+        XCTAssertEqual(opened, [.voicePreferences])
+        XCTAssertTrue(button.isHidden)
+    }
+
     func testVoiceHUDNamesTheEngineThatTookOverUntilTheNextRecording() {
         _ = NSApplication.shared
         let hud = VoiceHUDPanel()

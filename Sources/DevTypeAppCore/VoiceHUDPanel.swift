@@ -761,6 +761,16 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     @objc private func openRecoveryPopover() {
         guard let activeAction else { return }
         if case .setup(let destination) = activeAction {
+            if isSpeakingMode {
+                isSpeakingMode = false
+                isSpeechPaused = false
+                pauseBtn.isHidden = true
+                if let onStopSpeaking {
+                    onStopSpeaking()
+                } else {
+                    VoiceSpeechController.shared.stop()
+                }
+            }
             // Hide first: dismissal hands focus back to the previous app, which would otherwise
             // land on top of the window that is about to open.
             hide()
