@@ -80,6 +80,44 @@ final class BulkExportSelectionTests: XCTestCase {
         XCTAssertEqual(result.map(\.name), ["One", "Two"])
     }
 
+    /// Recursive group subtree collection preserves parent and descendant snippets while excluding unrelated groups.
+    func testRestrictWithGroupTreeSubtreeCollectsParentAndDescendantSnippets() {
+        let parentSnippet = snippet("parent-trigger")
+        let childSnippet = snippet("child-trigger")
+        let grandchildSnippet = snippet("grandchild-trigger")
+        let unrelatedSnippet = snippet("other-trigger")
+
+        let parent = SnippetGroup(name: "Parent", snippets: [parentSnippet])
+        let child = SnippetGroup(name: "Child", snippets: [childSnippet], parentID: parent.id)
+        let grandchild = SnippetGroup(name: "Grandchild", snippets: [grandchildSnippet], parentID: child.id)
+        let other = SnippetGroup(name: "Other", snippets: [unrelatedSnippet])
+        let allGroups = [parent, child, grandchild, other]
+
+        let tree = SnippetGroupTree(groups: allGroups)
+        let subtreeSnippetIDs = Set(tree.snippets(inSubtreeOf: parent.id).map(\.id))
+        let result = LibraryExporter.restrict(allGroups, to: subtreeSnippetIDs)
+
+        XCTAssertEqual(result.map(\.name), ["Parent", "Child", "Grandchild"])
+        XCTAssertEqual(
+            result.flatMap(\.snippets).map(\.triggerKeyword).sorted(),
+            ["child-trigger", "grandchild-trigger", "parent-trigger"]
+        )
+    }
+
+    /// An empty group subtree yields no snippet IDs and produces an empty export set.
+    func testRestrictWithEmptySubtreeProducesEmptyResult() {
+        let emptyParent = SnippetGroup(name: "EmptyParent", snippets: [])
+        let emptyChild = SnippetGroup(name: "EmptyChild", snippets: [], parentID: emptyParent.id)
+        let populated = SnippetGroup(name: "Populated", snippets: [snippet("keep")])
+        let allGroups = [emptyParent, emptyChild, populated]
+
+        let tree = SnippetGroupTree(groups: allGroups)
+        let subtreeSnippetIDs = Set(tree.snippets(inSubtreeOf: emptyParent.id).map(\.id))
+
+        XCTAssertTrue(subtreeSnippetIDs.isEmpty)
+        XCTAssertTrue(LibraryExporter.restrict(allGroups, to: subtreeSnippetIDs).isEmpty)
+    }
+
     /// The subset JSON path goes through the same envelope as a full export, so a
     /// selection export re-imports exactly like a library export does.
     func testSubsetJSONRoundTripsThroughTheLibraryEnvelope() throws {

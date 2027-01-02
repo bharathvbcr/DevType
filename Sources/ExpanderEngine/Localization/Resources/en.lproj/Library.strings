@@ -185,6 +185,9 @@
 "manager.delete.confirm.message" = "“%@” will be permanently removed.";
 "manager.group.add" = "New Group";
 "manager.group.edit" = "Edit Group…";
+"manager.group.export" = "Export Group…";
+"manager.group.duplicate" = "Duplicate Group";
+"manager.group.duplicateToLocal" = "Duplicate to Local Copy";
 "manager.group.enable" = "Enable Group";
 "manager.group.disable" = "Disable Group";
 "manager.group.delete" = "Delete Group…";
@@ -218,6 +221,7 @@
 "manager.undo.toggle" = "Toggle Snippet";
 "manager.undo.addGroup" = "Add Group";
 "manager.undo.editGroup" = "Edit Group";
+"manager.undo.duplicateGroup" = "Duplicate Group";
 "manager.undo.deleteGroup" = "Delete Group";
 "manager.undo.toggleGroup" = "Toggle Group";
 "manager.undo.reorderGroups" = "Reorder Groups";

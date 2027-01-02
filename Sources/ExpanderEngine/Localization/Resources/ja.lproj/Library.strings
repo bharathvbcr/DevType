@@ -185,6 +185,9 @@
 "manager.delete.confirm.message" = "「%@」は完全に削除されます。";
 "manager.group.add" = "新規グループ";
 "manager.group.edit" = "グループを編集…";
+"manager.group.export" = "グループを書き出す…";
+"manager.group.duplicate" = "グループを複製";
+"manager.group.duplicateToLocal" = "ローカルコピーとして複製";
 "manager.group.enable" = "グループを有効化";
 "manager.group.disable" = "グループを無効化";
 "manager.group.delete" = "グループを削除…";
@@ -217,6 +220,7 @@
 "manager.undo.toggle" = "スニペットを切り替え";
 "manager.undo.addGroup" = "グループを追加";
 "manager.undo.editGroup" = "グループを編集";
+"manager.undo.duplicateGroup" = "グループを複製";
 "manager.undo.deleteGroup" = "グループを削除";
 "manager.undo.toggleGroup" = "グループを切り替え";
 "manager.undo.reorderGroups" = "グループを並べ替え";
