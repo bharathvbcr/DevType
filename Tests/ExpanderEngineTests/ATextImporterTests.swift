@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SQLite3
 import XCTest
 @testable import ExpanderEngine
 
@@ -639,5 +640,364 @@ final class ATextImporterTests: XCTestCase {
         let report = SnippetImporter.formatMigrationReport(for: plan, loc: LocalizationManager())
         XCTAssertTrue(report.contains("aText"))
         XCTAssertFalse(report.contains(dir.path), "Private directory path must never leak into migration report")
+    }
+
+    // MARK: - Live SQLite3 Reader
+
+    private func execSQLite(_ sql: String, on db: OpaquePointer) throws {
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errorMessage)
+        defer {
+            if let errorMessage {
+                sqlite3_free(errorMessage)
+            }
+        }
+        if rc != SQLITE_OK {
+            let message = errorMessage.map { String(cString: $0) } ?? "SQLite error \(rc)"
+            throw NSError(domain: "ATextImporterTests.SQLite", code: Int(rc), userInfo: [
+                NSLocalizedDescriptionKey: message
+            ])
+        }
+    }
+
+    private func createSQLiteDatabase(at url: URL, statements: [String]) throws {
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+        defer {
+            if let db {
+                _ = sqlite3_close(db)
+            }
+        }
+        guard rc == SQLITE_OK, let db else {
+            throw NSError(domain: "ATextImporterTests.SQLite", code: Int(rc))
+        }
+        for sql in statements {
+            try execSQLite(sql, on: db)
+        }
+    }
+
+    func testLiveAText2CoreDataSQLiteFolderDetectsAndImportsHierarchyAndMetadata() throws {
+        let fakeHome = try makeTempDir("atext2-sqlite")
+        defer { removeTempDir(fakeHome) }
+
+        let liveDir = fakeHome.appendingPathComponent(
+            "Library/Application Support/com.trankynam.aText",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+
+        let dbURL = liveDir.appendingPathComponent("aText.sqlite")
+        try createSQLiteDatabase(at: dbURL, statements: [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR);",
+            """
+            CREATE TABLE ZGROUP (
+                Z_PK INTEGER PRIMARY KEY,
+                Z_ENT INTEGER,
+                Z_OPT INTEGER,
+                ZNAME TEXT,
+                ZPARENT INTEGER,
+                ZENABLED INTEGER,
+                ZPREFIX TEXT,
+                ZSUFFIX TEXT,
+                ZCASEMODE TEXT,
+                ZDELIMITERMODE TEXT
+            );
+            """,
+            """
+            CREATE TABLE ZSNIPPET (
+                Z_PK INTEGER PRIMARY KEY,
+                Z_ENT INTEGER,
+                Z_OPT INTEGER,
+                ZGROUP INTEGER,
+                ZABBREVIATION TEXT,
+                ZPHRASE TEXT,
+                ZLABEL TEXT,
+                ZENABLED INTEGER,
+                ZISDELETED INTEGER
+            );
+            """,
+            """
+            INSERT INTO ZGROUP (Z_PK, Z_ENT, Z_OPT, ZNAME, ZPARENT, ZENABLED, ZPREFIX, ZSUFFIX, ZCASEMODE, ZDELIMITERMODE)
+            VALUES
+                (1, 1, 1, 'Work', NULL, 1, ';', '', 'adaptCase', 'keepDelimiter'),
+                (2, 1, 1, 'Support', 1, 1, '', '', 'caseInsensitive', 'immediate'),
+                (3, 1, 1, 'Archived', NULL, 0, '', '', 'caseInsensitive', 'immediate');
+            """,
+            """
+            INSERT INTO ZSNIPPET (Z_PK, Z_ENT, Z_OPT, ZGROUP, ZABBREVIATION, ZPHRASE, ZLABEL, ZENABLED, ZISDELETED)
+            VALUES
+                (1, 2, 1, 1, 'sig', 'Best regards, {clip}', 'Signature', 1, 0),
+                (2, 2, 1, 2, 'thanks', 'Thank you on {date:yyyy-MM-dd}', 'Thanks Reply', 1, 0),
+                (3, 2, 1, 1, 'gone', 'Should be skipped', 'Deleted Row', 1, 1),
+                (4, 2, 1, 3, 'old', 'Legacy text', 'Old Snippet', 1, 0);
+            """
+        ])
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: liveDir), .aText)
+        XCTAssertEqual(SnippetImporter.detectKind(at: dbURL), .aText)
+
+        let plan = try SnippetImporter.prepareImport(from: liveDir)
+        XCTAssertEqual(plan.kind, .aText)
+        XCTAssertEqual(plan.groups.count, 3)
+        XCTAssertEqual(plan.snippetCount, 3)
+
+        let workGroup = try XCTUnwrap(plan.groups.first { $0.name == "Work" })
+        let supportGroup = try XCTUnwrap(plan.groups.first { $0.name == "Support" })
+        let archivedGroup = try XCTUnwrap(plan.groups.first { $0.name == "Archived" })
+
+        XCTAssertNil(workGroup.parentID)
+        XCTAssertEqual(supportGroup.parentID, workGroup.id)
+        XCTAssertEqual(workGroup.triggerPrefix, ";")
+        XCTAssertEqual(workGroup.expansionPolicy.delimiterMode, .keepDelimiter)
+        XCTAssertFalse(archivedGroup.enabled)
+
+        let sig = try XCTUnwrap(workGroup.snippets.first { $0.triggerKeyword == "sig" })
+        XCTAssertEqual(sig.title, "Signature")
+        XCTAssertEqual(sig.replacementText, "Best regards, {{clipboard}}")
+        XCTAssertTrue(sig.propagateCase)
+        XCTAssertTrue(sig.requireWordBoundary)
+        XCTAssertNil(workGroup.snippets.first { $0.triggerKeyword == "gone" })
+
+        let thanks = try XCTUnwrap(supportGroup.snippets.first { $0.triggerKeyword == "thanks" })
+        XCTAssertEqual(thanks.replacementText, "Thank you on {{date:yyyy-MM-dd}}")
+
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+    }
+
+    func testLiveAText3SQLiteSchemaAndExtensionlessFileImportWithDiagnostics() throws {
+        let dir = try makeTempDir("atext3-sqlite")
+        defer { removeTempDir(dir) }
+
+        let dbURL = dir.appendingPathComponent("library.sqlite3")
+        try createSQLiteDatabase(at: dbURL, statements: [
+            """
+            CREATE TABLE groups (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER,
+                name TEXT,
+                is_enabled INTEGER,
+                prefix TEXT
+            );
+            """,
+            """
+            CREATE TABLE snippets (
+                id INTEGER PRIMARY KEY,
+                group_id INTEGER,
+                abbreviation TEXT,
+                expansion TEXT,
+                label TEXT,
+                rtf_data BLOB,
+                is_encrypted INTEGER,
+                custom_cloud_tag TEXT
+            );
+            """,
+            """
+            INSERT INTO groups (id, parent_id, name, is_enabled, prefix)
+            VALUES (10, NULL, 'General', 1, '!');
+            """,
+            """
+            INSERT INTO snippets (id, group_id, abbreviation, expansion, label, rtf_data, is_encrypted, custom_cloud_tag)
+            VALUES
+                (1, 10, 'hi', 'Hello {field:Name=Team}', 'Greeting', NULL, 0, 'tag-1'),
+                (2, 10, 'secret', 'top-secret-password', 'Encrypted Row', NULL, 1, NULL),
+                (3, 10, 'badrtf', 'Fallback plain text', 'Corrupt Rich Text', X'DEADBEEF', 0, NULL);
+            """
+        ])
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: dir), .aText)
+        XCTAssertEqual(SnippetImporter.detectKind(at: dbURL), .aText)
+
+        let plan = try SnippetImporter.prepareImport(from: dir)
+        XCTAssertEqual(plan.kind, .aText)
+        XCTAssertEqual(plan.snippetCount, 2)
+
+        let general = try XCTUnwrap(plan.groups.first { $0.name == "General" })
+        XCTAssertEqual(general.triggerPrefix, "!")
+        let greeting = try XCTUnwrap(general.snippets.first { $0.triggerKeyword == "hi" })
+        XCTAssertEqual(greeting.replacementText, "Hello \(FillInBuilder.fillText(name: "Name", defaultValue: "Team"))")
+
+        // Encrypted row must be skipped with diagnostic and never imported.
+        XCTAssertNil(general.snippets.first { $0.triggerKeyword == "secret" })
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .secretSnippetSkipped && $0.severity == .skipped })
+
+        // Corrupt rich-text blob with plain text fallback must downgrade with diagnostic.
+        let downgraded = try XCTUnwrap(general.snippets.first { $0.triggerKeyword == "badrtf" })
+        XCTAssertEqual(downgraded.replacementText, "Fallback plain text")
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .richTextDowngraded })
+
+        // Unrecognized non-housekeeping column emits structured diagnostic.
+        XCTAssertTrue(plan.diagnostics.contains { $0.title == "custom_cloud_tag" && $0.reason == .unsupportedMatch })
+
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+
+        // Extensionless SQLite file with SQLite 3 magic header is also recognized and imported.
+        let extensionlessDir = try makeTempDir("atext3-extensionless")
+        defer { removeTempDir(extensionlessDir) }
+        let extensionlessURL = extensionlessDir.appendingPathComponent("aTextData")
+        try FileManager.default.copyItem(at: dbURL, to: extensionlessURL)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: extensionlessURL), .aText)
+        XCTAssertEqual(SnippetImporter.detectKind(at: extensionlessDir), .aText)
+        let extPlan = try SnippetImporter.prepareImport(from: extensionlessURL)
+        XCTAssertEqual(extPlan.snippetCount, 2)
+    }
+
+    func testWALModeSQLiteSnapshotReadsActiveWriterAndCleansUpTempDir() throws {
+        let dir = try makeTempDir("atext-wal")
+        defer { removeTempDir(dir) }
+
+        let liveDir = dir.appendingPathComponent("com.trankynam.aText", isDirectory: true)
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        let dbURL = liveDir.appendingPathComponent("aText.db")
+
+        var writerDB: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_open_v2(dbURL.path, &writerDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil),
+            SQLITE_OK
+        )
+        defer {
+            if let writerDB {
+                _ = sqlite3_close(writerDB)
+            }
+        }
+        let db = try XCTUnwrap(writerDB)
+
+        try execSQLite("PRAGMA journal_mode=WAL;", on: db)
+        try execSQLite("PRAGMA wal_autocheckpoint=0;", on: db)
+        try execSQLite("CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT);", on: db)
+        try execSQLite("CREATE TABLE snippets (id INTEGER PRIMARY KEY, group_id INTEGER, abbreviation TEXT, expansion TEXT);", on: db)
+        try execSQLite("INSERT INTO groups (id, name) VALUES (1, 'LiveWAL');", on: db)
+        try execSQLite("INSERT INTO snippets (id, group_id, abbreviation, expansion) VALUES (1, 1, 'wal1', 'From WAL frame');", on: db)
+
+        // Confirm WAL sidecar exists while writer stays open.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path + "-wal"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+        let snapshotsBefore = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+                .filter { $0.hasPrefix("devtype-atext-sqlite-") } ?? []
+        )
+
+        // Import while writer connection holds the WAL database open.
+        let plan = try SnippetImporter.prepareImport(from: liveDir)
+        XCTAssertEqual(plan.kind, .aText)
+        XCTAssertEqual(plan.snippetCount, 1)
+        let group = try XCTUnwrap(plan.groups.first { $0.name == "LiveWAL" })
+        XCTAssertEqual(group.snippets.first?.triggerKeyword, "wal1")
+        XCTAssertEqual(group.snippets.first?.replacementText, "From WAL frame")
+
+        // All temporary snapshot directories created during import must be deleted.
+        let snapshotsAfter = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+                .filter { $0.hasPrefix("devtype-atext-sqlite-") } ?? []
+        )
+        XCTAssertEqual(snapshotsAfter.subtracting(snapshotsBefore), [])
+    }
+
+    func testUnknownAndEncryptedSQLiteStoresEmitActionableRemediationError() throws {
+        let baseDir = try makeTempDir("atext-unsupported-sqlite")
+        defer { removeTempDir(baseDir) }
+
+        // 1. Live aText folder with empty SQLite database (no tables)
+        let emptyLiveDir = baseDir.appendingPathComponent("empty/com.trankynam.aText", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyLiveDir, withIntermediateDirectories: true)
+        let emptyDB = emptyLiveDir.appendingPathComponent("aText.sqlite")
+        try createSQLiteDatabase(at: emptyDB, statements: [])
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: emptyLiveDir), .aText)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: emptyLiveDir)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .unsupportedATextSQLiteStore)
+            let description = error.localizedDescription
+            XCTAssertTrue(description.contains(".atext"))
+            XCTAssertFalse(description.contains(emptyLiveDir.path))
+        }
+
+        // 2. Live aText folder with unrecognized SQLite schema
+        let unknownLiveDir = baseDir.appendingPathComponent("unknown/com.trankynam.aText", isDirectory: true)
+        try FileManager.default.createDirectory(at: unknownLiveDir, withIntermediateDirectories: true)
+        let unknownDB = unknownLiveDir.appendingPathComponent("aText.db")
+        try createSQLiteDatabase(at: unknownDB, statements: [
+            "CREATE TABLE encrypted_blobs (id INTEGER PRIMARY KEY, ciphertext BLOB);",
+            "INSERT INTO encrypted_blobs (id, ciphertext) VALUES (1, X'01020304');"
+        ])
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: unknownLiveDir), .aText)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: unknownLiveDir)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .unsupportedATextSQLiteStore)
+        }
+
+        // 3. Live aText folder with encrypted/non-SQLite-header .db file
+        let encryptedLiveDir = baseDir.appendingPathComponent("encrypted/com.trankynam.aText", isDirectory: true)
+        try FileManager.default.createDirectory(at: encryptedLiveDir, withIntermediateDirectories: true)
+        let encryptedDB = encryptedLiveDir.appendingPathComponent("aText.db")
+        try Data(repeating: 0xA5, count: 64).write(to: encryptedDB)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: encryptedLiveDir), .aText)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: encryptedLiveDir)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .unsupportedATextSQLiteStore)
+        }
+
+        // 4. Unrelated SQLite file outside known aText folder layout must NOT be claimed as aText
+        let unrelatedDir = baseDir.appendingPathComponent("unrelated", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelatedDir, withIntermediateDirectories: true)
+        let unrelatedDB = unrelatedDir.appendingPathComponent("app.sqlite")
+        try createSQLiteDatabase(at: unrelatedDB, statements: [
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT);"
+        ])
+        XCTAssertNil(SnippetImporter.detectKind(at: unrelatedDB))
+        XCTAssertNil(SnippetImporter.detectKind(at: unrelatedDir))
+    }
+
+    func testSQLiteResourceLimitsEnforcedForOversizedDatabaseAndRows() throws {
+        let dir = try makeTempDir("atext-sqlite-limits")
+        defer { removeTempDir(dir) }
+
+        let dbURL = dir.appendingPathComponent("large.sqlite3")
+        let bigPayload = String(repeating: "x", count: 40_000)
+        try createSQLiteDatabase(at: dbURL, statements: [
+            "CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT);",
+            "CREATE TABLE snippets (id INTEGER PRIMARY KEY, group_id INTEGER, abbreviation TEXT, expansion TEXT);",
+            "INSERT INTO groups (id, name) VALUES (1, 'Big');",
+            "INSERT INTO snippets (id, group_id, abbreviation, expansion) VALUES (1, 1, 's1', '\(bigPayload)');",
+            "INSERT INTO snippets (id, group_id, abbreviation, expansion) VALUES (2, 1, 's2', 'small');"
+        ])
+
+        // 1. Tight aggregate byte budget smaller than DB file size fails before snapshot copy.
+        let tinyByteLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 32,
+            maxAggregateBytes: 1_024,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try ATextImporter.importFrom(dbURL, limits: tinyByteLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+
+        // 2. Budget large enough for the DB file size on disk, but too small for row text bytes,
+        // must trigger sqlite3_column_bytes budget check before allocating the oversized row string.
+        let dbSize = try XCTUnwrap(dbURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let rowTightLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 32,
+            maxAggregateBytes: dbSize + 4_096,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try ATextImporter.importFrom(dbURL, limits: rowTightLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+
+        // 3. Tight snippet count limit triggers .snippetCount.
+        let tightSnippetLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 32,
+            maxAggregateBytes: 1_024 * 1_024,
+            maxSnippetCount: 1
+        )
+        XCTAssertThrowsError(try ATextImporter.importFrom(dbURL, limits: tightSnippetLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.snippetCount))
+        }
     }
 }

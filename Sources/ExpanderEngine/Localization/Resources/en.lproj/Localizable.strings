@@ -96,6 +96,7 @@
 "alert.import.failed.liveMacOSEmpty" = "No macOS Text Replacements were found in this Mac's preferences. Recent macOS versions keep them where DevType cannot read them directly. To import them, open System Settings > Keyboard > Text Replacements, select the entries, drag them to the Desktop to save a .plist file, then import that file.";
 "alert.import.failed.schema" = "This snippet file was created by a newer version of DevType. Update DevType before importing it.";
 "alert.import.failed.malformed" = "The selected snippet data could not be parsed. Repair the source file or choose another copy, then retry.";
+"alert.import.failed.aTextSQLiteUnsupported" = "This aText database uses an encrypted or unrecognized format that DevType cannot read directly. Open aText, export your snippets as a .atext file, and import that exported file instead.";
 "alert.import.failed.access" = "DevType could not read the selected item. Check its access permissions or choose a readable copy, then retry.";
 "alert.import.failed.limit.files" = "This library contains too many files to import safely. Choose a smaller export or split it into separate imports.";
 "alert.import.failed.limit.bytes" = "This library contains too much data to import safely. Choose a smaller export or split it into separate imports.";

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SQLite3
 
 /// Imports snippet libraries from native aText `.atext` backups and local aText data folders
 /// safely in memory, preserving group hierarchies, enabled states, trigger affixes, case rules,
@@ -97,7 +98,13 @@ public enum ATextImporter {
         var parsedGroupCount = 0
         var archiveDepth = 0
         var groupDepth = 0
+        var sawRecognizedSQLiteSchema = false
+        var sawUnsupportedSQLiteStore = false
     }
+
+    private static let sqliteMagicHeader = Data("SQLite format 3\0".utf8)
+    private static let sqliteExtensions: Set<String> = ["db", "sqlite", "sqlite3"]
+    private static let sqliteBusyTimeoutMilliseconds: Int32 = 250
 
     private static let maxDirectoryDepth = 16
     static let maxNestedArchiveDepth = 4
@@ -206,24 +213,48 @@ public enum ATextImporter {
         var acc = Accumulator()
         if !isDir.boolValue {
             try budget.registerFile(url)
-            guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: url) else {
-                throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+            if isSQLiteCandidateFile(at: url) {
+                try parseSQLiteFile(
+                    at: url,
+                    fallbackName: defaultGroupName(from: url),
+                    parentID: nil,
+                    attachments: SidecarAttachments(),
+                    imageStore: imageStore,
+                    richTextStore: richTextStore,
+                    stageAttachments: stageAttachments,
+                    stageRichTextDocuments: stageRichTextDocuments,
+                    budget: budget,
+                    accumulator: &acc
+                )
+                if acc.parsedGroupCount == 0 {
+                    if acc.sawUnsupportedSQLiteStore {
+                        throw SnippetImporter.ImportError.unsupportedATextSQLiteStore
+                    }
+                    if acc.sawRecognizedSQLiteSchema {
+                        throw SnippetImporter.ImportError.noImportableSnippets(url.path)
+                    }
+                    throw SnippetImporter.ImportError.malformedSource(url.path)
+                }
+            } else {
+                guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: url) else {
+                    throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+                }
+                try budget.consumeBytes(data.count, from: url)
+                let fallbackName = defaultGroupName(from: url)
+                try parseFileData(
+                    data,
+                    fallbackName: fallbackName,
+                    sourcePath: url.path,
+                    parentID: nil,
+                    attachments: SidecarAttachments(),
+                    imageStore: imageStore,
+                    richTextStore: richTextStore,
+                    stageAttachments: stageAttachments,
+                    stageRichTextDocuments: stageRichTextDocuments,
+                    budget: budget,
+                    accumulator: &acc
+                )
             }
-            try budget.consumeBytes(data.count, from: url)
-            let fallbackName = defaultGroupName(from: url)
-            try parseFileData(
-                data,
-                fallbackName: fallbackName,
-                sourcePath: url.path,
-                parentID: nil,
-                attachments: SidecarAttachments(),
-                imageStore: imageStore,
-                richTextStore: richTextStore,
-                stageAttachments: stageAttachments,
-                stageRichTextDocuments: stageRichTextDocuments,
-                budget: budget,
-                accumulator: &acc
-            )
         } else {
             try parseDirectory(
                 at: url,
@@ -236,7 +267,13 @@ public enum ATextImporter {
                 budget: budget,
                 accumulator: &acc
             )
-            guard acc.parsedGroupCount > 0 else {
+            if acc.parsedGroupCount == 0 {
+                if acc.sawUnsupportedSQLiteStore {
+                    throw SnippetImporter.ImportError.unsupportedATextSQLiteStore
+                }
+                if acc.sawRecognizedSQLiteSchema {
+                    throw SnippetImporter.ImportError.noImportableSnippets(url.path)
+                }
                 throw SnippetImporter.ImportError.malformedSource(url.path)
             }
         }
@@ -303,6 +340,7 @@ public enum ATextImporter {
         }
 
         var aTextFiles: [URL] = []
+        var sqliteFiles: [URL] = []
         var manifestFiles: [URL] = []
         var subdirectories: [URL] = []
         var attachments = SidecarAttachments()
@@ -322,8 +360,13 @@ public enum ATextImporter {
                     subdirectories.append(child)
                 }
             } else if values?.isRegularFile == true {
+                if isSQLiteSidecarFileName(child.lastPathComponent) {
+                    continue
+                }
                 if ext == "atext" {
                     aTextFiles.append(child)
+                } else if isSQLiteCandidateFile(at: child) {
+                    sqliteFiles.append(child)
                 } else if ext == "plist" || ext == "json" {
                     manifestFiles.append(child)
                 } else if ext == "rtf" {
@@ -355,6 +398,23 @@ public enum ATextImporter {
         }
 
         if aTextFiles.isEmpty {
+            for sqliteFile in sqliteFiles {
+                try parseSQLiteFile(
+                    at: sqliteFile,
+                    fallbackName: defaultGroupName(from: sqliteFile),
+                    parentID: parentID,
+                    attachments: attachments,
+                    imageStore: imageStore,
+                    richTextStore: richTextStore,
+                    stageAttachments: stageAttachments,
+                    stageRichTextDocuments: stageRichTextDocuments,
+                    budget: budget,
+                    accumulator: &accumulator
+                )
+            }
+        }
+
+        if aTextFiles.isEmpty && sqliteFiles.isEmpty {
             for manifest in manifestFiles {
                 guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: manifest) else {
                     throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
@@ -474,6 +534,25 @@ public enum ATextImporter {
                 budget: budget,
                 accumulator: &accumulator
             )
+            return
+        }
+
+        if isSQLiteHeader(data) {
+            try parseSQLiteData(
+                data,
+                fallbackName: fallbackName,
+                parentID: parentID,
+                attachments: attachments,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageRichTextDocuments,
+                budget: budget,
+                accumulator: &accumulator
+            )
+            if accumulator.parsedGroupCount == 0 && accumulator.sawUnsupportedSQLiteStore {
+                throw SnippetImporter.ImportError.unsupportedATextSQLiteStore
+            }
             return
         }
 
@@ -1861,5 +1940,1152 @@ public enum ATextImporter {
             if let number = dict[key] as? NSNumber { return number.boolValue }
         }
         return nil
+    }
+
+    // MARK: - SQLite3 Live Folder Reader
+
+    private struct SQLiteColumnInfo {
+        let name: String
+        let normalizedName: String
+    }
+
+    private struct SQLiteTableInfo {
+        let name: String
+        let normalizedTableName: String
+        let isCoreDataStyle: Bool
+        let columns: [SQLiteColumnInfo]
+
+        func column(matching normalizedCandidates: [String]) -> SQLiteColumnInfo? {
+            for candidate in normalizedCandidates {
+                if let match = columns.first(where: { $0.normalizedName == candidate }) {
+                    return match
+                }
+            }
+            return nil
+        }
+    }
+
+    private struct DiscoveredSQLiteSchema {
+        let groupTable: SQLiteTableInfo?
+        let snippetTable: SQLiteTableInfo
+    }
+
+    private struct SQLiteGroupRecord {
+        let uuid: UUID
+        let keyTokens: [String]
+        let parentKeyToken: String?
+        var dict: [String: Any]
+        var items: [[String: Any]]
+    }
+
+    private static let sqliteGroupTableNames: Set<String> = [
+        "group", "groups", "snippetgroup", "snippetgroups", "itemgroup", "itemgroups",
+        "folder", "folders", "category", "categories", "atextgroup", "atextgroups",
+        "set", "sets", "collection", "collections"
+    ]
+    private static let sqliteSnippetTableNames: Set<String> = [
+        "snippet", "snippets", "item", "items", "abbreviation", "abbreviations",
+        "phrase", "phrases", "entry", "entries", "atextsnippet", "atextsnippets",
+        "atextitem", "atextitems"
+    ]
+    private static let sqliteAbbreviationColumns = [
+        "abbreviation", "abbrev", "trigger", "triggerkeyword", "shortcut", "phrasetrigger", "keyword"
+    ]
+    private static let sqlitePlainBodyColumns = [
+        "plaintext", "phrase", "expansion", "replacement", "text", "value", "content", "body"
+    ]
+    private static let sqliteRichTextColumns = [
+        "rtfddata", "rtfdata", "richtext", "rtf", "formattedtext"
+    ]
+    private static let sqliteImageColumns = [
+        "imagedata", "picturedata", "image", "picture", "pngdata", "tiffdata"
+    ]
+    private static let sqliteScriptColumns = [
+        "script", "command"
+    ]
+    private static let sqliteAnyBodyColumns =
+        sqlitePlainBodyColumns + sqliteRichTextColumns + sqliteImageColumns + sqliteScriptColumns
+    private static let sqliteGroupIDColumns = [
+        "pk", "id", "uuid", "uuidstring", "uid", "identifier", "groupid"
+    ]
+    private static let sqliteGroupNameColumns = [
+        "name", "groupname", "title", "label"
+    ]
+    private static let sqliteParentRefColumns = [
+        "parentid", "parentuuid", "parentgroup", "parentgroupid", "parent"
+    ]
+    private static let sqliteSnippetGroupRefColumns = [
+        "groupid", "groupuuid", "group", "parentid", "parentuuid", "parent", "folderid", "folder", "categoryid"
+    ]
+    private static let sqliteDeletedColumns = [
+        "deleted", "isdeleted", "wasdeleted", "trashed", "istrashed"
+    ]
+    private static let sqliteEncryptedColumns = [
+        "encrypted", "isencrypted", "passwordprotected", "locked", "islocked"
+    ]
+    private static let sqliteHousekeepingColumns: Set<String> = [
+        "pk", "id", "uuid", "uuidstring", "uid", "identifier",
+        "ent", "opt", "zent", "zopt", "z_ent", "z_opt", "z_pk",
+        "sortorder", "order", "position", "index", "rank",
+        "usagecount", "usecount", "expandedcount", "lastused", "lastuseddate",
+        "syncid", "version", "flags", "notes", "note", "comment",
+        "icon", "color", "hotkey", "shortcutkey", "hash", "checksum",
+        "cloudid", "recordname", "deleted", "isdeleted", "wasdeleted", "trashed", "istrashed"
+    ]
+    private static let sqliteKnownGroupColumns: Set<String> = Set(
+        sqliteGroupIDColumns + sqliteGroupNameColumns + sqliteParentRefColumns
+            + sqliteDeletedColumns + sqliteEncryptedColumns + [
+                "enabled", "isenabled", "active", "disabled", "isdisabled",
+                "prefix", "abbreviationprefix", "triggerprefix",
+                "suffix", "abbreviationsuffix", "triggersuffix",
+                "casemode", "casematching", "abbreviationmode", "casesensitivity",
+                "casesensitive", "iscasesensitive",
+                "propagatecase", "adaptcase", "autocapitalize", "matchcase",
+                "delimitermode", "expansionmode", "expandaftermode", "expandmode", "triggermode",
+                "abandondelimiter", "consumedelimiter", "expandimmediately", "immediate",
+                "wholeword", "requirewordboundary", "wordboundary",
+                "customdelimiters", "delimitercharacters", "delimiterset", "delimiters",
+                "includeapps", "includebundleids", "includedapplications", "onlyinapps", "allowedapps", "allowapps",
+                "excludeapps", "excludebundleids", "excludedapplications", "exceptinapps", "excludedapps", "blockapps", "disabledapps",
+                "apps", "applications", "targetapps", "appidentifiers", "bundleidentifiers", "bundleids", "applist",
+                "appscopemode", "expandinmode", "applicationscopemode", "appfiltermode", "applicationfiltermode", "appsmode", "applicationmode",
+                "creationdate", "createdat", "created", "modificationdate", "modifiedat", "updatedat", "modified"
+            ]
+    ).union(sqliteHousekeepingColumns)
+    private static let sqliteKnownSnippetColumns: Set<String> = Set(
+        sqliteAbbreviationColumns + sqliteAnyBodyColumns + sqliteSnippetGroupRefColumns
+            + sqliteDeletedColumns + sqliteEncryptedColumns + [
+                "label", "description", "title", "name",
+                "type", "kind", "contenttype", "itemtype", "snippettype",
+                "enabled", "isenabled", "active", "disabled", "isdisabled",
+                "casemode", "casematching", "abbreviationmode", "casesensitivity",
+                "casesensitive", "iscasesensitive",
+                "propagatecase", "adaptcase", "autocapitalize", "matchcase",
+                "delimitermode", "expansionmode", "expandaftermode", "expandmode", "triggermode",
+                "abandondelimiter", "consumedelimiter", "expandimmediately", "immediate",
+                "wholeword", "requirewordboundary", "wordboundary",
+                "creationdate", "createdat", "created", "modificationdate", "modifiedat", "updatedat", "modified"
+            ]
+    ).union(sqliteHousekeepingColumns)
+
+    static func isSQLiteSidecarFileName(_ fileName: String) -> Bool {
+        let lower = fileName.lowercased()
+        return lower.hasSuffix("-wal") || lower.hasSuffix("-shm") || lower.hasSuffix("-journal")
+    }
+
+    static func isSQLiteHeader(_ data: Data) -> Bool {
+        data.count >= sqliteMagicHeader.count
+            && data.prefix(sqliteMagicHeader.count) == sqliteMagicHeader
+    }
+
+    static func hasSQLiteHeader(at url: URL) -> Bool {
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard let header = try handle.read(upToCount: sqliteMagicHeader.count) else {
+                return false
+            }
+            return isSQLiteHeader(header)
+        } catch {
+            return false
+        }
+    }
+
+    static func isSQLiteCandidateFile(at url: URL) -> Bool {
+        if isSQLiteSidecarFileName(url.lastPathComponent) {
+            return false
+        }
+        let ext = url.pathExtension.lowercased()
+        if sqliteExtensions.contains(ext) {
+            return true
+        }
+        if ext.isEmpty {
+            return hasSQLiteHeader(at: url)
+        }
+        return false
+    }
+
+    static func isKnownDataFolderLayout(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        if name == "com.trankynam.atext" || name == "group.com.trankynam.atext" {
+            return true
+        }
+        if name == "atext" {
+            let parentName = url.deletingLastPathComponent().lastPathComponent.lowercased()
+            return parentName == "application support"
+        }
+        return false
+    }
+
+    static func isATextSQLiteFile(
+        at url: URL,
+        budget: SnippetImporter.ResourceBudget
+    ) throws -> Bool {
+        guard hasSQLiteHeader(at: url) else { return false }
+        let matched: Bool? = try withReadOnlySQLiteSnapshot(of: url, budget: budget) { db in
+            discoverSQLiteSchema(in: db) != nil
+        }
+        return matched == true
+    }
+
+    private static func withReadOnlySQLiteSnapshot<T>(
+        of url: URL,
+        budget: SnippetImporter.ResourceBudget,
+        body: (OpaquePointer) throws -> T?
+    ) throws -> T? {
+        let fm = FileManager.default
+        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
+            return nil
+        }
+        let dbBytes = values?.fileSize ?? 0
+        guard dbBytes >= 0, dbBytes <= SnippetImporter.SnippetImportLimits.maxSourceFileBytes else {
+            throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+
+        var sidecars: [(url: URL, bytes: Int)] = []
+        var totalSnapshotBytes = dbBytes
+        for suffix in ["-wal", "-shm"] {
+            let sidecarURL = URL(fileURLWithPath: url.path + suffix)
+            guard fm.fileExists(atPath: sidecarURL.path) else { continue }
+            let sidecarValues = try? sidecarURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard sidecarValues?.isSymbolicLink != true, sidecarValues?.isRegularFile == true else {
+                continue
+            }
+            let sidecarBytes = sidecarValues?.fileSize ?? 0
+            guard sidecarBytes >= 0,
+                  sidecarBytes <= SnippetImporter.SnippetImportLimits.maxSourceFileBytes - totalSnapshotBytes else {
+                throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+            }
+            totalSnapshotBytes += sidecarBytes
+            sidecars.append((sidecarURL, sidecarBytes))
+        }
+
+        try budget.consumeBytes(dbBytes, from: url)
+        for sidecar in sidecars {
+            try budget.registerFile(sidecar.url)
+            try budget.consumeBytes(sidecar.bytes, from: sidecar.url)
+        }
+
+        let snapshotDir = fm.temporaryDirectory.appendingPathComponent(
+            "devtype-atext-sqlite-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(
+            at: snapshotDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer {
+            try? fm.removeItem(at: snapshotDir)
+        }
+
+        let snapshotDBURL = snapshotDir.appendingPathComponent(url.lastPathComponent)
+        try fm.copyItem(at: url, to: snapshotDBURL)
+        for sidecar in sidecars {
+            let dest = snapshotDir.appendingPathComponent(sidecar.url.lastPathComponent)
+            try fm.copyItem(at: sidecar.url, to: dest)
+        }
+
+        var db: OpaquePointer?
+        let openResult = sqlite3_open_v2(snapshotDBURL.path, &db, SQLITE_OPEN_READONLY, nil)
+        defer {
+            if let db {
+                _ = sqlite3_close(db)
+            }
+        }
+        guard openResult == SQLITE_OK, let db else {
+            return nil
+        }
+
+        _ = sqlite3_busy_timeout(db, sqliteBusyTimeoutMilliseconds)
+        return try body(db)
+    }
+
+    private static func withReadOnlySQLiteSnapshot<T>(
+        of data: Data,
+        fallbackFileName: String,
+        body: (OpaquePointer) throws -> T?
+    ) throws -> T? {
+        guard data.count <= SnippetImporter.SnippetImportLimits.maxSourceFileBytes else {
+            throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+        }
+        let fm = FileManager.default
+        let snapshotDir = fm.temporaryDirectory.appendingPathComponent(
+            "devtype-atext-sqlite-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fm.createDirectory(
+            at: snapshotDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer {
+            try? fm.removeItem(at: snapshotDir)
+        }
+
+        let safeName = fallbackFileName.isEmpty ? "aText.sqlite" : fallbackFileName
+        let snapshotDBURL = snapshotDir.appendingPathComponent(safeName)
+        try data.write(to: snapshotDBURL, options: .atomic)
+
+        var db: OpaquePointer?
+        let openResult = sqlite3_open_v2(snapshotDBURL.path, &db, SQLITE_OPEN_READONLY, nil)
+        defer {
+            if let db {
+                _ = sqlite3_close(db)
+            }
+        }
+        guard openResult == SQLITE_OK, let db else {
+            return nil
+        }
+
+        _ = sqlite3_busy_timeout(db, sqliteBusyTimeoutMilliseconds)
+        return try body(db)
+    }
+
+    private static func parseSQLiteFile(
+        at url: URL,
+        fallbackName: String,
+        parentID: UUID?,
+        attachments: SidecarAttachments,
+        imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore?,
+        stageAttachments: Bool,
+        stageRichTextDocuments: Bool,
+        budget: SnippetImporter.ResourceBudget,
+        accumulator: inout Accumulator
+    ) throws {
+        guard hasSQLiteHeader(at: url) else {
+            DevTypeLog.store.warning("[Import] aText SQLite file missing SQLite 3 header (possibly encrypted or corrupt)")
+            accumulator.sawUnsupportedSQLiteStore = true
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: url.lastPathComponent,
+                groupName: fallbackName,
+                severity: .skipped,
+                reason: .unsupportedMatch
+            ))
+            return
+        }
+
+        let parsed: Bool? = try withReadOnlySQLiteSnapshot(of: url, budget: budget) { db in
+            try parseSQLiteDatabase(
+                db,
+                fallbackName: fallbackName,
+                displayFileName: url.lastPathComponent,
+                parentID: parentID,
+                attachments: attachments,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageRichTextDocuments,
+                budget: budget,
+                accumulator: &accumulator
+            )
+            return true
+        }
+        if parsed == nil {
+            DevTypeLog.store.warning("[Import] aText SQLite snapshot could not be opened read-only")
+            accumulator.sawUnsupportedSQLiteStore = true
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: url.lastPathComponent,
+                groupName: fallbackName,
+                severity: .skipped,
+                reason: .unsupportedMatch
+            ))
+        }
+    }
+
+    private static func parseSQLiteData(
+        _ data: Data,
+        fallbackName: String,
+        parentID: UUID?,
+        attachments: SidecarAttachments,
+        imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore?,
+        stageAttachments: Bool,
+        stageRichTextDocuments: Bool,
+        budget: SnippetImporter.ResourceBudget,
+        accumulator: inout Accumulator
+    ) throws {
+        let parsed: Bool? = try withReadOnlySQLiteSnapshot(of: data, fallbackFileName: "aText.sqlite") { db in
+            try parseSQLiteDatabase(
+                db,
+                fallbackName: fallbackName,
+                displayFileName: fallbackName,
+                parentID: parentID,
+                attachments: attachments,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageRichTextDocuments,
+                budget: budget,
+                accumulator: &accumulator
+            )
+            return true
+        }
+        if parsed == nil {
+            DevTypeLog.store.warning("[Import] aText SQLite data payload could not be opened read-only")
+            accumulator.sawUnsupportedSQLiteStore = true
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: fallbackName,
+                groupName: fallbackName,
+                severity: .skipped,
+                reason: .unsupportedMatch
+            ))
+        }
+    }
+
+    private static func parseSQLiteDatabase(
+        _ db: OpaquePointer,
+        fallbackName: String,
+        displayFileName: String,
+        parentID: UUID?,
+        attachments: SidecarAttachments,
+        imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore?,
+        stageAttachments: Bool,
+        stageRichTextDocuments: Bool,
+        budget: SnippetImporter.ResourceBudget,
+        accumulator: inout Accumulator
+    ) throws {
+        guard let schema = discoverSQLiteSchema(in: db) else {
+            DevTypeLog.store.warning("[Import] aText SQLite database contains no recognized snippet tables")
+            accumulator.sawUnsupportedSQLiteStore = true
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: displayFileName,
+                groupName: fallbackName,
+                severity: .skipped,
+                reason: .unsupportedMatch
+            ))
+            return
+        }
+
+        accumulator.sawRecognizedSQLiteSchema = true
+
+        // Emit structured diagnostics for unrecognized non-housekeeping columns.
+        if let groupTable = schema.groupTable {
+            for column in groupTable.columns where !sqliteKnownGroupColumns.contains(column.normalizedName) {
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: column.name,
+                    groupName: fallbackName,
+                    severity: .downgraded,
+                    reason: .unsupportedMatch
+                ))
+            }
+        }
+        for column in schema.snippetTable.columns where !sqliteKnownSnippetColumns.contains(column.normalizedName) {
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: column.name,
+                groupName: fallbackName,
+                severity: .downgraded,
+                reason: .unsupportedMatch
+            ))
+        }
+
+        var groupRecords: [SQLiteGroupRecord] = []
+        var groupIndexByKey: [String: Int] = [:]
+        var encryptedGroupKeys: Set<String> = []
+
+        if let groupTable = schema.groupTable {
+            let loadedGroups = try readSQLiteGroupRows(
+                from: groupTable,
+                in: db,
+                fallbackName: fallbackName,
+                budget: budget,
+                encryptedGroupKeys: &encryptedGroupKeys,
+                accumulator: &accumulator
+            )
+            groupRecords = loadedGroups
+            for (index, record) in groupRecords.enumerated() {
+                for token in record.keyTokens {
+                    groupIndexByKey[token] = index
+                }
+            }
+        }
+
+        var orphanItems: [[String: Any]] = []
+        try readSQLiteSnippetRows(
+            from: schema.snippetTable,
+            in: db,
+            fallbackName: fallbackName,
+            groupRecords: &groupRecords,
+            groupIndexByKey: groupIndexByKey,
+            encryptedGroupKeys: encryptedGroupKeys,
+            orphanItems: &orphanItems,
+            budget: budget,
+            accumulator: &accumulator
+        )
+
+        var rootGroupDicts = assembleSQLiteGroupHierarchy(from: groupRecords)
+        if !orphanItems.isEmpty {
+            rootGroupDicts.append([
+                "name": fallbackName,
+                "items": orphanItems
+            ])
+        }
+
+        for groupDict in rootGroupDicts {
+            try parseGroupDictionary(
+                groupDict,
+                fallbackName: fallbackName,
+                parentID: parentID,
+                attachments: attachments,
+                imageStore: imageStore,
+                richTextStore: richTextStore,
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageRichTextDocuments,
+                budget: budget,
+                accumulator: &accumulator
+            )
+        }
+    }
+
+    private static func quotedSQLiteIdentifier(_ identifier: String) -> String {
+        "\"\(identifier.replacingOccurrences(of: "\"", with: "\"\""))\""
+    }
+
+    private static func normalizeSQLiteName(_ raw: String, stripCoreDataPrefix: Bool) -> String {
+        var lower = raw.lowercased()
+        if stripCoreDataPrefix {
+            if lower == "z_pk" {
+                return "pk"
+            }
+            if lower.hasPrefix("z"), lower.count > 1, !lower.hasPrefix("z_") {
+                lower.removeFirst()
+            }
+        }
+        return lower.replacingOccurrences(of: "_", with: "")
+    }
+
+    private static func discoverSQLiteSchema(in db: OpaquePointer) -> DiscoveredSQLiteSchema? {
+        let masterSQL = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, masterSQL, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return nil
+        }
+        defer { _ = sqlite3_finalize(statement) }
+
+        var tableNames: [String] = []
+        while true {
+            let stepResult = sqlite3_step(statement)
+            if stepResult == SQLITE_ROW {
+                if let name = sqliteColumnText(statement, column: 0), !name.isEmpty {
+                    tableNames.append(name)
+                }
+            } else if stepResult == SQLITE_DONE {
+                break
+            } else {
+                return nil
+            }
+        }
+
+        var tables: [SQLiteTableInfo] = []
+        for tableName in tableNames {
+            let lower = tableName.lowercased()
+            if lower.hasPrefix("z_") || lower == "ztextreplacemententry" {
+                continue
+            }
+            let isCoreDataStyle = tableName.hasPrefix("Z") && tableName.count > 1
+            let normalizedTableName = normalizeSQLiteName(tableName, stripCoreDataPrefix: isCoreDataStyle)
+            guard let columns = readSQLiteTableColumns(tableName: tableName, isCoreDataStyle: isCoreDataStyle, in: db),
+                  !columns.isEmpty else {
+                continue
+            }
+            tables.append(SQLiteTableInfo(
+                name: tableName,
+                normalizedTableName: normalizedTableName,
+                isCoreDataStyle: isCoreDataStyle,
+                columns: columns
+            ))
+        }
+
+        let snippetCandidates = tables.filter { table in
+            table.column(matching: sqliteAbbreviationColumns) != nil
+                && table.column(matching: sqliteAnyBodyColumns) != nil
+        }
+        guard let snippetTable = snippetCandidates.max(by: { lhs, rhs in
+            let lhsScore = sqliteSnippetTableScore(lhs)
+            let rhsScore = sqliteSnippetTableScore(rhs)
+            if lhsScore != rhsScore { return lhsScore < rhsScore }
+            return lhs.name > rhs.name
+        }) else {
+            return nil
+        }
+
+        let groupCandidates = tables.filter { table in
+            table.name != snippetTable.name
+                && sqliteGroupTableNames.contains(table.normalizedTableName)
+                && table.column(matching: sqliteGroupNameColumns) != nil
+                && table.column(matching: sqliteGroupIDColumns) != nil
+        }
+        let groupTable = groupCandidates.max(by: { lhs, rhs in
+            let lhsScore = sqliteGroupTableScore(lhs)
+            let rhsScore = sqliteGroupTableScore(rhs)
+            if lhsScore != rhsScore { return lhsScore < rhsScore }
+            return lhs.name > rhs.name
+        })
+
+        return DiscoveredSQLiteSchema(groupTable: groupTable, snippetTable: snippetTable)
+    }
+
+    private static func sqliteSnippetTableScore(_ table: SQLiteTableInfo) -> Int {
+        var score = sqliteSnippetTableNames.contains(table.normalizedTableName) ? 100 : 0
+        for column in table.columns where sqliteKnownSnippetColumns.contains(column.normalizedName) {
+            score += 1
+        }
+        return score
+    }
+
+    private static func sqliteGroupTableScore(_ table: SQLiteTableInfo) -> Int {
+        var score = sqliteGroupTableNames.contains(table.normalizedTableName) ? 100 : 0
+        for column in table.columns where sqliteKnownGroupColumns.contains(column.normalizedName) {
+            score += 1
+        }
+        return score
+    }
+
+    private static func readSQLiteTableColumns(
+        tableName: String,
+        isCoreDataStyle: Bool,
+        in db: OpaquePointer
+    ) -> [SQLiteColumnInfo]? {
+        let sql = "PRAGMA table_info(\(quotedSQLiteIdentifier(tableName)))"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return nil
+        }
+        defer { _ = sqlite3_finalize(statement) }
+
+        var columns: [SQLiteColumnInfo] = []
+        while true {
+            let stepResult = sqlite3_step(statement)
+            if stepResult == SQLITE_ROW {
+                if let colName = sqliteColumnText(statement, column: 1), !colName.isEmpty {
+                    let normalized = normalizeSQLiteName(colName, stripCoreDataPrefix: isCoreDataStyle)
+                    columns.append(SQLiteColumnInfo(name: colName, normalizedName: normalized))
+                }
+            } else if stepResult == SQLITE_DONE {
+                break
+            } else {
+                return nil
+            }
+        }
+        return columns
+    }
+
+    private static func readSQLiteGroupRows(
+        from table: SQLiteTableInfo,
+        in db: OpaquePointer,
+        fallbackName: String,
+        budget: SnippetImporter.ResourceBudget,
+        encryptedGroupKeys: inout Set<String>,
+        accumulator: inout Accumulator
+    ) throws -> [SQLiteGroupRecord] {
+        let columns = table.columns.filter { sqliteKnownGroupColumns.contains($0.normalizedName) }
+        guard !columns.isEmpty else { return [] }
+
+        let selectList = columns.map { quotedSQLiteIdentifier($0.name) }.joined(separator: ", ")
+        let sql = "SELECT \(selectList) FROM \(quotedSQLiteIdentifier(table.name))"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return []
+        }
+        defer { _ = sqlite3_finalize(statement) }
+
+        var records: [SQLiteGroupRecord] = []
+        var rowIndex = 0
+        while true {
+            let stepResult = sqlite3_step(statement)
+            if stepResult == SQLITE_ROW {
+                rowIndex += 1
+                try budget.registerVirtualEntry("atext-sqlite-group:\(table.name):\(rowIndex)")
+
+                let rowValues = try readSQLiteRowValues(
+                    statement: statement,
+                    columns: columns,
+                    budget: budget
+                )
+
+                if isTruthySQLiteFlag(in: rowValues, keys: sqliteDeletedColumns) {
+                    continue
+                }
+
+                let rawName = firstSQLiteString(in: rowValues, keys: sqliteGroupNameColumns)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let groupName = (rawName?.isEmpty == false ? rawName : nil) ?? fallbackName
+
+                var keyTokens: [String] = []
+                for idKey in sqliteGroupIDColumns {
+                    if let token = sqliteIdentifierToken(rowValues[idKey]) {
+                        keyTokens.append(token)
+                    }
+                }
+
+                if isTruthySQLiteFlag(in: rowValues, keys: sqliteEncryptedColumns) {
+                    for token in keyTokens {
+                        encryptedGroupKeys.insert(token)
+                    }
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: groupName,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .secretSnippetSkipped
+                    ))
+                    continue
+                }
+
+                let existingUUID = firstSQLiteString(in: rowValues, keys: ["uuid", "uuidstring", "uid", "identifier"])
+                    .flatMap(UUID.init(uuidString:))
+                let groupUUID = existingUUID ?? UUID()
+                let parentKeyToken = sqliteParentRefColumns.compactMap { sqliteIdentifierToken(rowValues[$0]) }.first
+
+                var dict: [String: Any] = [
+                    "uuid": groupUUID.uuidString,
+                    "name": groupName
+                ]
+                applyCommonSQLiteMetadata(from: rowValues, to: &dict)
+
+                if let prefix = firstSQLiteString(in: rowValues, keys: ["prefix", "abbreviationprefix", "triggerprefix"]) {
+                    dict["prefix"] = prefix
+                }
+                if let suffix = firstSQLiteString(in: rowValues, keys: ["suffix", "abbreviationsuffix", "triggersuffix"]) {
+                    dict["suffix"] = suffix
+                }
+                if let customDelimiters = firstSQLiteString(in: rowValues, keys: ["customdelimiters", "delimitercharacters"]),
+                   !customDelimiters.isEmpty {
+                    dict["customDelimiters"] = customDelimiters
+                }
+                if let delimiterSet = firstSQLiteString(in: rowValues, keys: ["delimiterset", "delimiters"]),
+                   !delimiterSet.isEmpty {
+                    dict["delimiterSet"] = delimiterSet
+                }
+                if let includeApps = parseSQLiteAppList(from: rowValues, keys: ["includeapps", "includebundleids", "includedapplications", "onlyinapps", "allowedapps", "allowapps"]) {
+                    dict["includeApps"] = includeApps
+                }
+                if let excludeApps = parseSQLiteAppList(from: rowValues, keys: ["excludeapps", "excludebundleids", "excludedapplications", "exceptinapps", "excludedapps", "blockapps", "disabledapps"]) {
+                    dict["excludeApps"] = excludeApps
+                }
+                if let apps = parseSQLiteAppList(from: rowValues, keys: ["apps", "applications", "targetapps", "appidentifiers", "bundleidentifiers", "bundleids", "applist"]) {
+                    dict["apps"] = apps
+                }
+                if let appMode = rowValues["appscopemode"] ?? rowValues["expandinmode"] ?? rowValues["applicationscopemode"]
+                    ?? rowValues["appfiltermode"] ?? rowValues["applicationfiltermode"] ?? rowValues["appsmode"] ?? rowValues["applicationmode"] {
+                    dict["appScopeMode"] = appMode
+                }
+
+                records.append(SQLiteGroupRecord(
+                    uuid: groupUUID,
+                    keyTokens: keyTokens,
+                    parentKeyToken: parentKeyToken,
+                    dict: dict,
+                    items: []
+                ))
+            } else if stepResult == SQLITE_DONE {
+                break
+            } else {
+                break
+            }
+        }
+        return records
+    }
+
+    private static func readSQLiteSnippetRows(
+        from table: SQLiteTableInfo,
+        in db: OpaquePointer,
+        fallbackName: String,
+        groupRecords: inout [SQLiteGroupRecord],
+        groupIndexByKey: [String: Int],
+        encryptedGroupKeys: Set<String>,
+        orphanItems: inout [[String: Any]],
+        budget: SnippetImporter.ResourceBudget,
+        accumulator: inout Accumulator
+    ) throws {
+        let columns = table.columns.filter { sqliteKnownSnippetColumns.contains($0.normalizedName) }
+        guard !columns.isEmpty else { return }
+
+        let selectList = columns.map { quotedSQLiteIdentifier($0.name) }.joined(separator: ", ")
+        let sql = "SELECT \(selectList) FROM \(quotedSQLiteIdentifier(table.name))"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return
+        }
+        defer { _ = sqlite3_finalize(statement) }
+
+        while true {
+            let stepResult = sqlite3_step(statement)
+            if stepResult == SQLITE_ROW {
+                let rowValues = try readSQLiteRowValues(
+                    statement: statement,
+                    columns: columns,
+                    budget: budget
+                )
+
+                if isTruthySQLiteFlag(in: rowValues, keys: sqliteDeletedColumns) {
+                    continue
+                }
+
+                let groupKeyToken = sqliteSnippetGroupRefColumns.compactMap { sqliteIdentifierToken(rowValues[$0]) }.first
+                let targetGroupIndex = groupKeyToken.flatMap { groupIndexByKey[$0] }
+                let resolvedGroupName: String
+                if let idx = targetGroupIndex, let name = groupRecords[idx].dict["name"] as? String {
+                    resolvedGroupName = name
+                } else {
+                    resolvedGroupName = fallbackName
+                }
+
+                let isGroupEncrypted = groupKeyToken.map { encryptedGroupKeys.contains($0) } ?? false
+                if isGroupEncrypted || isTruthySQLiteFlag(in: rowValues, keys: sqliteEncryptedColumns) {
+                    let safeLabel = firstSQLiteString(in: rowValues, keys: ["label", "description", "title", "name"])?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: safeLabel,
+                        groupName: resolvedGroupName,
+                        severity: .skipped,
+                        reason: .secretSnippetSkipped
+                    ))
+                    continue
+                }
+
+                var dict: [String: Any] = [:]
+                let abbreviation = firstSQLiteString(in: rowValues, keys: sqliteAbbreviationColumns) ?? ""
+                dict["abbreviation"] = abbreviation
+
+                if let label = firstSQLiteString(in: rowValues, keys: ["label", "description", "title", "name"]) {
+                    dict["label"] = label
+                }
+
+                let plainText = firstSQLiteString(in: rowValues, keys: sqlitePlainBodyColumns) ?? ""
+                if !plainText.isEmpty {
+                    dict["plainText"] = plainText
+                }
+
+                if let script = firstSQLiteString(in: rowValues, keys: sqliteScriptColumns), !script.isEmpty {
+                    dict["script"] = script
+                }
+
+                if let typeVal = rowValues["type"] ?? rowValues["kind"] ?? rowValues["contenttype"]
+                    ?? rowValues["itemtype"] ?? rowValues["snippettype"] {
+                    dict["type"] = typeVal
+                }
+
+                // Rich text blob / string handling with diagnostics for undecodable blobs.
+                var skippedUndecodableRichText = false
+                for richKey in sqliteRichTextColumns {
+                    guard let rawRich = rowValues[richKey] else { continue }
+                    if let blob = rawRich as? Data, !blob.isEmpty {
+                        if let decoded = decodeRichTextData(blob) {
+                            dict[decoded.isRTFD ? "rtfdData" : "rtfData"] = blob
+                            if dict["type"] == nil {
+                                dict["type"] = "richText"
+                            }
+                        } else if !plainText.isEmpty {
+                            // Downgrade cleanly via parseSnippetDictionary's rich-text fallback.
+                            dict["type"] = "richText"
+                        } else {
+                            let safeTitle = (dict["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: abbreviation.trimmingCharacters(in: .whitespacesAndNewlines),
+                                title: safeTitle,
+                                groupName: resolvedGroupName,
+                                severity: .skipped,
+                                reason: .unsupportedMatch
+                            ))
+                            skippedUndecodableRichText = true
+                        }
+                        break
+                    } else if let str = rawRich as? String, !str.isEmpty {
+                        dict["richText"] = str
+                        if dict["type"] == nil {
+                            dict["type"] = "richText"
+                        }
+                        break
+                    }
+                }
+                if skippedUndecodableRichText {
+                    continue
+                }
+
+                for imageKey in sqliteImageColumns {
+                    if let imageData = rowValues[imageKey] as? Data, !imageData.isEmpty {
+                        dict["imageData"] = imageData
+                        break
+                    } else if let imageString = rowValues[imageKey] as? String, !imageString.isEmpty {
+                        dict["imageData"] = imageString
+                        break
+                    }
+                }
+
+                applyCommonSQLiteMetadata(from: rowValues, to: &dict)
+
+                if let createdRaw = rowValues["creationdate"] ?? rowValues["createdat"] ?? rowValues["created"],
+                   let createdDate = decodeSQLiteDate(from: createdRaw, isCoreDataStyle: table.isCoreDataStyle) {
+                    dict["creationDate"] = createdDate
+                }
+                if let modifiedRaw = rowValues["modificationdate"] ?? rowValues["modifiedat"] ?? rowValues["updatedat"] ?? rowValues["modified"],
+                   let modifiedDate = decodeSQLiteDate(from: modifiedRaw, isCoreDataStyle: table.isCoreDataStyle) {
+                    dict["modificationDate"] = modifiedDate
+                }
+
+                if let idx = targetGroupIndex {
+                    groupRecords[idx].items.append(dict)
+                } else {
+                    orphanItems.append(dict)
+                }
+            } else if stepResult == SQLITE_DONE {
+                break
+            } else {
+                break
+            }
+        }
+    }
+
+    private static func readSQLiteRowValues(
+        statement: OpaquePointer,
+        columns: [SQLiteColumnInfo],
+        budget: SnippetImporter.ResourceBudget
+    ) throws -> [String: Any] {
+        // Measure all stored column byte sizes before allocating any Swift String or Data.
+        var rowBytes = 0
+        for index in columns.indices {
+            let col = Int32(index)
+            let colType = sqlite3_column_type(statement, col)
+            if colType == SQLITE_TEXT || colType == SQLITE_BLOB {
+                let bytes = max(0, Int(sqlite3_column_bytes(statement, col)))
+                guard bytes <= Int.max - rowBytes else {
+                    throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+                }
+                rowBytes += bytes
+            }
+        }
+        if rowBytes > 0 {
+            try budget.consumeAdditionalBytes(rowBytes)
+        }
+
+        var values: [String: Any] = [:]
+        values.reserveCapacity(columns.count)
+        for (index, column) in columns.enumerated() {
+            let col = Int32(index)
+            switch sqlite3_column_type(statement, col) {
+            case SQLITE_NULL:
+                continue
+            case SQLITE_INTEGER:
+                values[column.normalizedName] = Int(clamping: sqlite3_column_int64(statement, col))
+            case SQLITE_FLOAT:
+                values[column.normalizedName] = sqlite3_column_double(statement, col)
+            case SQLITE_TEXT:
+                if let text = sqliteColumnText(statement, column: col) {
+                    values[column.normalizedName] = text
+                }
+            case SQLITE_BLOB:
+                let byteCount = Int(sqlite3_column_bytes(statement, col))
+                if byteCount > 0, let rawPtr = sqlite3_column_blob(statement, col) {
+                    values[column.normalizedName] = Data(bytes: rawPtr, count: byteCount)
+                }
+            default:
+                continue
+            }
+        }
+        return values
+    }
+
+    private static func assembleSQLiteGroupHierarchy(from records: [SQLiteGroupRecord]) -> [[String: Any]] {
+        guard !records.isEmpty else { return [] }
+
+        var indexByKey: [String: Int] = [:]
+        for (idx, record) in records.enumerated() {
+            for token in record.keyTokens {
+                indexByKey[token] = idx
+            }
+            indexByKey[record.uuid.uuidString.lowercased()] = idx
+        }
+
+        var childrenByParent: [Int: [Int]] = [:]
+        var rootIndices: [Int] = []
+        for (idx, record) in records.enumerated() {
+            if let parentToken = record.parentKeyToken,
+               let parentIdx = indexByKey[parentToken],
+               parentIdx != idx {
+                childrenByParent[parentIdx, default: []].append(idx)
+            } else {
+                rootIndices.append(idx)
+            }
+        }
+
+        var visited: Set<Int> = []
+        func buildGroupDict(at idx: Int, depth: Int) -> [String: Any]? {
+            guard visited.insert(idx).inserted else { return nil }
+            var dict = records[idx].dict
+            dict["items"] = records[idx].items
+            if depth < maxGroupNestingDepth, let childIndices = childrenByParent[idx], !childIndices.isEmpty {
+                var childDicts: [[String: Any]] = []
+                childDicts.reserveCapacity(childIndices.count)
+                for childIdx in childIndices {
+                    if let childDict = buildGroupDict(at: childIdx, depth: depth + 1) {
+                        childDicts.append(childDict)
+                    }
+                }
+                if !childDicts.isEmpty {
+                    dict["groups"] = childDicts
+                }
+            }
+            return dict
+        }
+
+        var roots: [[String: Any]] = []
+        for idx in rootIndices {
+            if let built = buildGroupDict(at: idx, depth: 0) {
+                roots.append(built)
+            }
+        }
+        // Any remaining nodes were part of a parent cycle; promote them as roots so no snippets are lost.
+        for idx in records.indices where !visited.contains(idx) {
+            if let built = buildGroupDict(at: idx, depth: 0) {
+                roots.append(built)
+            }
+        }
+        return roots
+    }
+
+    private static func applyCommonSQLiteMetadata(
+        from rowValues: [String: Any],
+        to dict: inout [String: Any]
+    ) {
+        if let enabled = sqliteBoolValue(in: rowValues, keys: ["enabled", "isenabled", "active"]) {
+            dict["enabled"] = enabled
+        } else if let disabled = sqliteBoolValue(in: rowValues, keys: ["disabled", "isdisabled"]) {
+            dict["disabled"] = disabled
+        }
+        if let caseMode = rowValues["casemode"] ?? rowValues["casematching"] ?? rowValues["abbreviationmode"] ?? rowValues["casesensitivity"] {
+            dict["caseMode"] = caseMode
+        }
+        if let caseSensitive = sqliteBoolValue(in: rowValues, keys: ["casesensitive", "iscasesensitive"]) {
+            dict["caseSensitive"] = caseSensitive
+        }
+        if let propagateCase = sqliteBoolValue(in: rowValues, keys: ["propagatecase", "adaptcase", "autocapitalize", "matchcase"]) {
+            dict["propagateCase"] = propagateCase
+        }
+        if let delimiterMode = rowValues["delimitermode"] ?? rowValues["expansionmode"] ?? rowValues["expandaftermode"]
+            ?? rowValues["expandmode"] ?? rowValues["triggermode"] {
+            dict["delimiterMode"] = delimiterMode
+        }
+        if let abandon = sqliteBoolValue(in: rowValues, keys: ["abandondelimiter", "consumedelimiter"]) {
+            dict["abandonDelimiter"] = abandon
+        }
+        if let immediate = sqliteBoolValue(in: rowValues, keys: ["expandimmediately", "immediate"]) {
+            dict["expandImmediately"] = immediate
+        }
+        if let wholeWord = sqliteBoolValue(in: rowValues, keys: ["wholeword", "requirewordboundary", "wordboundary"]) {
+            dict["wholeWord"] = wholeWord
+        }
+    }
+
+    private static func parseSQLiteAppList(from rowValues: [String: Any], keys: [String]) -> [String]? {
+        guard let raw = firstSQLiteString(in: rowValues, keys: keys) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("["),
+           let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String] {
+            let cleaned = parsed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        let parts = trimmed
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts
+    }
+
+    private static func decodeSQLiteDate(from value: Any, isCoreDataStyle: Bool) -> Date? {
+        if let intVal = value as? Int {
+            return decodeSQLiteNumericDate(Double(intVal), isCoreDataStyle: isCoreDataStyle)
+        }
+        if let doubleVal = value as? Double {
+            return decodeSQLiteNumericDate(doubleVal, isCoreDataStyle: isCoreDataStyle)
+        }
+        if let str = value as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let numeric = Double(trimmed) {
+                return decodeSQLiteNumericDate(numeric, isCoreDataStyle: isCoreDataStyle)
+            }
+            return ISO8601DateFormatter().date(from: trimmed)
+        }
+        return nil
+    }
+
+    private static func decodeSQLiteNumericDate(_ raw: Double, isCoreDataStyle: Bool) -> Date? {
+        guard raw.isFinite, raw > 0 else { return nil }
+        if raw > 10_000_000_000 {
+            return Date(timeIntervalSince1970: raw / 1_000.0)
+        }
+        if isCoreDataStyle && raw < 1_000_000_000 {
+            return Date(timeIntervalSinceReferenceDate: raw)
+        }
+        return Date(timeIntervalSince1970: raw)
+    }
+
+    private static func sqliteIdentifierToken(_ value: Any?) -> String? {
+        if let intVal = value as? Int {
+            return String(intVal)
+        }
+        if let str = value as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
+        }
+        return nil
+    }
+
+    private static func firstSQLiteString(in rowValues: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let str = rowValues[key] as? String {
+                return str
+            }
+        }
+        return nil
+    }
+
+    private static func sqliteBoolValue(in rowValues: [String: Any], keys: [String]) -> Bool? {
+        for key in keys {
+            if let boolVal = rowValues[key] as? Bool { return boolVal }
+            if let intVal = rowValues[key] as? Int { return intVal != 0 }
+            if let str = rowValues[key] as? String {
+                switch str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "1", "true", "yes":
+                    return true
+                case "0", "false", "no":
+                    return false
+                default:
+                    continue
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isTruthySQLiteFlag(in rowValues: [String: Any], keys: [String]) -> Bool {
+        sqliteBoolValue(in: rowValues, keys: keys) == true
+    }
+
+    private static func sqliteColumnText(
+        _ statement: OpaquePointer,
+        column: Int32
+    ) -> String? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL,
+              let cString = sqlite3_column_text(statement, column) else {
+            return nil
+        }
+        return String(cString: cString)
     }
 }

@@ -983,6 +983,7 @@ public enum SnippetImporter {
         case resourceLimitExceeded(ResourceLimit)
         case unsupportedSchemaVersion(Int)
         case malformedSource(String)
+        case unsupportedATextSQLiteStore
         case unsafeArchiveEntry
         case attachmentCommitFailed
         case libraryCommitFailed
@@ -1004,6 +1005,8 @@ public enum SnippetImporter {
                 return "Import stopped because schema version \(version) is newer than this version of DevType supports."
             case .malformedSource(let p):
                 return "The selected snippet file could not be parsed: \(p)"
+            case .unsupportedATextSQLiteStore:
+                return "The aText SQLite database uses an encrypted or unrecognized format. Export a .atext file from aText and import it instead."
             case .unsafeArchiveEntry:
                 return "Import stopped because the archive contains an unsafe entry path."
             case .attachmentCommitFailed:
@@ -1316,6 +1319,11 @@ public enum SnippetImporter {
                 return try sniffJSONKind(at: url, budget: budget)
             case "plist":
                 return try sniffPlistKind(at: url, budget: budget)
+            case "db", "sqlite", "sqlite3", "":
+                if try ATextImporter.isATextSQLiteFile(at: url, budget: budget) {
+                    return .aText
+                }
+                return nil
             default:
                 return nil
             }
@@ -1359,6 +1367,7 @@ public enum SnippetImporter {
         var foundAText = false
         var foundEspanso = false
         var directJSONFiles: [URL] = []
+        var directSQLiteFiles: [URL] = []
         var subdirectories: [URL] = []
         for case let child as URL in enumerator {
             try budget.registerFile(child)
@@ -1382,6 +1391,9 @@ public enum SnippetImporter {
             if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
             if values?.isRegularFile == true && childExtension == "json" {
                 directJSONFiles.append(child)
+            } else if values?.isRegularFile == true,
+                      ATextImporter.isSQLiteCandidateFile(at: child) {
+                directSQLiteFiles.append(child)
             } else if values?.isDirectory == true {
                 subdirectories.append(child)
             }
@@ -1390,6 +1402,13 @@ public enum SnippetImporter {
         if foundTypinator { return .typinator }
         if foundAText { return .aText }
         if foundEspanso { return .espanso }
+
+        directSQLiteFiles.sort {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+        if try directSQLiteFiles.contains(where: { try ATextImporter.isATextSQLiteFile(at: $0, budget: budget) }) {
+            return .aText
+        }
 
         directJSONFiles.sort {
             $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
@@ -1408,6 +1427,7 @@ public enum SnippetImporter {
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
             ) else { continue }
             var subJSONFiles: [URL] = []
+            var subSQLiteFiles: [URL] = []
             for case let child as URL in subEnumerator {
                 try budget.registerFile(child)
                 let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
@@ -1415,7 +1435,16 @@ public enum SnippetImporter {
                 if AlfredImporter.isIgnoredResourceFork(child.lastPathComponent) { continue }
                 if values?.isRegularFile == true && child.pathExtension.lowercased() == "json" {
                     subJSONFiles.append(child)
+                } else if values?.isRegularFile == true,
+                          ATextImporter.isSQLiteCandidateFile(at: child) {
+                    subSQLiteFiles.append(child)
                 }
+            }
+            subSQLiteFiles.sort {
+                $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+            }
+            if try subSQLiteFiles.contains(where: { try ATextImporter.isATextSQLiteFile(at: $0, budget: budget) }) {
+                return .aText
             }
             subJSONFiles.sort {
                 $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
@@ -1423,6 +1452,10 @@ public enum SnippetImporter {
             if try subJSONFiles.contains(where: { try isAlfredSnippetJSON(at: $0, budget: budget) }) {
                 return .alfred
             }
+        }
+
+        if ATextImporter.isKnownDataFolderLayout(url) {
+            return .aText
         }
 
         return nil
@@ -1844,7 +1877,7 @@ public enum SnippetImporter {
             switch importError {
             case .unsafeArchiveEntry:
                 reason = .unsafeImportPath
-            case .unrecognizedSource, .noImportableSnippets:
+            case .unrecognizedSource, .noImportableSnippets, .unsupportedATextSQLiteStore:
                 reason = .unsupportedMatch
             default:
                 reason = .malformedImportFile

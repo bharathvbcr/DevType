@@ -106,6 +106,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             SnippetImporter.ImportError.resourceLimitExceeded(.snippetCount),
             SnippetImporter.ImportError.unsupportedSchemaVersion(99),
             SnippetImporter.ImportError.malformedSource(privateDetail),
+            SnippetImporter.ImportError.unsupportedATextSQLiteStore,
             SnippetImporter.ImportError.unsafeArchiveEntry,
             SnippetImporter.ImportError.attachmentCommitFailed,
             SnippetImporter.ImportError.libraryCommitFailed,
@@ -703,6 +704,17 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
             loc: loc
         )
         XCTAssertEqual(generic, loc.s("alert.import.failed.empty"))
+    }
+
+    func testUnsupportedATextSQLiteStorePointsToExportingAnATextFile() {
+        let loc = LocalizationManager()
+        loc.language = .en
+        let message = SnippetImportFlow.failureMessage(
+            for: SnippetImporter.ImportError.unsupportedATextSQLiteStore,
+            loc: loc
+        )
+        XCTAssertEqual(message, loc.s("alert.import.failed.aTextSQLiteUnsupported"))
+        XCTAssertTrue(message.contains(".atext"))
     }
 
     @MainActor
