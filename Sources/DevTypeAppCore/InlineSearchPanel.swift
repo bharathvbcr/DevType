@@ -1067,6 +1067,9 @@ final class InlineSearchController: AccessiblePanelController, NSTableViewDataSo
         previewDivider.translatesAutoresizingMaskIntoConstraints = false
         previewDivider.isHidden = !isPreviewVisible
         previewPane.isHidden = !isPreviewVisible
+        previewPane.onKeyLoopNeedsUpdate = { [weak self] in
+            self?.rebuildKeyViewLoop()
+        }
         root.addSubview(previewDivider)
         root.addSubview(previewPane)
 

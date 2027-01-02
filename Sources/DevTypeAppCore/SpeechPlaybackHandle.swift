@@ -18,9 +18,12 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     private let lock = UnfairLock()
     private var currentState: SpeechUtteranceLifecycleState = .pending
     private var currentProgress: SpeechSynthesisProgress?
+    private var currentVoiceName: String = ""
+    private var currentVoiceFallback: SpeechVoiceFallbackInfo?
     private var stopHandler: ((SpeechPlaybackHandle) -> Void)?
     private var observers: [UUID: (SpeechUtteranceLifecycleState) -> Void] = [:]
     private var progressObservers: [UUID: (SpeechSynthesisProgress) -> Void] = [:]
+    private var voiceMetadataObservers: [UUID: (String, SpeechVoiceFallbackInfo?) -> Void] = [:]
     private var stopRequested = false
     private var taskStorage: Task<Void, Never>?
 
@@ -42,6 +45,14 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
 
     public var progress: SpeechSynthesisProgress? {
         lock.withLock { currentProgress }
+    }
+
+    public var voiceName: String {
+        lock.withLock { currentVoiceName }
+    }
+
+    public var voiceFallback: SpeechVoiceFallbackInfo? {
+        lock.withLock { currentVoiceFallback }
     }
 
     public var isActive: Bool {
@@ -124,6 +135,46 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
         notifyProgress(progress, to: recipients)
     }
 
+    /// Registers an observer for active voice metadata (`voiceName`, `voiceFallback`) updates on
+    /// this handle. Observers are delivered on the main thread and cleared automatically when the
+    /// handle terminates.
+    @discardableResult
+    public func addVoiceMetadataObserver(
+        _ observer: @escaping (String, SpeechVoiceFallbackInfo?) -> Void
+    ) -> UUID {
+        let token = UUID()
+        let latest = lock.withLock { () -> (String, SpeechVoiceFallbackInfo?)? in
+            guard !currentState.isTerminal else { return nil }
+            voiceMetadataObservers[token] = observer
+            guard !currentVoiceName.isEmpty || currentVoiceFallback != nil else { return nil }
+            return (currentVoiceName, currentVoiceFallback)
+        }
+        if let latest {
+            notifyVoiceMetadata(voiceName: latest.0, voiceFallback: latest.1, to: [observer])
+        }
+        return token
+    }
+
+    public func removeVoiceMetadataObserver(_ token: UUID) {
+        lock.withLock {
+            voiceMetadataObservers.removeValue(forKey: token)
+        }
+    }
+
+    func updateVoiceMetadata(voiceName: String, voiceFallback: SpeechVoiceFallbackInfo?) {
+        let recipients = lock.withLock { () -> [(String, SpeechVoiceFallbackInfo?) -> Void]? in
+            guard !currentState.isTerminal else { return nil }
+            guard currentVoiceName != voiceName || currentVoiceFallback != voiceFallback else {
+                return nil
+            }
+            currentVoiceName = voiceName
+            currentVoiceFallback = voiceFallback
+            return Array(voiceMetadataObservers.values)
+        }
+        guard let recipients else { return }
+        notifyVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback, to: recipients)
+    }
+
     /// Stops playback only if this handle is still the active playback owner.
     /// Safe to invoke multiple times or from `deinit`.
     public func stop() {
@@ -147,8 +198,11 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
             let currentObservers = Array(observers.values)
             if newState.isTerminal {
                 currentProgress = nil
+                currentVoiceName = ""
+                currentVoiceFallback = nil
                 observers.removeAll()
                 progressObservers.removeAll()
+                voiceMetadataObservers.removeAll()
                 stopHandler = nil
             }
             return currentObservers
@@ -189,6 +243,25 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
             DispatchQueue.main.async {
                 for observer in recipients {
                     observer(progress)
+                }
+            }
+        }
+    }
+
+    private func notifyVoiceMetadata(
+        voiceName: String,
+        voiceFallback: SpeechVoiceFallbackInfo?,
+        to recipients: [(String, SpeechVoiceFallbackInfo?) -> Void]
+    ) {
+        guard !recipients.isEmpty else { return }
+        if Thread.isMainThread {
+            for observer in recipients {
+                observer(voiceName, voiceFallback)
+            }
+        } else {
+            DispatchQueue.main.async {
+                for observer in recipients {
+                    observer(voiceName, voiceFallback)
                 }
             }
         }

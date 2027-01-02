@@ -410,6 +410,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             }
             self?.onKeyLoopNeedsUpdate?()
         }
+        speechSession.onPresentationChanged = { [weak self] in
+            self?.onKeyLoopNeedsUpdate?()
+        }
         display(.empty)
     }
 

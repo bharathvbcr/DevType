@@ -399,20 +399,28 @@ private final class InlineBarHUDRegistration: @unchecked Sendable {
 }
 
 /// Reusable inline transport bar for on-device speech playback with Play/Pause, Stop,
-/// a compact progress track, and a localized status label.
+/// a compact progress track, a localized status label, missing-voice fallback notices, and
+/// one-click recovery actions.
 @MainActor
 final class InlineSpeechControlBar: NSView, ThemeReactive {
     private static let buttonBaseSize: CGFloat = 24
     private static let playPauseSymbolBaseSize: CGFloat = 11
     private static let stopSymbolBaseSize: CGFloat = 10
+    private static let recoverySymbolBaseSize: CGFloat = 11
+    private static let fallbackIconBaseSize: CGFloat = 11
+    private static let recoveryPillBaseHeight: CGFloat = 20
     private static let progressTrackHeight: CGFloat = 4
     private static let progressTrackBaseBorderWidth: CGFloat = 0.5
-    static let defaultErrorAutoClearDuration: TimeInterval = 5.0
 
     var onPlay: (() -> Void)?
     var onTogglePause: (() -> Void)?
     var onStop: (() -> Void)?
-    var errorAutoClearDuration: TimeInterval = defaultErrorAutoClearDuration
+    var onPresentationChanged: (() -> Void)?
+    var openSetupDestination: @MainActor (VoiceSetupDestination) -> Void = VoiceSetupDestination.open
+    /// Optional override for error auto-clear duration (primarily for tests). When `nil`, uses
+    /// `VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable:)` scaled by
+    /// `AccessibilityDisplayPreferences.messageDuration.multiplier`.
+    var errorAutoClearDuration: TimeInterval?
 
     private let compact: Bool
     let loc: LocalizationManager
@@ -422,15 +430,24 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     private var presentedUtteranceID: UUID?
 
     private let containerCard: ThemedSurfaceView
+    private let noticeRow = NSStackView()
+    private let noticeSpacer = NSView()
     let playPauseButton: ThemedButton
     let stopButton: ThemedButton
     let progressBar: AccessibleProgressBarView
     let statusLabel: NSTextField
+    let fallbackIndicator: NSImageView
+    let fallbackLabel: NSTextField
+    let recoveryButton: ThemedButton
 
     private var playPauseWidthConstraint: NSLayoutConstraint?
     private var playPauseHeightConstraint: NSLayoutConstraint?
     private var stopWidthConstraint: NSLayoutConstraint?
     private var stopHeightConstraint: NSLayoutConstraint?
+    private var recoveryWidthConstraint: NSLayoutConstraint?
+    private var recoveryHeightConstraint: NSLayoutConstraint?
+    private var fallbackIconWidthConstraint: NSLayoutConstraint?
+    private var fallbackIconHeightConstraint: NSLayoutConstraint?
     private var progressBarHeightConstraint: NSLayoutConstraint?
 
     private(set) var playbackState: SpeechPlaybackState = .idle
@@ -439,11 +456,25 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     private(set) var isPlaybackEnabled = true
     private(set) var playPauseSymbolSizeForTesting: CGFloat = playPauseSymbolBaseSize
     private(set) var stopSymbolSizeForTesting: CGFloat = stopSymbolBaseSize
+    private(set) var voiceName: String = ""
+    private(set) var voiceFallback: SpeechVoiceFallbackInfo?
     private(set) var errorMessage: String?
+    private(set) var errorRecoveryDestination: VoiceSetupDestination?
+    private var isRecoveryButtonFocused = false
     private var errorClearWorkItem: DispatchWorkItem?
     private var errorPresentationGeneration: UInt64 = 0
 
     var isShowingError: Bool { errorMessage != nil }
+    var isShowingFallback: Bool { errorMessage == nil && voiceFallback != nil && playbackState.isActive }
+    var activeRecoveryDestination: VoiceSetupDestination? {
+        if errorMessage != nil {
+            return errorRecoveryDestination
+        }
+        if voiceFallback != nil, playbackState.isActive {
+            return .voicePreferences
+        }
+        return nil
+    }
 
     // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
     // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
@@ -464,7 +495,63 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         if stopButton.isEnabled {
             views.append(stopButton)
         }
+        if !recoveryButton.isHidden, recoveryButton.isEnabled {
+            views.append(recoveryButton)
+        }
         return views
+    }
+
+    static func recoveryActionCopy(
+        for destination: VoiceSetupDestination,
+        localization loc: LocalizationManager
+    ) -> (title: String, accessibilityLabel: String, symbol: String) {
+        switch destination {
+        case .systemSettings(let kind):
+            let title = loc.s("voice.hud.openSettings")
+            let axLabel = loc.s(
+                "voice.hud.openSettings.ax",
+                PermissionCopy.localized(using: loc).settingsToggleDisplayName(for: kind)
+            )
+            return (title, axLabel, "gearshape.fill")
+        case .voicePreferences:
+            let title = loc.s("voice.hud.voicePreferences")
+            return (title, title, "slider.horizontal.3")
+        case .soundSettings:
+            let title = loc.s("prefs.voice.mic.openSound")
+            return (title, title, "speaker.wave.2.fill")
+        }
+    }
+
+    static func fallbackCopy(
+        voiceName: String,
+        voiceFallback: SpeechVoiceFallbackInfo,
+        localization loc: LocalizationManager
+    ) -> (label: String, tooltip: String) {
+        let trimmed = voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let substituteName = trimmed.isEmpty
+            ? voiceFallback.fallbackVoiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        let missingName = voiceFallback.missingVoiceDisplayName
+        let label = substituteName.isEmpty
+            ? loc.s("voice.hud.voiceFallback.generic")
+            : loc.s("voice.hud.voiceFallback.label", substituteName)
+        let tooltipKey: String
+        switch voiceFallback.source {
+        case .localOverride:
+            tooltipKey = "voice.hud.voiceFallback.tooltip.local"
+        case .synced, .callerExplicit:
+            tooltipKey = "voice.hud.voiceFallback.tooltip.synced"
+        }
+        let tooltip = loc.s(tooltipKey, missingName, substituteName)
+        return (label, tooltip)
+    }
+
+    func resolvedErrorAutoClearDuration(isRecoverable: Bool) -> TimeInterval {
+        if let errorAutoClearDuration {
+            return errorAutoClearDuration
+        }
+        return VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: isRecoverable)
+            * AccessibilityDisplayPreferences.messageDuration.multiplier
     }
 
     init(
@@ -507,6 +594,19 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             style: .caption2,
             weight: .medium,
             color: DevTypeTheme.textSecondary
+        )
+        self.fallbackIndicator = NSImageView()
+        self.fallbackLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.statusOrange
+        )
+        self.recoveryButton = ThemedButton(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.14) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.36) },
+            borderWidth: 1,
+            cornerRadius: compact ? 6 : 9
         )
 
         super.init(frame: .zero)
@@ -552,14 +652,30 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     ) {
         cancelErrorAutoClear()
         errorMessage = nil
+        errorRecoveryDestination = nil
         playbackState = state
         isPlaybackEnabled = isEnabled
         lastProgress = state.isActive ? progress : nil
         progressFraction = state.isActive ? min(max(0, progress?.fractionCompleted ?? 0), 1) : 0
+        if !state.isActive {
+            voiceName = ""
+            voiceFallback = nil
+        }
         applyPresentation()
     }
 
-    func showError(message: String, isEnabled: Bool = true) {
+    func updateVoiceMetadata(voiceName: String, voiceFallback: SpeechVoiceFallbackInfo?) {
+        guard self.voiceName != voiceName || self.voiceFallback != voiceFallback else { return }
+        self.voiceName = voiceName
+        self.voiceFallback = voiceFallback
+        applyPresentation()
+    }
+
+    func showError(
+        message: String,
+        recoveryDestination: VoiceSetupDestination? = nil,
+        isEnabled: Bool = true
+    ) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             reset(isEnabled: isEnabled)
@@ -569,16 +685,20 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         playbackState = .idle
         lastProgress = nil
         progressFraction = 0
+        voiceName = ""
+        voiceFallback = nil
         isPlaybackEnabled = isEnabled
         errorMessage = trimmed
+        errorRecoveryDestination = recoveryDestination
         applyPresentation()
         scheduleErrorAutoClear()
     }
 
     func clearError() {
         cancelErrorAutoClear()
-        guard errorMessage != nil else { return }
+        guard errorMessage != nil || errorRecoveryDestination != nil else { return }
         errorMessage = nil
+        errorRecoveryDestination = nil
         applyPresentation()
     }
 
@@ -587,6 +707,12 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     }
 
     private func applyPresentation() {
+        let wasPlayEnabled = playPauseButton.isEnabled
+        let wasStopEnabled = stopButton.isEnabled
+        let wasRecoveryHidden = recoveryButton.isHidden
+        let wasRecoveryEnabled = recoveryButton.isEnabled
+        let wasNoticeRowHidden = noticeRow.isHidden
+
         let state = playbackState
         let isEnabled = isPlaybackEnabled
         let activeError = errorMessage
@@ -644,6 +770,14 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         stopButton.toolTip = stopLabel
         stopButton.setAccessibilityLabel(stopLabel)
 
+        let fallbackIconSize = lastThemeSnapshot.scaled(Self.fallbackIconBaseSize)
+        fallbackIndicator.image = DevTypeTheme.tintedSymbol(
+            "exclamationmark.triangle.fill",
+            size: fallbackIconSize,
+            weight: .semibold,
+            color: DevTypeTheme.statusOrange
+        )
+
         if let activeError {
             containerCard.backgroundColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.10) }
             containerCard.borderColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.35) }
@@ -653,6 +787,41 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             statusLabel.toolTip = activeError
             statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
             statusLabel.isHidden = false
+            fallbackIndicator.isHidden = true
+            fallbackIndicator.toolTip = nil
+            fallbackIndicator.setAccessibilityLabel(nil)
+            fallbackIndicator.setAccessibilityHelp(nil)
+            fallbackLabel.isHidden = true
+            fallbackLabel.stringValue = ""
+            fallbackLabel.toolTip = nil
+            configureRecoveryButton(for: errorRecoveryDestination)
+            if !compact {
+                noticeSpacer.isHidden = false
+                noticeRow.isHidden = errorRecoveryDestination == nil
+            }
+        } else if let fallback = voiceFallback, state.isActive {
+            let copy = Self.fallbackCopy(voiceName: voiceName, voiceFallback: fallback, localization: loc)
+            containerCard.backgroundColorProvider = { DevTypeTheme.subtleControlFill }
+            containerCard.borderColorProvider = { DevTypeTheme.hairline }
+            progressBar.isHidden = false
+            statusLabel.stringValue = loc.s(statusKey)
+            statusLabel.textColor = DevTypeTheme.textPrimary
+            statusLabel.toolTip = nil
+            statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+            statusLabel.isHidden = compact
+            fallbackIndicator.isHidden = false
+            fallbackIndicator.toolTip = copy.tooltip
+            fallbackIndicator.setAccessibilityLabel(copy.label)
+            fallbackIndicator.setAccessibilityHelp(copy.tooltip)
+            fallbackLabel.stringValue = copy.label
+            fallbackLabel.textColor = DevTypeTheme.statusOrange
+            fallbackLabel.toolTip = copy.tooltip
+            fallbackLabel.isHidden = compact
+            configureRecoveryButton(for: .voicePreferences)
+            if !compact {
+                noticeSpacer.isHidden = true
+                noticeRow.isHidden = false
+            }
         } else {
             containerCard.backgroundColorProvider = { DevTypeTheme.subtleControlFill }
             containerCard.borderColorProvider = { DevTypeTheme.hairline }
@@ -662,9 +831,79 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
             statusLabel.toolTip = nil
             statusLabel.setContentHuggingPriority(.required, for: .horizontal)
             statusLabel.isHidden = compact
+            fallbackIndicator.isHidden = true
+            fallbackIndicator.toolTip = nil
+            fallbackIndicator.setAccessibilityLabel(nil)
+            fallbackIndicator.setAccessibilityHelp(nil)
+            fallbackLabel.isHidden = true
+            fallbackLabel.stringValue = ""
+            fallbackLabel.toolTip = nil
+            configureRecoveryButton(for: nil)
+            if !compact {
+                noticeSpacer.isHidden = true
+                noticeRow.isHidden = true
+            }
         }
 
         progressBar.fraction = progressFraction
+
+        let presentationChanged = wasPlayEnabled != playPauseButton.isEnabled
+            || wasStopEnabled != stopButton.isEnabled
+            || wasRecoveryHidden != recoveryButton.isHidden
+            || wasRecoveryEnabled != recoveryButton.isEnabled
+            || wasNoticeRowHidden != noticeRow.isHidden
+        if presentationChanged {
+            invalidateIntrinsicContentSize()
+            onPresentationChanged?()
+        }
+    }
+
+    private func configureRecoveryButton(for destination: VoiceSetupDestination?) {
+        guard let destination else {
+            recoveryButton.isHidden = true
+            recoveryButton.isEnabled = false
+            recoveryButton.toolTip = nil
+            recoveryButton.setAccessibilityLabel(nil)
+            return
+        }
+        let copy = Self.recoveryActionCopy(for: destination, localization: loc)
+        if compact {
+            let symbolSize = lastThemeSnapshot.scaled(Self.recoverySymbolBaseSize)
+            recoveryButton.title = ""
+            recoveryButton.attributedTitle = NSAttributedString(string: "")
+            recoveryButton.imagePosition = .imageOnly
+            recoveryButton.image = DevTypeTheme.tintedSymbol(
+                copy.symbol,
+                size: symbolSize,
+                weight: .semibold,
+                color: DevTypeTheme.accent
+            )
+        } else {
+            recoveryButton.image = nil
+            recoveryButton.imagePosition = .noImage
+            recoveryButton.title = copy.title
+            recoveryButton.attributedTitle = NSAttributedString(
+                string: copy.title,
+                attributes: [
+                    .font: lastThemeSnapshot.font(for: .micro, weight: .semibold),
+                    .foregroundColor: DevTypeTheme.accent
+                ]
+            )
+        }
+        recoveryButton.toolTip = copy.accessibilityLabel
+        recoveryButton.setAccessibilityLabel(copy.accessibilityLabel)
+        recoveryButton.isEnabled = true
+        recoveryButton.isHidden = false
+    }
+
+    private func handleRecoveryButtonFocusChanged(_ isFocused: Bool) {
+        isRecoveryButtonFocused = isFocused
+        guard errorMessage != nil else { return }
+        if isFocused {
+            cancelErrorAutoClear()
+        } else {
+            scheduleErrorAutoClear()
+        }
     }
 
     private func cancelErrorAutoClear() {
@@ -674,11 +913,16 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     }
 
     private func scheduleErrorAutoClear() {
-        let delay = errorAutoClearDuration
+        guard errorMessage != nil else { return }
+        guard !isRecoveryButtonFocused, window?.firstResponder !== recoveryButton else { return }
+        let delay = resolvedErrorAutoClearDuration(isRecoverable: errorRecoveryDestination != nil)
         guard delay > 0 else { return }
         let generation = errorPresentationGeneration
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.errorPresentationGeneration == generation else { return }
+            if self.isRecoveryButtonFocused || self.window?.firstResponder === self.recoveryButton {
+                return
+            }
             self.errorClearWorkItem = nil
             self.clearError()
         }
@@ -693,6 +937,15 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         playPauseHeightConstraint?.constant = buttonSide
         stopWidthConstraint?.constant = buttonSide
         stopHeightConstraint?.constant = buttonSide
+        if compact {
+            recoveryWidthConstraint?.constant = buttonSide
+            recoveryHeightConstraint?.constant = buttonSide
+        } else {
+            recoveryHeightConstraint?.constant = snapshot.scaled(Self.recoveryPillBaseHeight)
+        }
+        let iconSide = snapshot.scaled(Self.fallbackIconBaseSize + 3)
+        fallbackIconWidthConstraint?.constant = iconSide
+        fallbackIconHeightConstraint?.constant = iconSide
         progressBar.applyTheme(snapshot)
         progressBarHeightConstraint?.constant = progressBar.currentTrackHeight
         // Re-present rather than `update(...)`, which clears an active inline error (#459).
@@ -735,46 +988,147 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.isHidden = compact
 
-        let rowStack = NSStackView(views: [playPauseButton, stopButton, progressBar, statusLabel])
-        rowStack.orientation = .horizontal
-        rowStack.alignment = .centerY
-        rowStack.spacing = compact ? 6 : 8
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
-        containerCard.addSubview(rowStack)
+        fallbackIndicator.translatesAutoresizingMaskIntoConstraints = false
+        fallbackIndicator.imageScaling = .scaleProportionallyDown
+        fallbackIndicator.identifier = NSUserInterfaceItemIdentifier("voice.inline.fallbackIndicator")
+        fallbackIndicator.setAccessibilityElement(true)
+        fallbackIndicator.setAccessibilityRole(.staticText)
+        fallbackIndicator.setContentHuggingPriority(.required, for: .horizontal)
+        fallbackIndicator.setContentCompressionResistancePriority(.required, for: .horizontal)
+        fallbackIndicator.isHidden = true
+
+        fallbackLabel.translatesAutoresizingMaskIntoConstraints = false
+        fallbackLabel.lineBreakMode = .byTruncatingTail
+        fallbackLabel.maximumNumberOfLines = 1
+        fallbackLabel.identifier = NSUserInterfaceItemIdentifier("voice.inline.fallbackLabel")
+        fallbackLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        fallbackLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fallbackLabel.isHidden = true
+
+        recoveryButton.translatesAutoresizingMaskIntoConstraints = false
+        recoveryButton.title = ""
+        recoveryButton.isBordered = false
+        recoveryButton.imagePosition = compact ? .imageOnly : .noImage
+        recoveryButton.horizontalContentPadding = compact ? 0 : 8
+        recoveryButton.target = self
+        recoveryButton.action = #selector(recoveryTapped)
+        recoveryButton.identifier = NSUserInterfaceItemIdentifier("voice.inline.recovery")
+        recoveryButton.setAccessibilityRole(.button)
+        recoveryButton.setContentHuggingPriority(.required, for: .horizontal)
+        recoveryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        recoveryButton.isHidden = true
+        recoveryButton.isEnabled = false
+        recoveryButton.onFirstResponderChanged = { [weak self] isFocused in
+            self?.handleRecoveryButtonFocusChanged(isFocused)
+        }
 
         let playW = playPauseButton.widthAnchor.constraint(equalToConstant: Self.buttonBaseSize)
         let playH = playPauseButton.heightAnchor.constraint(equalToConstant: Self.buttonBaseSize)
         let stopW = stopButton.widthAnchor.constraint(equalToConstant: Self.buttonBaseSize)
         let stopH = stopButton.heightAnchor.constraint(equalToConstant: Self.buttonBaseSize)
+        let fallbackW = fallbackIndicator.widthAnchor.constraint(equalToConstant: Self.fallbackIconBaseSize + 3)
+        let fallbackH = fallbackIndicator.heightAnchor.constraint(equalToConstant: Self.fallbackIconBaseSize + 3)
         let progressH = progressBar.heightAnchor.constraint(equalToConstant: progressBar.currentTrackHeight)
         playPauseWidthConstraint = playW
         playPauseHeightConstraint = playH
         stopWidthConstraint = stopW
         stopHeightConstraint = stopH
+        fallbackIconWidthConstraint = fallbackW
+        fallbackIconHeightConstraint = fallbackH
         progressBarHeightConstraint = progressH
 
         let horizontalPad: CGFloat = compact ? 8 : 10
         let verticalPad: CGFloat = compact ? 5 : 6
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             containerCard.topAnchor.constraint(equalTo: topAnchor),
             containerCard.leadingAnchor.constraint(equalTo: leadingAnchor),
             containerCard.trailingAnchor.constraint(equalTo: trailingAnchor),
             containerCard.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            rowStack.topAnchor.constraint(equalTo: containerCard.topAnchor, constant: verticalPad),
-            rowStack.leadingAnchor.constraint(equalTo: containerCard.leadingAnchor, constant: horizontalPad),
-            rowStack.trailingAnchor.constraint(equalTo: containerCard.trailingAnchor, constant: -horizontalPad),
-            rowStack.bottomAnchor.constraint(equalTo: containerCard.bottomAnchor, constant: -verticalPad),
-
             playW,
             playH,
             stopW,
             stopH,
+            fallbackW,
+            fallbackH,
 
             progressH,
             progressBar.widthAnchor.constraint(greaterThanOrEqualToConstant: compact ? 48 : 64)
-        ])
+        ]
+
+        if compact {
+            let rowStack = NSStackView(views: [
+                playPauseButton,
+                stopButton,
+                progressBar,
+                statusLabel,
+                fallbackIndicator,
+                recoveryButton
+            ])
+            rowStack.orientation = .horizontal
+            rowStack.alignment = .centerY
+            rowStack.spacing = 6
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
+            containerCard.addSubview(rowStack)
+
+            let recW = recoveryButton.widthAnchor.constraint(equalToConstant: Self.buttonBaseSize)
+            let recH = recoveryButton.heightAnchor.constraint(equalToConstant: Self.buttonBaseSize)
+            recoveryWidthConstraint = recW
+            recoveryHeightConstraint = recH
+
+            constraints.append(contentsOf: [
+                rowStack.topAnchor.constraint(equalTo: containerCard.topAnchor, constant: verticalPad),
+                rowStack.leadingAnchor.constraint(equalTo: containerCard.leadingAnchor, constant: horizontalPad),
+                rowStack.trailingAnchor.constraint(equalTo: containerCard.trailingAnchor, constant: -horizontalPad),
+                rowStack.bottomAnchor.constraint(equalTo: containerCard.bottomAnchor, constant: -verticalPad),
+                recW,
+                recH
+            ])
+        } else {
+            let rowStack = NSStackView(views: [playPauseButton, stopButton, progressBar, statusLabel])
+            rowStack.orientation = .horizontal
+            rowStack.alignment = .centerY
+            rowStack.spacing = 8
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
+
+            noticeSpacer.translatesAutoresizingMaskIntoConstraints = false
+            noticeSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            noticeSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            noticeSpacer.isHidden = true
+
+            noticeRow.orientation = .horizontal
+            noticeRow.alignment = .centerY
+            noticeRow.spacing = 6
+            noticeRow.translatesAutoresizingMaskIntoConstraints = false
+            noticeRow.addArrangedSubview(fallbackIndicator)
+            noticeRow.addArrangedSubview(fallbackLabel)
+            noticeRow.addArrangedSubview(noticeSpacer)
+            noticeRow.addArrangedSubview(recoveryButton)
+            noticeRow.isHidden = true
+
+            let contentStack = NSStackView(views: [rowStack, noticeRow])
+            contentStack.orientation = .vertical
+            contentStack.alignment = .leading
+            contentStack.spacing = 6
+            contentStack.translatesAutoresizingMaskIntoConstraints = false
+            containerCard.addSubview(contentStack)
+
+            let recH = recoveryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.recoveryPillBaseHeight)
+            recoveryHeightConstraint = recH
+
+            constraints.append(contentsOf: [
+                contentStack.topAnchor.constraint(equalTo: containerCard.topAnchor, constant: verticalPad),
+                contentStack.leadingAnchor.constraint(equalTo: containerCard.leadingAnchor, constant: horizontalPad),
+                contentStack.trailingAnchor.constraint(equalTo: containerCard.trailingAnchor, constant: -horizontalPad),
+                contentStack.bottomAnchor.constraint(equalTo: containerCard.bottomAnchor, constant: -verticalPad),
+                rowStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+                noticeRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+                recH
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
 
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -845,30 +1199,38 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     @objc private func stopTapped() {
         onStop?()
     }
+
+    @objc private func recoveryTapped() {
+        guard let destination = activeRecoveryDestination else { return }
+        openSetupDestination(destination)
+    }
 }
 
 private final class InlineSpeechHandleCleaner: @unchecked Sendable {
     let handle: SpeechPlaybackHandle
     private var stateToken: UUID?
     private var progressToken: UUID?
+    private var voiceMetadataToken: UUID?
     private let lock = UnfairLock()
 
     init(handle: SpeechPlaybackHandle) {
         self.handle = handle
     }
 
-    func setTokens(state: UUID, progress: UUID) {
+    func setTokens(state: UUID, progress: UUID, voiceMetadata: UUID) {
         lock.withLock {
             stateToken = state
             progressToken = progress
+            voiceMetadataToken = voiceMetadata
         }
     }
 
     func detach(stopPlayback: Bool) {
-        let (st, pt) = lock.withLock { () -> (UUID?, UUID?) in
-            let current = (stateToken, progressToken)
+        let (st, pt, vt) = lock.withLock { () -> (UUID?, UUID?, UUID?) in
+            let current = (stateToken, progressToken, voiceMetadataToken)
             stateToken = nil
             progressToken = nil
+            voiceMetadataToken = nil
             return current
         }
         if let st {
@@ -876,6 +1238,9 @@ private final class InlineSpeechHandleCleaner: @unchecked Sendable {
         }
         if let pt {
             handle.removeProgressObserver(pt)
+        }
+        if let vt {
+            handle.removeVoiceMetadataObserver(vt)
         }
         if stopPlayback {
             handle.stop()
@@ -897,6 +1262,7 @@ final class InlineSpeechSessionController {
     private var activeCleaner: InlineSpeechHandleCleaner?
     private var activeSpokenText: String = ""
     private var currentPlaybackState: SpeechPlaybackState = .idle
+    private var lastAnnouncedFallback: SpeechVoiceFallbackInfo?
     private var isContentEligible = false
     private var contentVisible = false
     private var contentPlayable = false
@@ -905,6 +1271,7 @@ final class InlineSpeechSessionController {
     var onPlayRequested: (() -> Void)?
     var onPlaybackStateChanged: ((SpeechPlaybackState) -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
+    var onPresentationChanged: (() -> Void)?
 
     var activeHandle: SpeechPlaybackHandle? { activeCleaner?.handle }
     var isActive: Bool { currentPlaybackState.isActive }
@@ -926,6 +1293,9 @@ final class InlineSpeechSessionController {
         }
         controlBar.onStop = { [weak self] in
             self?.stop()
+        }
+        controlBar.onPresentationChanged = { [weak self] in
+            self?.onPresentationChanged?()
         }
 
         speechEnabledObserver = speechController.notificationCenter.addObserver(
@@ -1004,6 +1374,7 @@ final class InlineSpeechSessionController {
         activeCleaner = nil
         activeSpokenText = ""
         currentPlaybackState = .idle
+        lastAnnouncedFallback = nil
         cleaner?.detach(stopPlayback: true)
         controlBar.setPresentedUtteranceID(nil)
         highlighter.clear()
@@ -1021,6 +1392,7 @@ final class InlineSpeechSessionController {
         let cleaner = InlineSpeechHandleCleaner(handle: handle)
         activeCleaner = cleaner
         activeSpokenText = handle.displayText
+        lastAnnouncedFallback = nil
         controlBar.setPresentedUtteranceID(handle.id)
 
         let stateToken = handle.addStateObserver { [weak self, weak handle] lifecycle in
@@ -1032,7 +1404,12 @@ final class InlineSpeechSessionController {
             guard let self, let handle else { return }
             self.handleProgressUpdate(progress, for: handle)
         }
-        cleaner.setTokens(state: stateToken, progress: progressToken)
+        guard activeCleaner?.handle === handle else { return }
+        let voiceMetadataToken = handle.addVoiceMetadataObserver { [weak self, weak handle] voiceName, voiceFallback in
+            guard let self, let handle else { return }
+            self.handleVoiceMetadataUpdate(voiceName: voiceName, voiceFallback: voiceFallback, for: handle)
+        }
+        cleaner.setTokens(state: stateToken, progress: progressToken, voiceMetadata: voiceMetadataToken)
 
         switch handle.state {
         case .pending:
@@ -1056,6 +1433,11 @@ final class InlineSpeechSessionController {
             let didChange = currentPlaybackState != .speaking
             currentPlaybackState = .speaking
             controlBar.update(state: .speaking, progress: handle.progress, isEnabled: isContentEligible)
+            handleVoiceMetadataUpdate(
+                voiceName: handle.voiceName,
+                voiceFallback: handle.voiceFallback,
+                for: handle
+            )
             if didChange {
                 onPlaybackStateChanged?(.speaking)
             }
@@ -1063,6 +1445,11 @@ final class InlineSpeechSessionController {
             let didChange = currentPlaybackState != .paused
             currentPlaybackState = .paused
             controlBar.update(state: .paused, progress: handle.progress, isEnabled: isContentEligible)
+            handleVoiceMetadataUpdate(
+                voiceName: handle.voiceName,
+                voiceFallback: handle.voiceFallback,
+                for: handle
+            )
             if didChange {
                 onPlaybackStateChanged?(.paused)
             }
@@ -1072,6 +1459,7 @@ final class InlineSpeechSessionController {
             activeCleaner = nil
             activeSpokenText = ""
             currentPlaybackState = .idle
+            lastAnnouncedFallback = nil
             cleaner?.detach(stopPlayback: false)
             controlBar.setPresentedUtteranceID(nil)
             highlighter.clear()
@@ -1085,15 +1473,57 @@ final class InlineSpeechSessionController {
             activeCleaner = nil
             activeSpokenText = ""
             currentPlaybackState = .idle
+            lastAnnouncedFallback = nil
             cleaner?.detach(stopPlayback: false)
             controlBar.setPresentedUtteranceID(nil)
             highlighter.clear()
             let message = controlBar.loc.s(failure.localizationKey)
-            controlBar.showError(message: message, isEnabled: isContentEligible)
-            DevTypeAccessibility.announce(message, priority: .high)
+            let destination = VoiceSpeechController.setupDestination(for: failure)
+            controlBar.showError(
+                message: message,
+                recoveryDestination: destination,
+                isEnabled: isContentEligible
+            )
+            var announcement = message
+            if let destination {
+                let actionTitle = InlineSpeechControlBar.recoveryActionCopy(
+                    for: destination,
+                    localization: controlBar.loc
+                ).title
+                let actionHint = controlBar.loc.s("voice.hud.announced.actionAvailable", actionTitle)
+                announcement = "\(announcement). \(actionHint)"
+            }
+            DevTypeAccessibility.announce(announcement, priority: .high)
             if previousState != .idle {
                 onPlaybackStateChanged?(.idle)
             }
+        }
+    }
+
+    private func handleVoiceMetadataUpdate(
+        voiceName: String,
+        voiceFallback: SpeechVoiceFallbackInfo?,
+        for handle: SpeechPlaybackHandle
+    ) {
+        guard activeCleaner?.handle === handle else { return }
+        controlBar.updateVoiceMetadata(voiceName: voiceName, voiceFallback: voiceFallback)
+        if let voiceFallback, currentPlaybackState.isActive, lastAnnouncedFallback != voiceFallback {
+            lastAnnouncedFallback = voiceFallback
+            let copy = InlineSpeechControlBar.fallbackCopy(
+                voiceName: voiceName,
+                voiceFallback: voiceFallback,
+                localization: controlBar.loc
+            )
+            let actionTitle = InlineSpeechControlBar.recoveryActionCopy(
+                for: .voicePreferences,
+                localization: controlBar.loc
+            ).title
+            let actionHint = controlBar.loc.s("voice.hud.announced.actionAvailable", actionTitle)
+            DevTypeAccessibility.announce(
+                "\(copy.tooltip). \(actionHint)",
+                priority: .medium,
+                allowDuringSpeechPlayback: true
+            )
         }
     }
 
