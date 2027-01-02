@@ -1178,6 +1178,7 @@ private final class AIPreviewController: NSViewController {
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
         speechSession.onVisibilityChanged = nil
+        speechSession.onPresentationChanged = nil
         speechSession.onPlayRequested = nil
         speechSession.stop()
         generation &+= 1
@@ -1538,6 +1539,10 @@ private final class AIPreviewController: NSViewController {
         speechSession.onVisibilityChanged = { [weak self] barVisible in
             self?.applySpeechBarVisibilityLayout(barVisible: barVisible)
             self?.rebuildKeyViewLoop()
+        }
+        speechSession.onPresentationChanged = { [weak self] in
+            self?.rebuildKeyViewLoop()
+            self?.recalculateCompactSizeIfNeeded()
         }
 
         let scrollBottomToError = scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)

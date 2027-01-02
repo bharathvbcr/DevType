@@ -1056,6 +1056,7 @@ final class ThemedButton: NSButton, ThemeReactive {
     private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var onFirstResponderChanged: ((Bool) -> Void)?
     private(set) var currentSymbolPointSizeForTesting: CGFloat?
     var scaledWidthConstraintForTesting: NSLayoutConstraint? { scaledWidthConstraint }
     var scaledHeightConstraintForTesting: NSLayoutConstraint? { scaledHeightConstraint }
@@ -1282,6 +1283,7 @@ final class ThemedButton: NSButton, ThemeReactive {
         let accepted = super.becomeFirstResponder()
         if accepted {
             focusRing.didBecomeFirstResponder(in: self)
+            onFirstResponderChanged?(true)
         }
         return accepted
     }
@@ -1290,6 +1292,7 @@ final class ThemedButton: NSButton, ThemeReactive {
         let resigned = super.resignFirstResponder()
         if resigned {
             focusRing.didResignFirstResponder(in: self)
+            onFirstResponderChanged?(false)
         }
         return resigned
     }

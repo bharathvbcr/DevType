@@ -1219,7 +1219,22 @@ final class InlineSpeechPlaybackTests: XCTestCase {
             XCTAssertFalse(bar.stopButton.isEnabled, "Stop button must stay disabled after \(testCase.name)")
             XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay hidden on inline failure \(testCase.name)")
             XCTAssertEqual(announcements.count, 1, "Expected one VoiceOver announcement for \(testCase.name)")
-            XCTAssertEqual(announcements.first?.0, expectedMessage)
+            let expectedDestination = VoiceSpeechController.setupDestination(for: testCase.expectedFailure)
+            let expectedAnnouncement: String
+            if let expectedDestination {
+                let actionTitle = InlineSpeechControlBar.recoveryActionCopy(
+                    for: expectedDestination,
+                    localization: loc
+                ).title
+                expectedAnnouncement = "\(expectedMessage). \(loc.s("voice.hud.announced.actionAvailable", actionTitle))"
+                XCTAssertFalse(bar.recoveryButton.isHidden, "Recoverable failure \(testCase.name) must show recovery button")
+                XCTAssertTrue(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+            } else {
+                expectedAnnouncement = expectedMessage
+                XCTAssertTrue(bar.recoveryButton.isHidden, "Non-recoverable failure \(testCase.name) must hide recovery button")
+                XCTAssertFalse(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+            }
+            XCTAssertEqual(announcements.first?.0, expectedAnnouncement)
             XCTAssertEqual(announcements.first?.1, .high)
         }
     }
@@ -1281,7 +1296,14 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(bar.statusLabel.toolTip, expectedMessage)
         XCTAssertFalse(bar.statusLabel.isHidden)
         XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay hidden on inline mid-utterance failure")
-        XCTAssertEqual(announcements.last?.0, expectedMessage)
+        XCTAssertFalse(bar.recoveryButton.isHidden, "Output device unavailable must show Sound Settings recovery button")
+        XCTAssertEqual(bar.activeRecoveryDestination, .soundSettings)
+        let expectedActionTitle = InlineSpeechControlBar.recoveryActionCopy(
+            for: .soundSettings,
+            localization: loc
+        ).title
+        let expectedAnnouncement = "\(expectedMessage). \(loc.s("voice.hud.announced.actionAvailable", expectedActionTitle))"
+        XCTAssertEqual(announcements.last?.0, expectedAnnouncement)
         XCTAssertEqual(announcements.last?.1, .high)
     }
 
@@ -1433,7 +1455,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertNil(bar.statusLabel.toolTip)
 
         // 4. Starting new successful playback clears error and enters Speaking.
-        bar.errorAutoClearDuration = InlineSpeechControlBar.defaultErrorAutoClearDuration
+        bar.errorAutoClearDuration = nil
         _ = session.play(text: "Blocked text")
         waitForCondition { bar.errorMessage == expectedError }
         flag.isSecure = false
@@ -2034,5 +2056,337 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertTrue(pane.speechControlBar.isHidden)
         XCTAssertFalse(pane.isBodyPinnedToSpeechBarForTesting)
         XCTAssertTrue(pane.isBodyPinnedToDividerForTesting)
+    }
+
+    // MARK: - Voice Fallback Notices & Inline Recovery Actions
+
+    func testSpeechPlaybackHandlePropagatesVoiceMetadataAndFallbackWhenHUDSuppressedAndClearsOnTerminal() {
+        _ = NSApplication.shared
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.MissingSynced"
+
+        let backend = InlineSpeechTestBackend()
+        backend.autoEmitsPauseResume = true
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        var observedMetadata: [(String, SpeechVoiceFallbackInfo?)] = []
+
+        let handle = controller.startPlayback("Fallback metadata propagation", suppressHUD: true)
+        _ = handle.addVoiceMetadataObserver { voiceName, fallback in
+            observedMetadata.append((voiceName, fallback))
+        }
+
+        waitForCondition { backend.spokenGenerations.count == 1 && handle.voiceFallback != nil }
+        XCTAssertFalse(hud.isVisible, "suppressHUD playback must keep VoiceHUDPanel hidden")
+        XCTAssertEqual(handle.voiceName, "Samantha")
+        XCTAssertEqual(handle.voiceFallback?.removedVoiceIdentifier, "com.apple.voice.enhanced.en-US.MissingSynced")
+        XCTAssertEqual(handle.voiceFallback?.fallbackVoiceName, "Samantha")
+        XCTAssertEqual(handle.voiceFallback?.source, .synced)
+        XCTAssertTrue(observedMetadata.contains(where: { $0.0 == "Samantha" && $0.1?.source == .synced }))
+
+        // Pause preserves metadata on the handle.
+        controller.togglePause()
+        waitForCondition { handle.state == .paused }
+        XCTAssertEqual(handle.voiceName, "Samantha")
+        XCTAssertEqual(handle.voiceFallback?.source, .synced)
+
+        // Terminal transition clears metadata and observers.
+        handle.stop()
+        waitForCondition { handle.state.isTerminal }
+        XCTAssertTrue(handle.voiceName.isEmpty)
+        XCTAssertNil(handle.voiceFallback)
+    }
+
+    func testSpeechSynthesisFailureSetupDestinationMatchesRecoverabilityExhaustively() {
+        let allFailures: [SpeechSynthesisFailure] = [
+            .disabled,
+            .emptyText,
+            .exceedsByteLimit(byteCount: 100, limit: 50),
+            .secretRefused,
+            .secureInputActive,
+            .accessibilityUntrusted,
+            .privacyRouteDenied,
+            .noPermittedVoice,
+            .voiceNotPermitted,
+            .synthesizerUnavailable,
+            .localTTSUnavailable,
+            .outputDeviceUnavailable,
+            .routeRecoveryExhausted,
+            .invalidState
+        ]
+
+        for failure in allFailures {
+            let destination = VoiceSpeechController.setupDestination(for: failure)
+            switch failure.recoverability {
+            case .userActionRequired:
+                XCTAssertNotNil(destination, "Expected setup destination for recoverable failure \(failure)")
+            case .notRecoverable:
+                XCTAssertNil(destination, "Expected nil destination for non-recoverable failure \(failure)")
+            }
+        }
+
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .disabled), .voicePreferences)
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .noPermittedVoice), .voicePreferences)
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .voiceNotPermitted), .voicePreferences)
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .localTTSUnavailable), .voicePreferences)
+        XCTAssertEqual(VoiceSpeechController.setupDestination(for: .outputDeviceUnavailable), .soundSettings)
+        XCTAssertEqual(
+            VoiceSpeechController.setupDestination(for: .accessibilityUntrusted),
+            .systemSettings(.accessibility)
+        )
+    }
+
+    func testInlineControlBarRegularFallbackPresentationTooltipActionDispatchAndAnnouncement() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        VoicePreferences.speechSynthesisVoiceIdentifier = nil
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.voice.enhanced.en-US.MissingLocal")
+
+        var announcements: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
+
+        var openedDestinations: [VoiceSetupDestination] = []
+        bar.openSetupDestination = { destination in
+            openedDestinations.append(destination)
+        }
+
+        var presentationChangeCount = 0
+        let session = InlineSpeechSessionController(controlBar: bar, speechController: controller)
+        session.onPresentationChanged = {
+            presentationChangeCount += 1
+        }
+        session.setContentEligibility(isVisible: true, isPlayable: true)
+
+        _ = session.play(text: "Hello DevType local fallback")
+        waitForCondition { backend.spokenGenerations.count == 1 && bar.isShowingFallback }
+
+        let expectedLabel = loc.s("voice.hud.voiceFallback.label", "Samantha")
+        let expectedTooltip = loc.s("voice.hud.voiceFallback.tooltip.local", "MissingLocal", "Samantha")
+        let expectedButtonTitle = loc.s("voice.hud.voicePreferences")
+
+        XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must remain suppressed for on-screen inline bar")
+        XCTAssertFalse(bar.fallbackLabel.isHidden)
+        XCTAssertEqual(bar.fallbackLabel.stringValue, expectedLabel)
+        XCTAssertEqual(bar.fallbackLabel.toolTip, expectedTooltip)
+        XCTAssertFalse(bar.recoveryButton.isHidden)
+        XCTAssertTrue(bar.recoveryButton.isEnabled)
+        XCTAssertEqual(bar.recoveryButton.title, expectedButtonTitle)
+        XCTAssertTrue(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+        XCTAssertGreaterThan(presentationChangeCount, 0)
+
+        // Word progress updates must preserve fallback presentation without duplicating announcements.
+        if let generation = backend.spokenGenerations.first {
+            backend.emit(.willSpeak(utf16Location: 0, utf16Length: 5), generation: generation)
+            flushMainQueue()
+        }
+        XCTAssertTrue(bar.isShowingFallback)
+        XCTAssertFalse(bar.fallbackLabel.isHidden)
+
+        // Clicking recovery button opens Voice Preferences.
+        bar.recoveryButton.performClick(nil)
+        XCTAssertEqual(openedDestinations, [.voicePreferences])
+
+        let expectedAnnouncement = "\(expectedTooltip). \(loc.s("voice.hud.announced.actionAvailable", expectedButtonTitle))"
+        XCTAssertEqual(announcements.filter { $0.0 == expectedAnnouncement }.count, 1)
+
+        // Stopping clears fallback notice and hides recovery button.
+        session.stop()
+        XCTAssertFalse(bar.isShowingFallback)
+        XCTAssertTrue(bar.fallbackLabel.isHidden)
+        XCTAssertTrue(bar.recoveryButton.isHidden)
+        XCTAssertFalse(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+    }
+
+    func testInlineControlBarCompactFallbackFitsPalettePreviewWidthAndOpensVoicePreferences() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.MissingSynced"
+
+        let backend = InlineSpeechTestBackend()
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let controller = makeSpeechController(backend: backend, hud: hud)
+        let pane = PalettePreviewPaneView(
+            frame: NSRect(x: 0, y: 0, width: InlineSearchPanel.previewPaneWidth, height: 320),
+            speechController: controller
+        )
+        let window = makeVisibleWindow(hosting: pane)
+        defer { window.orderOut(nil) }
+
+        var openedDestinations: [VoiceSetupDestination] = []
+        pane.speechControlBar.openSetupDestination = { destination in
+            openedDestinations.append(destination)
+        }
+
+        let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
+        let hit = SearchHit(snippet: snippet, groupID: UUID(), groupName: "General", score: 100)
+        pane.configure(for: .snippet(hit), loc: loc)
+
+        XCTAssertTrue(pane.startSpeechPlaybackIfEligible())
+        waitForCondition { backend.spokenGenerations.count == 1 && pane.speechControlBar.isShowingFallback }
+
+        let bar = pane.speechControlBar
+        let expectedTooltip = loc.s("voice.hud.voiceFallback.tooltip.synced", "MissingSynced", "Samantha")
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(bar.fallbackIndicator.isHidden, "Compact bar must show fallback indicator")
+        XCTAssertEqual(bar.fallbackIndicator.toolTip, expectedTooltip)
+        XCTAssertTrue(bar.fallbackLabel.isHidden, "Compact bar uses compact indicator instead of full label")
+        XCTAssertFalse(bar.recoveryButton.isHidden)
+        XCTAssertEqual(bar.recoveryButton.toolTip, loc.s("voice.hud.voicePreferences"))
+        XCTAssertEqual(bar.recoveryButton.accessibilityLabel(), loc.s("voice.hud.voicePreferences"))
+        XCTAssertTrue(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+
+        // Compact bar must fit within PalettePreviewPaneView's 212pt content width without overflow.
+        let fittingWidth = bar.fittingSize.width
+        XCTAssertLessThanOrEqual(
+            fittingWidth,
+            InlineSearchPanel.previewPaneWidth - 28,
+            "Compact fallback bar must fit within PalettePreviewPaneView without horizontal overflow"
+        )
+
+        bar.recoveryButton.performClick(nil)
+        XCTAssertEqual(openedDestinations, [.voicePreferences])
+        pane.stopSpeechPlayback()
+    }
+
+    func testInlineErrorRecoveryButtonTimingScalingFocusRetentionAndKeyLoop() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let suiteName = "InlineSpeechPlaybackTests.Timing.\(UUID().uuidString)"
+        let originalDefaults = AccessibilityDisplayPreferences.defaults
+        guard let testDefaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Expected isolated UserDefaults suite")
+        }
+        AccessibilityDisplayPreferences.defaults = testDefaults
+        defer {
+            AccessibilityDisplayPreferences.defaults.removePersistentDomain(forName: suiteName)
+            AccessibilityDisplayPreferences.defaults = originalDefaults
+            VoiceHUDPresentationTiming.resetToDefaults()
+        }
+
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+        let bar = InlineSpeechControlBar(compact: false, loc: loc, speechController: controller)
+        let window = makeVisibleWindow(hosting: bar)
+        defer { window.orderOut(nil) }
+
+        // 1. Canonical timing uses VoiceHUDPresentationTiming * AccessibilityDisplayPreferences.messageDuration.multiplier.
+        AccessibilityDisplayPreferences.messageDuration = .standard
+        XCTAssertEqual(
+            bar.resolvedErrorAutoClearDuration(isRecoverable: true),
+            VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: true),
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            bar.resolvedErrorAutoClearDuration(isRecoverable: false),
+            VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: false),
+            accuracy: 0.001
+        )
+
+        AccessibilityDisplayPreferences.messageDuration = .longest
+        XCTAssertEqual(
+            bar.resolvedErrorAutoClearDuration(isRecoverable: true),
+            VoiceHUDPresentationTiming.errorHoldDuration(isRecoverable: true)
+                * AccessibilityDisplayPreferences.messageDuration.multiplier,
+            accuracy: 0.001
+        )
+        AccessibilityDisplayPreferences.messageDuration = .standard
+
+        // 2. Dispatching VoiceSetupDestination on click works for every destination kind.
+        var opened: [VoiceSetupDestination] = []
+        bar.openSetupDestination = { opened.append($0) }
+
+        bar.showError(message: "Accessibility needed", recoveryDestination: .systemSettings(.accessibility))
+        XCTAssertFalse(bar.recoveryButton.isHidden)
+        XCTAssertTrue(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+        bar.recoveryButton.performClick(nil)
+        XCTAssertEqual(opened, [.systemSettings(.accessibility)])
+
+        // 3. Non-recoverable errors hide recoveryButton and exclude it from keyLoopControls.
+        bar.showError(message: "Non-recoverable", recoveryDestination: nil)
+        XCTAssertTrue(bar.recoveryButton.isHidden)
+        XCTAssertFalse(bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton }))
+
+        // 4. Focusing recoveryButton holds the error open past the auto-clear interval, then clears once focus leaves.
+        VoiceHUDPresentationTiming.recoverableErrorHoldDuration = 0.05
+        bar.showError(message: "Check Sound settings", recoveryDestination: .soundSettings)
+        XCTAssertTrue(window.makeFirstResponder(bar.recoveryButton))
+
+        let holdDeadline = Date().addingTimeInterval(0.12)
+        while Date() < holdDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNotNil(bar.errorMessage, "Error must remain visible while recoveryButton holds keyboard focus")
+
+        _ = window.makeFirstResponder(nil)
+        waitForCondition { bar.errorMessage == nil }
+        XCTAssertTrue(bar.recoveryButton.isHidden)
+    }
+
+    func testAIPreviewPanelRecalculatesFittingHeightAndKeyLoopForInlineFallbackAndRecovery() throws {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+
+        AIPreviewPanel.present(
+            input: "hello devtype world",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            loc: loc,
+            onReplace: { _, _ in },
+            speechController: controller
+        )
+        defer { AIPreviewPanel.close() }
+
+        waitForCondition { AIPreviewPanel.activeSpeechControlBar?.isHidden == false }
+        let bar = try XCTUnwrap(AIPreviewPanel.activeSpeechControlBar)
+        let focusManager = try XCTUnwrap(AIPreviewPanel.activeFocusManagerForTesting)
+        let panel = try XCTUnwrap(bar.window as? FormKeyablePanel)
+
+        let baselineBarHeight = bar.fittingSize.height
+        let baselinePanelHeight = panel.frame.height
+
+        bar.showError(
+            message: loc.s(SpeechSynthesisFailure.outputDeviceUnavailable.localizationKey),
+            recoveryDestination: .soundSettings,
+            isEnabled: true
+        )
+        flushMainQueue()
+
+        let expandedBarHeight = bar.fittingSize.height
+        XCTAssertGreaterThan(
+            expandedBarHeight,
+            baselineBarHeight,
+            "Regular inline bar must expand vertically to host the recovery button row without clipping"
+        )
+        XCTAssertGreaterThanOrEqual(
+            panel.frame.height,
+            baselinePanelHeight,
+            "AIPreviewPanel must recalculate compact fitting height when inline recovery row appears"
+        )
+        XCTAssertTrue(
+            bar.keyLoopControls.contains(where: { $0 === bar.recoveryButton })
+        )
+        XCTAssertTrue(
+            focusManager.activeViews.contains(where: { $0 === bar.recoveryButton }),
+            "AIPreviewPanel key-view loop must include recoveryButton when visible"
+        )
     }
 }
