@@ -263,12 +263,25 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         XCTAssertTrue(controller.localTTSModelField.delegate === controller)
         XCTAssertTrue(controller.localTTSVoiceField.delegate === controller)
 
+        let initialEndpoint = VoicePreferences.localTTSEndpoint.absoluteString
         let updatedEndpoint = "http://127.0.0.1:9911/v1/audio/speech"
         controller.localTTSEndpointField.stringValue = "  \(updatedEndpoint)  "
         controller.controlTextDidEndEditing(
             Notification(
                 name: NSControl.textDidEndEditingNotification,
                 object: controller.localTTSEndpointField
+            )
+        )
+        XCTAssertEqual(
+            VoicePreferences.localTTSEndpoint.absoluteString,
+            initialEndpoint,
+            "Endpoint field must not commit on focus loss"
+        )
+        let endpointAction = try XCTUnwrap(controller.localTTSEndpointField.action)
+        XCTAssertTrue(
+            controller.localTTSEndpointField.sendAction(
+                endpointAction,
+                to: controller.localTTSEndpointField.target
             )
         )
         XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, updatedEndpoint)
@@ -315,18 +328,26 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.localTTSVoice, VoicePreferences.defaultLocalTTSVoice)
         XCTAssertEqual(controller.localTTSVoiceField.stringValue, VoicePreferences.defaultLocalTTSVoice)
 
-        // Invalid endpoint followed by back-to-back action and end-editing shows only one alert.
+        // Invalid endpoint does not alert on focus loss and retains trimmed draft on action commit.
         var alertCount = 0
+        #if DEBUG
+        let previousPresenter = DevTypeAlert.presenterOverride
         DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
             alertCount += 1
         }
-        controller.localTTSEndpointField.stringValue = "https://api.openai.com/v1/audio/speech"
+        defer { DevTypeAlert.presenterOverride = previousPresenter }
+        #endif
+        let invalidEndpoint = "https://api.openai.com/v1/audio/speech"
+        controller.localTTSEndpointField.stringValue = "  \(invalidEndpoint)  "
         controller.controlTextDidEndEditing(
             Notification(
                 name: NSControl.textDidEndEditingNotification,
                 object: controller.localTTSEndpointField
             )
         )
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, updatedEndpoint)
+
         let action = try XCTUnwrap(controller.localTTSEndpointField.action)
         XCTAssertTrue(
             controller.localTTSEndpointField.sendAction(
@@ -336,8 +357,112 @@ final class LocalTTSPreferencesAndLifecycleTests: XCTestCase {
         )
         XCTAssertEqual(alertCount, 1)
         XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, updatedEndpoint)
-        XCTAssertEqual(controller.localTTSEndpointField.stringValue, updatedEndpoint)
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, invalidEndpoint)
         XCTAssertEqual(controller.localTTSReadinessDisplayState, .invalidEndpoint)
+    }
+
+    @MainActor
+    func testInvalidEndpointDraftRetainedBlocksProbeAndRecoversOnSavedLoopbackURL() throws {
+        _ = NSApplication.shared
+        var alertCount = 0
+        #if DEBUG
+        let previousPresenter = DevTypeAlert.presenterOverride
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            handler?(0)
+        }
+        defer { DevTypeAlert.presenterOverride = previousPresenter }
+        #endif
+
+        let controller = VoicePreferencesViewController()
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        let savedEndpoint = VoicePreferences.localTTSEndpoint.absoluteString
+        let invalidEndpoint = "https://api.openai.com/v1/audio/speech"
+        let probeButton = try XCTUnwrap(controller.localTTSProbeButton)
+
+        // Focus loss followed by Check Readiness must keep the invalid draft and skip probing.
+        controller.localTTSEndpointField.stringValue = "  \(invalidEndpoint)  "
+        controller.controlTextDidEndEditing(
+            Notification(
+                name: NSControl.textDidEndEditingNotification,
+                object: controller.localTTSEndpointField
+            )
+        )
+        XCTAssertEqual(alertCount, 0)
+
+        probeButton.performClick(nil)
+
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertEqual(VoicePreferences.localTTSEndpoint.absoluteString, savedEndpoint)
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, invalidEndpoint)
+        XCTAssertEqual(controller.localTTSReadinessDisplayState, .invalidEndpoint)
+        XCTAssertNil(controller.localTTSReadinessTask, "Invalid endpoint must not trigger a readiness probe")
+
+        // Reload must preserve the invalid endpoint draft while .invalidEndpoint is displayed.
+        controller.reload()
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, invalidEndpoint)
+        XCTAssertEqual(controller.localTTSReadinessDisplayState, .invalidEndpoint)
+
+        // Restoring the saved loopback URL clears .invalidEndpoint back to .idle and refreshes the pill.
+        let loc = LocalizationManager.shared
+        controller.localTTSEndpointField.stringValue = savedEndpoint
+        XCTAssertTrue(controller.commitLocalTTSEndpointField())
+        XCTAssertEqual(controller.localTTSEndpointField.stringValue, savedEndpoint)
+        XCTAssertEqual(controller.localTTSReadinessDisplayState, .idle)
+        XCTAssertEqual(
+            controller.localTTSStatusPill?.accessibilityLabel(),
+            loc.s(LocalTTSReadinessDisplayState.idle.statusKey)
+        )
+
+        // Clicking Check Readiness after restoring the valid loopback URL starts a probe.
+        probeButton.performClick(nil)
+        XCTAssertEqual(controller.localTTSReadinessDisplayState, .checking)
+        XCTAssertNotNil(controller.localTTSReadinessTask)
+    }
+
+    @MainActor
+    func testDisablingReadAloudHidesLocalTTSCardDisablesSwitchCancelsProbeAndIgnoresToggle() throws {
+        _ = NSApplication.shared
+        VoicePreferences.resetAllForTesting()
+        let controller = VoicePreferencesViewController()
+        defer { controller.retireLiveOperations() }
+        _ = controller.view
+        controller.reload()
+
+        let localTTSCard = try XCTUnwrap(controller.localTTSCard)
+        XCTAssertFalse(localTTSCard.isHidden)
+        XCTAssertTrue(controller.localTTSUseProviderSwitch.isEnabled)
+        XCTAssertEqual(VoicePreferences.speechSynthesisProvider, .appleSpeech)
+
+        controller.refreshLocalTTSReadiness()
+        XCTAssertNotNil(controller.localTTSReadinessTask)
+
+        // Turning Read Aloud off hides the Local Neural Speech card, disables the switch,
+        // and cancels any in-flight readiness probe.
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        XCTAssertTrue(localTTSCard.isHidden)
+        XCTAssertFalse(controller.localTTSUseProviderSwitch.isEnabled)
+        XCTAssertNil(controller.localTTSReadinessTask)
+
+        // Programmatically toggling the Local Neural Speech switch while Read Aloud is disabled
+        // must not mutate the provider preference and must resync the switch state.
+        controller.localTTSUseProviderSwitch.state = .on
+        controller.localTTSUseProviderSwitchChanged(controller.localTTSUseProviderSwitch)
+
+        XCTAssertEqual(VoicePreferences.speechSynthesisProvider, .appleSpeech)
+        XCTAssertEqual(controller.localTTSUseProviderSwitch.state, .off)
+
+        // Re-enabling Read Aloud restores the card and switch interactivity.
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        XCTAssertFalse(localTTSCard.isHidden)
+        XCTAssertTrue(controller.localTTSUseProviderSwitch.isEnabled)
     }
 
     @MainActor
