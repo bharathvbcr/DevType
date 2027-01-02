@@ -138,11 +138,15 @@ extension VoicePreferencesViewController {
         let currentSaved = VoicePreferences.localTTSEndpoint.absoluteString
         if trimmed == currentSaved {
             localTTSEndpointField.stringValue = currentSaved
+            if localTTSReadinessDisplayState == .invalidEndpoint {
+                localTTSReadinessDisplayState = .idle
+                applyLocalTTSReadinessPresentation()
+            }
             return true
         }
         invalidateLocalTTSReadiness(resetPresentation: true)
         guard let url = Self.validateAndSaveLocalTTSEndpoint(trimmed) else {
-            localTTSEndpointField.stringValue = currentSaved
+            localTTSEndpointField.stringValue = trimmed
             localTTSReadinessDisplayState = .invalidEndpoint
             applyLocalTTSReadinessPresentation(announce: true)
             DevTypeAlert.warn(
@@ -226,6 +230,10 @@ extension VoicePreferencesViewController {
     }
 
     @objc func localTTSUseProviderSwitchChanged(_ sender: NSSwitch) {
+        guard isSpeechSynthesisEnabledForPreview else {
+            applyLocalTTSActiveProviderPresentation()
+            return
+        }
         clearSpeechPreviewError()
         VoicePreferences.speechSynthesisProvider = sender.state == .on ? .localNeuralTTS : .appleSpeech
         if let index = VoicePreferences.SpeechSynthesisProvider.allCases.firstIndex(
