@@ -200,4 +200,37 @@ final class CompetitorExporterRoundTripTests: XCTestCase {
         XCTAssertEqual(plan.kind, .csv)
         XCTAssertEqual(plan.snippetCount, 1)
     }
+
+    func testDevTypeCSVAndTSVRoundTripPreservesLiteralCompetitorLikeTokensVerbatim() throws {
+        let literalBody = "Keep {clip} {dd} {?Field} {^} %Y-%m-%d %@+1D% %V verbatim"
+        let groups = [
+            SnippetGroup(name: "Verbatim", snippets: [
+                SnippetModel(
+                    title: "Literal Macro Examples",
+                    triggerKeyword: ";lit",
+                    replacementText: literalBody
+                )
+            ])
+        ]
+
+        for (format, fileName) in [(SnippetExporter.Format.csv, "devtype-literal.csv"), (.tsv, "devtype-literal.tsv")] {
+            let payload = try SnippetExporter.export(from: groups, format: format)
+            let fileURL = root.appendingPathComponent(fileName)
+            try payload.data.write(to: fileURL)
+
+            let imported = try CSVImporter.importFile(fileURL)
+            XCTAssertEqual(imported.snippetCount, 1)
+            let snippet = try XCTUnwrap(imported.groups.first?.snippets.first)
+            XCTAssertEqual(snippet.replacementText, literalBody)
+            XCTAssertTrue(
+                imported.diagnostics.isEmpty,
+                "Native DevType \(fileName) must not emit placeholder diagnostics"
+            )
+
+            let plan = try SnippetImporter.prepareImport(from: fileURL)
+            XCTAssertEqual(plan.kind, .csv)
+            XCTAssertEqual(plan.groups.first?.snippets.first?.replacementText, literalBody)
+            XCTAssertTrue(plan.diagnostics.isEmpty)
+        }
+    }
 }

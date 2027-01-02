@@ -1251,4 +1251,172 @@ final class UnifiedImportersTests: XCTestCase {
             SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
         )
     }
+
+    // MARK: - Tabular Auto-Detection & Competitor Macro Translation
+
+    func testTypinatorTabDelimitedTextTranslatesMacrosAndEmitsDiagnostics() throws {
+        let dir = try makeTempDir("typinator-tab-txt")
+        defer { removeTempDir(dir) }
+
+        let txt = [
+            ";typ\tPaste {clip} on {dd} for {?Field} {^}",
+            ";approx\tNow {longtime} and wait {delay:1}"
+        ].joined(separator: "\n") + "\n"
+        let fileURL = dir.appendingPathComponent("TypinatorSet.txt")
+        try txt.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(SnippetImporter.detectKind(at: fileURL), .csv)
+
+        let plan = try SnippetImporter.prepareImport(from: fileURL)
+        XCTAssertEqual(plan.kind, .csv)
+        XCTAssertEqual(plan.snippetCount, 2)
+
+        let snippets = plan.groups.flatMap(\.snippets)
+        let typ = try XCTUnwrap(snippets.first { $0.triggerKeyword == ";typ" })
+        XCTAssertEqual(
+            typ.replacementText,
+            "Paste {{clipboard}} on {{date:day}} for \(FillInBuilder.fillText(name: "Field", defaultValue: "")) {{cursor}}"
+        )
+
+        let translatedDiag = try XCTUnwrap(plan.diagnostics.first {
+            $0.snippetID == typ.id && $0.severity == .translated && $0.reason == .placeholderTranslated
+        })
+        XCTAssertEqual(translatedDiag.beforePreview, "Paste {clip} on {dd} for {?Field} {^}")
+        XCTAssertEqual(translatedDiag.afterPreview, typ.replacementText)
+
+        let approx = try XCTUnwrap(snippets.first { $0.triggerKeyword == ";approx" })
+        XCTAssertEqual(approx.replacementText, "Now {{date:h:mm:ss a z}} and wait {delay:1}")
+
+        let approxDiag = try XCTUnwrap(plan.diagnostics.first {
+            $0.snippetID == approx.id && $0.severity == .downgraded && $0.reason == .placeholderApproximate
+        })
+        XCTAssertEqual(approxDiag.sourceToken, "{longtime}")
+        XCTAssertEqual(approxDiag.beforePreview, "Now {longtime} and wait {delay:1}")
+        XCTAssertEqual(approxDiag.afterPreview, approx.replacementText)
+
+        let unsupportedDiag = try XCTUnwrap(plan.diagnostics.first {
+            $0.snippetID == approx.id && $0.severity == .downgraded && $0.reason == .unsupportedPlaceholder
+        })
+        XCTAssertEqual(unsupportedDiag.sourceToken, "{delay:1}")
+        XCTAssertEqual(unsupportedDiag.beforePreview, "Now {longtime} and wait {delay:1}")
+        XCTAssertEqual(unsupportedDiag.afterPreview, approx.replacementText)
+
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+    }
+
+    func testPlainNonTabularTextFileIsRejectedWithUpdatedErrorMessage() throws {
+        let dir = try makeTempDir("plain-prose-txt")
+        defer { removeTempDir(dir) }
+
+        let prose = """
+        Hello, world. This is a plain text note, not a snippet table.
+        It even mentions a semicolon; still just ordinary prose.
+        """
+        let proseURL = dir.appendingPathComponent("notes.txt")
+        try prose.write(to: proseURL, atomically: true, encoding: .utf8)
+
+        XCTAssertNil(SnippetImporter.detectKind(at: proseURL))
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: proseURL)) { error in
+            guard case SnippetImporter.ImportError.unrecognizedSource = error else {
+                return XCTFail("Expected unrecognizedSource, got \(error)")
+            }
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains(".tsv"), "Error description should mention .tsv: \(message)")
+            XCTAssertTrue(
+                message.contains("tab-delimited .txt"),
+                "Error description should mention tab-delimited .txt: \(message)"
+            )
+        }
+
+        // Indented prose with a leading tab on one line must also be rejected.
+        let indentedProse = "\tIndented first paragraph.\nSecond line without tabs.\n"
+        let indentedURL = dir.appendingPathComponent("indented.txt")
+        try indentedProse.write(to: indentedURL, atomically: true, encoding: .utf8)
+        XCTAssertNil(SnippetImporter.detectKind(at: indentedURL))
+
+        // Resource budget enforcement during .txt sniffing.
+        let tabularURL = dir.appendingPathComponent("budget.txt")
+        try ";a\tHello world\n".write(to: tabularURL, atomically: true, encoding: .utf8)
+        let tinyLimits = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 4,
+            maxSnippetCount: 10
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: tabularURL, limits: tinyLimits)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+    }
+
+    func testSemicolonDelimitedCSVsAndTextExpanderTokensTranslateCleanly() throws {
+        let dir = try makeTempDir("semicolon-csv")
+        defer { removeTempDir(dir) }
+
+        // 2-column headerless semicolon CSV with commas inside replacement cells
+        let twoColCSV = """
+        :today;Today, %Y-%m-%d
+        :tmrw;Tomorrow, %@+1D%%Y-%m-%d (week %V)
+        """
+        let twoColURL = dir.appendingPathComponent("eu-two-col.csv")
+        try twoColCSV.write(to: twoColURL, atomically: true, encoding: .utf8)
+
+        let twoColPlan = try SnippetImporter.prepareImport(from: twoColURL)
+        XCTAssertEqual(twoColPlan.kind, .csv)
+        XCTAssertEqual(twoColPlan.snippetCount, 2)
+
+        let twoColSnippets = twoColPlan.groups.flatMap(\.snippets)
+        let today = try XCTUnwrap(twoColSnippets.first { $0.triggerKeyword == ":today" })
+        XCTAssertEqual(today.replacementText, "Today, %date:yyyy-MM-dd%")
+
+        let tmrw = try XCTUnwrap(twoColSnippets.first { $0.triggerKeyword == ":tmrw" })
+        XCTAssertEqual(tmrw.replacementText, "Tomorrow, %date:yyyy-MM-dd:+1D% (week %V)")
+
+        let unsupported = try XCTUnwrap(twoColPlan.diagnostics.first {
+            $0.snippetID == tmrw.id && $0.severity == .downgraded && $0.reason == .unsupportedPlaceholder
+        })
+        XCTAssertEqual(unsupported.sourceToken, "%V")
+        XCTAssertEqual(unsupported.beforePreview, "Tomorrow, %@+1D%%Y-%m-%d (week %V)")
+        XCTAssertEqual(unsupported.afterPreview, tmrw.replacementText)
+        XCTAssertTrue(twoColPlan.diagnostics.contains {
+            $0.snippetID == tmrw.id && $0.severity == .translated && $0.reason == .placeholderTranslated
+        })
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: twoColPlan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: twoColPlan.diagnostics)
+        )
+
+        // 3-column headerless semicolon CSV
+        let threeColCSV = """
+        :addr;123 Main St, Suite 4;Work Address
+        :greet;Hello, world!;Greeting
+        """
+        let threeColURL = dir.appendingPathComponent("eu-three-col.csv")
+        try threeColCSV.write(to: threeColURL, atomically: true, encoding: .utf8)
+
+        let threeColPlan = try SnippetImporter.prepareImport(from: threeColURL)
+        XCTAssertEqual(threeColPlan.snippetCount, 2)
+        let addr = try XCTUnwrap(threeColPlan.groups.flatMap(\.snippets).first { $0.triggerKeyword == ":addr" })
+        XCTAssertEqual(addr.replacementText, "123 Main St, Suite 4")
+        XCTAssertEqual(addr.label, "Work Address")
+
+        // Headered semicolon CSV with ordinary code braces (JSON & Swift closures)
+        let headeredCSV = """
+        trigger;replacement;label;group
+        :json;{"name": "Alex", "items": [1, 2]};JSON Template;Code
+        :swift;items.map { $0.uppercased() };Swift Closure;Code
+        """
+        let headeredURL = dir.appendingPathComponent("eu-headered.csv")
+        try headeredCSV.write(to: headeredURL, atomically: true, encoding: .utf8)
+
+        let headeredPlan = try SnippetImporter.prepareImport(from: headeredURL)
+        XCTAssertEqual(headeredPlan.snippetCount, 2)
+        let codeGroup = try XCTUnwrap(headeredPlan.groups.first { $0.name == "Code" })
+        let jsonSnippet = try XCTUnwrap(codeGroup.snippets.first { $0.triggerKeyword == ":json" })
+        XCTAssertEqual(jsonSnippet.replacementText, "{\"name\": \"Alex\", \"items\": [1, 2]}")
+        let swiftSnippet = try XCTUnwrap(codeGroup.snippets.first { $0.triggerKeyword == ":swift" })
+        XCTAssertEqual(swiftSnippet.replacementText, "items.map { $0.uppercased() }")
+        XCTAssertTrue(headeredPlan.diagnostics.isEmpty, "Ordinary code braces must not emit placeholder diagnostics")
+    }
 }
