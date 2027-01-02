@@ -86,6 +86,7 @@
 "alert.import.failed.liveMacOSEmpty" = "この Mac の環境設定に macOS のテキスト置換が見つかりませんでした。最近の macOS では DevType が直接読み取れない場所に保存されています。読み込むには、システム設定 > キーボード > テキスト置換 で項目を選択してデスクトップにドラッグし、保存された .plist ファイルをインポートしてください。";
 "alert.import.failed.schema" = "このスニペットファイルは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
 "alert.import.failed.malformed" = "選択したスニペットデータを解析できませんでした。ソースファイルを修復するか別のコピーを選択して、再試行してください。";
+"alert.import.failed.aTextSQLiteUnsupported" = "この aText データベースは暗号化されているか未対応の形式のため、DevType から直接読み込めません。aText を開いてスニペットを .atext ファイルとして書き出し、そのファイルをインポートしてください。";
 "alert.import.failed.access" = "選択した項目を読み込めませんでした。アクセス権を確認するか、読み込み可能なコピーを選択して再試行してください。";
 "alert.import.failed.limit.files" = "安全にインポートできるファイル数を超えています。小さいエクスポートを選ぶか、複数回に分けてください。";
 "alert.import.failed.limit.bytes" = "安全にインポートできるデータ量を超えています。小さいエクスポートを選ぶか、複数回に分けてください。";

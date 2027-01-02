@@ -390,6 +390,7 @@ final class LocalizationParityTests: XCTestCase {
             "alert.import.failed.empty",
             "alert.import.failed.schema",
             "alert.import.failed.malformed",
+            "alert.import.failed.aTextSQLiteUnsupported",
             "alert.import.failed.access",
             "alert.import.failed.limit.files",
             "alert.import.failed.limit.bytes",

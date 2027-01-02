@@ -741,6 +741,8 @@ enum SnippetImportFlow {
                 return loc.s("alert.import.failed.schema")
             case .malformedSource, .unsafeArchiveEntry:
                 return loc.s("alert.import.failed.malformed")
+            case .unsupportedATextSQLiteStore:
+                return loc.s("alert.import.failed.aTextSQLiteUnsupported")
             case .attachmentCommitFailed:
                 return loc.s("alert.import.saveFailed.generic")
             case .libraryCommitFailed:

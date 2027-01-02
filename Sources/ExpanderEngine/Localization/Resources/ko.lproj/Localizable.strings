@@ -88,6 +88,7 @@
 "alert.import.failed.liveMacOSEmpty" = "이 Mac의 환경설정에서 macOS 텍스트 대치를 찾지 못했습니다. 최신 macOS는 DevType이 직접 읽을 수 없는 위치에 저장합니다. 가져오려면 시스템 설정 > 키보드 > 텍스트 대치에서 항목을 선택해 데스크탑으로 드래그하여 .plist 파일로 저장한 다음 그 파일을 가져오세요.";
 "alert.import.failed.schema" = "이 스니펫 파일은 더 새로운 DevType 버전에서 생성되었습니다. 가져오기 전에 DevType을 업데이트하세요.";
 "alert.import.failed.malformed" = "선택한 스니펫 데이터를 분석할 수 없습니다. 소스 파일을 수정하거나 다른 사본을 선택한 후 재시도하세요.";
+"alert.import.failed.aTextSQLiteUnsupported" = "이 aText 데이터베이스는 암호화되었거나 인식할 수 없는 형식이라 DevType이 직접 읽을 수 없습니다. aText를 열어 스니펫을 .atext 파일로 내보낸 다음 그 파일을 가져오세요.";
 "alert.import.failed.access" = "선택한 항목을 읽을 수 없습니다. 접근 권한을 확인하거나 읽을 수 있는 사본을 선택한 후 재시도하세요.";
 "alert.import.failed.limit.files" = "안전하게 가져오기에는 파일이 너무 많습니다. 더 작은 내보내기를 선택하거나 여러 번으로 나누어 가져오세요.";
 "alert.import.failed.limit.bytes" = "안전하게 가져오기에는 데이터가 너무 많습니다. 더 작은 내보내기를 선택하거나 여러 번으로 나누어 가져오세요.";
