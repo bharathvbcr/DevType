@@ -2660,4 +2660,113 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         await speechController.stopForDictationHandoff()
     }
+
+    func testMissingVoiceFallbackSetupActionStopsActiveSpeechAndKeepsHUDHiddenOnFollowUpProgress() async {
+        _ = NSApplication.shared
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.MissingSynced"
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        var openedDestinations: [VoiceSetupDestination] = []
+        hud.openSetupDestination = { openedDestinations.append($0) }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            localization: LocalizationManager.shared
+        )
+
+        await speechController.speak("Fallback active playback").value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+
+        hud.recoverButtonForTesting.performClick(nil)
+
+        XCTAssertEqual(openedDestinations, [.voicePreferences])
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+
+        // A follow-up word progress event must not re-present the floating HUD over Preferences.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 8), generation: gen)
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(hud.isVisible, "Follow-up .willSpeak must not re-show the HUD over Preferences")
+        XCTAssertFalse(speechController.isSpeaking)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+    }
+
+    func testMissingVoiceFallbackSetupActionStopsPausedSpeechAndReturnsCoordinatorToIdle() async {
+        _ = NSApplication.shared
+        let savedSyncedVoice = VoicePreferences.speechSynthesisVoiceIdentifier
+        let savedLocalOverride = VoicePreferences.localSpeechVoiceOverride
+        defer {
+            VoicePreferences.speechSynthesisVoiceIdentifier = savedSyncedVoice
+            VoicePreferences.localSpeechVoiceOverride = savedLocalOverride
+        }
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.enhanced.en-US.MissingSynced"
+
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        var openedDestinations: [VoiceSetupDestination] = []
+        hud.openSetupDestination = { openedDestinations.append($0) }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            localization: LocalizationManager.shared
+        )
+
+        await speechController.speak("Fallback paused playback").value
+        await yieldMainActor(for: 0.08)
+
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(speechController.isPaused)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertFalse(hud.recoverButtonForTesting.isHidden)
+
+        hud.recoverButtonForTesting.performClick(nil)
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertEqual(openedDestinations, [.voicePreferences])
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(speechController.isPaused)
+        XCTAssertFalse(hud.isVisible)
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+    }
 }
