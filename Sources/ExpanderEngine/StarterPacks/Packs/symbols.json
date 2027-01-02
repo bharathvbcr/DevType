@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 3,
+  "groups": [
+    {
+      "name": "Symbols",
+      "enabled": true,
+      "symbol": "command",
+      "colorHex": "#AF52DE",
+      "starterPackID": "starter.symbols",
+      "includeApps": [],
+      "excludeApps": [],
+      "snippets": [
+        { "title": "Right arrow (→)", "triggerKeyword": ";->", "replacementText": "→", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Left arrow (←)", "triggerKeyword": ";<-", "replacementText": "←", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Double right arrow (⇒)", "triggerKeyword": ";=>", "replacementText": "⇒", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Double left arrow (⇐)", "triggerKeyword": ";<=", "replacementText": "⇐", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Em dash (—)", "triggerKeyword": ";--", "replacementText": "—", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Ellipsis (…)", "triggerKeyword": ";...", "replacementText": "…", "isCaseSensitive": true, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Command key (⌘)", "triggerKeyword": ";cmd", "replacementText": "⌘", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Option key (⌥)", "triggerKeyword": ";opt", "replacementText": "⌥", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Shift key (⇧)", "triggerKeyword": ";shift", "replacementText": "⇧", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Control key (⌃)", "triggerKeyword": ";ctrl", "replacementText": "⌃", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Return key (⏎)", "triggerKeyword": ";ret", "replacementText": "⏎", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Degree (°)", "triggerKeyword": ";deg", "replacementText": "°", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Plus-minus (±)", "triggerKeyword": ";pm", "replacementText": "±", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Not equal (≠)", "triggerKeyword": ";neq", "replacementText": "≠", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Approximately equal (≈)", "triggerKeyword": ";approx", "replacementText": "≈", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Infinity (∞)", "triggerKeyword": ";inf", "replacementText": "∞", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Copyright (©)", "triggerKeyword": ";copy", "replacementText": "©", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Trademark (™)", "triggerKeyword": ";tm", "replacementText": "™", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Registered (®)", "triggerKeyword": ";reg", "replacementText": "®", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Checkmark (✓)", "triggerKeyword": ";check", "replacementText": "✓", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Cross mark (✗)", "triggerKeyword": ";cross", "replacementText": "✗", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Bullet (•)", "triggerKeyword": ";bullet", "replacementText": "•", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true }
+      ]
+    }
+  ]
+}

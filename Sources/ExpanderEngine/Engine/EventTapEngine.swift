@@ -246,6 +246,9 @@ public final class EventTapEngine {
     let matchStateLock = UnfairLock()
     var _matchSnapshot: SnippetMatchSnapshot = .empty
     var _snapshotRevision: UInt64 = 0
+    /// Immutable auto-correction rules baked into every `SnippetMatchSnapshot` so the tap
+    /// callback never reads `UserDefaults` or allocates on keystrokes. Guarded by `matchStateLock`.
+    var _autoCorrectionRules: AutoCorrectionRuleSet = AutoCorrectionPreferences.currentRuleSet()
     /// Serializes matcher builds started on the main thread. The `snippets` setter stays
     /// synchronous; only `applySnippetSnapshot` hops, and only when the caller is main.
     let snapshotQueue = DispatchQueue(label: "com.devtype.snippet-snapshot", qos: .userInitiated)

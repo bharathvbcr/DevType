@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 3,
+  "groups": [
+    {
+      "name": "Emoji",
+      "enabled": true,
+      "symbol": "face.smiling",
+      "colorHex": "#FF9F0A",
+      "starterPackID": "starter.emoji",
+      "includeApps": [],
+      "excludeApps": [],
+      "snippets": [
+        { "title": "Thumbs up", "triggerKeyword": ":thumbsup:", "replacementText": "👍", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Rocket", "triggerKeyword": ":rocket:", "replacementText": "🚀", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Fire", "triggerKeyword": ":fire:", "replacementText": "🔥", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Party popper", "triggerKeyword": ":tada:", "replacementText": "🎉", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Check mark", "triggerKeyword": ":check:", "replacementText": "✅", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Warning", "triggerKeyword": ":warn:", "replacementText": "⚠️", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Sparkles", "triggerKeyword": ":sparkles:", "replacementText": "✨", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Eyes", "triggerKeyword": ":eyes:", "replacementText": "👀", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Red heart", "triggerKeyword": ":heart:", "replacementText": "❤️", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Hundred points", "triggerKeyword": ":100:", "replacementText": "💯", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Light bulb", "triggerKeyword": ":bulb:", "replacementText": "💡", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Bug", "triggerKeyword": ":bug:", "replacementText": "🐛", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Wrench", "triggerKeyword": ":wrench:", "replacementText": "🔧", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Memo", "triggerKeyword": ":memo:", "replacementText": "📝", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Clap", "triggerKeyword": ":clap:", "replacementText": "👏", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Folded hands", "triggerKeyword": ":pray:", "replacementText": "🙏", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Smile", "triggerKeyword": ":smile:", "replacementText": "😄", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Wave", "triggerKeyword": ":wave:", "replacementText": "👋", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Coffee", "triggerKeyword": ":coffee:", "replacementText": "☕️", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true },
+        { "title": "Shrug", "triggerKeyword": ":shrug:", "replacementText": "🤷", "isCaseSensitive": false, "requireWordBoundary": false, "delimiterModeOverride": "immediate", "isPlainText": true, "enabled": true }
+      ]
+    }
+  ]
+}

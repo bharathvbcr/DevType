@@ -41,6 +41,9 @@ public final class SnippetMatchSnapshot {
     /// Precompiled `LinearRegex` window-title and exec-path scope rules keyed by snippet ID.
     /// Compiled once per snapshot so the `CGEventTap` keystroke path never compiles regexes.
     public let compiledScopeRules: [UUID: CompiledScopeRules]
+    /// Immutable real-time auto-correction evaluator built once per snapshot so the keystroke
+    /// callback performs zero allocations or rebuilds.
+    public let autoCorrectionEvaluator: AutoCorrectionEvaluator
 
     /// `frontmostBundleID` is read when a nested reference resolves, not when this snapshot is
     /// built. App scope must not be baked in: one snapshot serves every frontmost app. The
@@ -48,7 +51,8 @@ public final class SnippetMatchSnapshot {
     public init(
         snippets: [SnippetModel],
         revision: UInt64 = 0,
-        frontmostBundleID: @escaping () -> String? = { nil }
+        frontmostBundleID: @escaping () -> String? = { nil },
+        autoCorrectionRules: AutoCorrectionRuleSet = .disabled
     ) {
         self.snippets = snippets
         let compiledScopes = CompiledScopeRules.buildTable(for: snippets)
@@ -68,6 +72,7 @@ public final class SnippetMatchSnapshot {
             snippets: snippets,
             frontmostBundleID: frontmostBundleID
         )
+        self.autoCorrectionEvaluator = AutoCorrectionEvaluator(rules: autoCorrectionRules)
         self.revision = revision
 
         var browsers: Set<BrowserURLBridge.SupportedBrowser> = []

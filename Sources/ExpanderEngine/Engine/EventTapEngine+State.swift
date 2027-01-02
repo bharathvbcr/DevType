@@ -20,6 +20,7 @@ extension EventTapEngine {
             matchStateLock.lock()
             let revision = _snapshotRevision &+ 1
             _snapshotRevision = revision
+            let activeAutoCorrectionRules = _autoCorrectionRules
             matchStateLock.unlock()
 
             // Secrets are filtered out here, at the one door into the matcher, rather than at the
@@ -38,7 +39,8 @@ extension EventTapEngine {
             let snapshot = SnippetMatchSnapshot(
                 snippets: matchable,
                 revision: revision,
-                frontmostBundleID: { [weak self] in self?.cachedFrontmostBundleID }
+                frontmostBundleID: { [weak self] in self?.cachedFrontmostBundleID },
+                autoCorrectionRules: activeAutoCorrectionRules
             )
 
             // Kept **unfiltered** for `silentNoExpandDiagnostics()` only. The matcher must never
@@ -65,6 +67,42 @@ extension EventTapEngine {
                 scheduleBrowserURLRefreshIfNeeded(for: frontmostContext, snapshot: snapshot)
             }
         }
+    }
+
+    /// Active auto-correction rules compiled into `matchSnapshot`.
+    public var autoCorrectionRules: AutoCorrectionRuleSet {
+        get {
+            matchStateLock.lock()
+            defer { matchStateLock.unlock() }
+            return _autoCorrectionRules
+        }
+        set {
+            updateAutoCorrectionRules(newValue)
+        }
+    }
+
+    /// Atomically updates `autoCorrectionRules` and swaps in a fresh `SnippetMatchSnapshot`
+    /// preserving the current snippets so the tap callback sees the new rules with zero rebuilds.
+    public func updateAutoCorrectionRules(_ rules: AutoCorrectionRuleSet) {
+        matchStateLock.lock()
+        _autoCorrectionRules = rules
+        let currentSnippets = _matchSnapshot.snippets
+        let revision = _snapshotRevision &+ 1
+        _snapshotRevision = revision
+        matchStateLock.unlock()
+
+        let snapshot = SnippetMatchSnapshot(
+            snippets: currentSnippets,
+            revision: revision,
+            frontmostBundleID: { [weak self] in self?.cachedFrontmostBundleID },
+            autoCorrectionRules: rules
+        )
+
+        matchStateLock.lock()
+        if snapshot.revision >= _matchSnapshot.revision {
+            _matchSnapshot = snapshot
+        }
+        matchStateLock.unlock()
     }
 
     /// Thread that last ran `applySnippetSnapshot`'s build. Direct `snippets` assignment

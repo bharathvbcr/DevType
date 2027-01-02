@@ -36,7 +36,42 @@ struct SnippetTemplate: Equatable {
     }
 }
 
+/// Curated starter pack entry surfaced alongside individual templates in `SnippetTemplatePanel`.
+struct StarterPackTemplate: Equatable {
+    let descriptor: StarterPackDescriptor
+    let snippetCount: Int
+    let previewTriggers: [String]
+
+    var id: String { descriptor.id }
+    var symbol: String { descriptor.symbol }
+
+    func title(loc: LocalizationManager) -> String {
+        let localized = loc.s(descriptor.titleKey)
+        return localized == descriptor.titleKey ? descriptor.fallbackTitle : localized
+    }
+
+    func description(loc: LocalizationManager) -> String {
+        let localized = loc.s(descriptor.descriptionKey)
+        return localized == descriptor.descriptionKey ? descriptor.fallbackDescription : localized
+    }
+}
+
 enum SnippetTemplateCatalog {
+    /// Bundled opt-in starter packs (Common English Typos, Symbols, Emoji) loaded from
+    /// `StarterPackCatalog` with snippet counts and sample triggers for previewing.
+    static var starterPacks: [StarterPackTemplate] {
+        StarterPackCatalog.all.map { descriptor in
+            let count = StarterPackCatalog.snippetCount(for: descriptor)
+            let previews = StarterPackCatalog.previewSnippets(for: descriptor, limit: 4)
+                .map { "\($0.triggerKeyword) → \($0.replacementText)" }
+            return StarterPackTemplate(
+                descriptor: descriptor,
+                snippetCount: count,
+                previewTriggers: previews
+            )
+        }
+    }
+
     /// Suggested typed triggers for each built-in AI kind (punctuation-leading → instant fire).
     static func defaultTrigger(for kind: AITransformKind) -> String {
         switch kind {

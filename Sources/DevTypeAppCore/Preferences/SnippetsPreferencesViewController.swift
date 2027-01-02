@@ -83,6 +83,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let repetitionSwitch = NSSwitch()
     private let triggerConflictPickerSwitch = NSSwitch()
     var triggerConflictPickerSwitchForTesting: NSSwitch { triggerConflictPickerSwitch }
+    private let doubleInitialCapitalsSwitch = NSSwitch()
+    private let sentenceStartCapSwitch = NSSwitch()
+    private let autoCorrectExcludeField = NSTextField()
+    private let autoCorrectExcludedListStack = NSStackView()
+    private var autoCorrectExclusionActionTargets: [NSObject] = []
+    var doubleInitialCapitalsSwitchForTesting: NSSwitch { doubleInitialCapitalsSwitch }
+    var sentenceStartCapSwitchForTesting: NSSwitch { sentenceStartCapSwitch }
+    var autoCorrectExcludeFieldForTesting: NSTextField { autoCorrectExcludeField }
+    var autoCorrectExcludedListStackForTesting: NSStackView { autoCorrectExcludedListStack }
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
@@ -384,16 +393,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             views: [conflictPickerRow, conflictPickerHint, conflictsLabel, conflictButtons]
         )
 
+        let autoCorrectionCard = buildAutoCorrectionCard()
+
         stack.addArrangedSubview(libraryCard)
         stack.addArrangedSubview(mountedCard)
+        stack.addArrangedSubview(autoCorrectionCard)
         stack.addArrangedSubview(repetitionCard)
         stack.addArrangedSubview(conflictCard)
-        pinWidth(of: [libraryCard, mountedCard, repetitionCard, conflictCard], to: stack)
+        pinWidth(of: [libraryCard, mountedCard, autoCorrectionCard, repetitionCard, conflictCard], to: stack)
     }
 
     override func reload() {
         repetitionSwitch.state = TypedRepetitionPreferences.isActive ? .on : .off
         triggerConflictPickerSwitch.state = EventTapEngine.isTriggerConflictPickerEnabled ? .on : .off
+        refreshAutoCorrectionControls()
         refreshScriptMacrosCard()
         refreshSecretProtectionControls()
         refreshSecretCount()
@@ -401,6 +414,214 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         refreshLibraryLocation()
         refreshMountedFoldersList()
         refreshTriggerConflicts(announceResult: false)
+    }
+
+    // MARK: - Auto-Correction
+
+    private func buildAutoCorrectionCard() -> NSView {
+        let card = makeCard(title: loc.s("prefs.autocorrect.card"), symbol: "textformat.abc")
+
+        let doubleCapRow = makeToggleRow(
+            title: loc.s("prefs.autocorrect.doubleCapitals"),
+            toggle: doubleInitialCapitalsSwitch,
+            action: #selector(doubleInitialCapitalsChanged)
+        )
+        let sentenceRow = makeToggleRow(
+            title: loc.s("prefs.autocorrect.sentenceStart"),
+            toggle: sentenceStartCapSwitch,
+            action: #selector(sentenceStartCapChanged)
+        )
+        let hint = DevTypeTheme.makeLabel(
+            loc.s("prefs.autocorrect.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        hint.translatesAutoresizingMaskIntoConstraints = false
+
+        let excludedHeader = DevTypeTheme.makeLabel(
+            loc.s("prefs.autocorrect.excluded.title"),
+            style: .caption2,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary
+        )
+        excludedHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        autoCorrectExcludeField.placeholderString = loc.s("prefs.autocorrect.excluded.placeholder")
+        autoCorrectExcludeField.bezelStyle = .roundedBezel
+        autoCorrectExcludeField.font = DevTypeTheme.font(style: .caption, family: .monospaced)
+        autoCorrectExcludeField.target = self
+        autoCorrectExcludeField.action = #selector(addAutoCorrectionExclusion)
+        autoCorrectExcludeField.translatesAutoresizingMaskIntoConstraints = false
+        autoCorrectExcludeField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let addButton = CapsuleButton(
+            title: loc.s("prefs.autocorrect.excluded.add"),
+            symbol: "plus",
+            style: .secondary,
+            target: self,
+            action: #selector(addAutoCorrectionExclusion)
+        )
+        let resetButton = CapsuleButton(
+            title: loc.s("prefs.autocorrect.excluded.reset"),
+            symbol: "arrow.counterclockwise",
+            style: .secondary,
+            target: self,
+            action: #selector(resetAutoCorrectionExclusions)
+        )
+        let inputRow = NSStackView(views: [autoCorrectExcludeField, addButton, resetButton])
+        inputRow.orientation = .horizontal
+        inputRow.alignment = .centerY
+        inputRow.spacing = 8
+        inputRow.translatesAutoresizingMaskIntoConstraints = false
+
+        autoCorrectExcludedListStack.orientation = .vertical
+        autoCorrectExcludedListStack.alignment = .leading
+        autoCorrectExcludedListStack.spacing = 6
+        autoCorrectExcludedListStack.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(
+            card,
+            views: [
+                doubleCapRow,
+                sentenceRow,
+                hint,
+                excludedHeader,
+                inputRow,
+                autoCorrectExcludedListStack
+            ]
+        )
+        refreshAutoCorrectionControls()
+        return card
+    }
+
+    private func refreshAutoCorrectionControls() {
+        doubleInitialCapitalsSwitch.state = AutoCorrectionPreferences.isFixDoubleInitialCapitalsEnabled(
+            defaults: defaults
+        ) ? .on : .off
+        sentenceStartCapSwitch.state = AutoCorrectionPreferences.isCapitalizeSentenceStartsEnabled(
+            defaults: defaults
+        ) ? .on : .off
+        refreshAutoCorrectionExcludedList()
+    }
+
+    private func refreshAutoCorrectionExcludedList() {
+        autoCorrectExclusionActionTargets.removeAll()
+        for subview in autoCorrectExcludedListStack.arrangedSubviews {
+            autoCorrectExcludedListStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        let excluded = AutoCorrectionPreferences.excludedBundleIDs(defaults: defaults).sorted()
+        if excluded.isEmpty {
+            let emptyLabel = DevTypeTheme.makeLabel(
+                loc.s("prefs.autocorrect.excluded.empty"),
+                style: .micro,
+                color: DevTypeTheme.textTertiary,
+                wrapping: true
+            )
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            autoCorrectExcludedListStack.addArrangedSubview(emptyLabel)
+            return
+        }
+
+        for bundleID in excluded {
+            let row = makeAutoCorrectionExcludedRow(for: bundleID)
+            autoCorrectExcludedListStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: autoCorrectExcludedListStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeAutoCorrectionExcludedRow(for bundleID: String) -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.windowBackground },
+            border: { DevTypeTheme.cardBorder },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = DevTypeTheme.makeLabel(
+            bundleID,
+            style: .micro,
+            family: .monospaced,
+            color: DevTypeTheme.textPrimary
+        )
+        label.lineBreakMode = .byTruncatingMiddle
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let removeTarget = AutoCorrectionExclusionActionTarget(bundleID: bundleID) { [weak self] id in
+            self?.removeAutoCorrectionExclusion(bundleID: id)
+        }
+        autoCorrectExclusionActionTargets.append(removeTarget)
+        let removeButton = NSButton(
+            image: DevTypeTheme.tintedSymbol("xmark.circle.fill", size: 12, color: DevTypeTheme.textTertiary),
+            target: removeTarget,
+            action: #selector(AutoCorrectionExclusionActionTarget.invoke)
+        )
+        removeButton.isBordered = false
+        removeButton.setAccessibilityLabel(loc.s("prefs.autocorrect.excluded.remove.ax", bundleID))
+
+        let rowStack = NSStackView(views: [label, spacer, removeButton])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .centerY
+        rowStack.spacing = 8
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(rowStack)
+        NSLayoutConstraint.activate([
+            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
+            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8)
+        ])
+        return container
+    }
+
+    private func syncAutoCorrectionRulesToEngine() {
+        let ruleSet = AutoCorrectionPreferences.currentRuleSet(defaults: defaults)
+        EventTapEngine.shared.updateAutoCorrectionRules(ruleSet)
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func doubleInitialCapitalsChanged() {
+        AutoCorrectionPreferences.setFixDoubleInitialCapitalsEnabled(
+            doubleInitialCapitalsSwitch.state == .on,
+            defaults: defaults
+        )
+        syncAutoCorrectionRulesToEngine()
+    }
+
+    @objc private func sentenceStartCapChanged() {
+        AutoCorrectionPreferences.setCapitalizeSentenceStartsEnabled(
+            sentenceStartCapSwitch.state == .on,
+            defaults: defaults
+        )
+        syncAutoCorrectionRulesToEngine()
+    }
+
+    @objc private func addAutoCorrectionExclusion() {
+        let raw = autoCorrectExcludeField.stringValue
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !raw.isEmpty else { return }
+        AutoCorrectionPreferences.addExcludedBundleID(raw, defaults: defaults)
+        autoCorrectExcludeField.stringValue = ""
+        refreshAutoCorrectionExcludedList()
+        syncAutoCorrectionRulesToEngine()
+    }
+
+    private func removeAutoCorrectionExclusion(bundleID: String) {
+        AutoCorrectionPreferences.removeExcludedBundleID(bundleID, defaults: defaults)
+        refreshAutoCorrectionExcludedList()
+        syncAutoCorrectionRulesToEngine()
+    }
+
+    @objc private func resetAutoCorrectionExclusions() {
+        AutoCorrectionPreferences.resetExcludedBundleIDsToDefault(defaults: defaults)
+        refreshAutoCorrectionExcludedList()
+        syncAutoCorrectionRulesToEngine()
     }
 
     // MARK: - Shared & Subscribed Folders
@@ -2707,5 +2928,19 @@ private final class MountRowActionTarget: NSObject {
 
     @objc func invoke(_ sender: AnyObject?) {
         handler(mountID, sender)
+    }
+}
+
+private final class AutoCorrectionExclusionActionTarget: NSObject {
+    private let bundleID: String
+    private let handler: (String) -> Void
+
+    init(bundleID: String, handler: @escaping (String) -> Void) {
+        self.bundleID = bundleID
+        self.handler = handler
+    }
+
+    @objc func invoke() {
+        handler(bundleID)
     }
 }
