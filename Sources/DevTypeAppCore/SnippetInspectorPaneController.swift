@@ -227,6 +227,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     private let imagePathLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
 
     // Rendered Macro Preview strip + inline playback bar
+    private let speechController: VoiceSpeechController
     let speechControlBar: InlineSpeechControlBar
     let speechSession: InlineSpeechSessionController
     private let macroPreviewHeaderRow = NSStackView()
@@ -334,6 +335,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         accessibilityCoordinator: SnippetManagerAccessibilityCoordinator? = nil
     ) {
         self.loc = loc
+        self.speechController = speechController
         // Resolved here: a default argument runs in a nonisolated context and cannot call the
         // coordinator's main-actor initializer.
         self.accessibilityCoordinator = accessibilityCoordinator ?? SnippetManagerAccessibilityCoordinator()
@@ -1155,11 +1157,13 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             macroPreviewTextView.string = displayText
             macroPreviewTextView.scrollToBeginningOfDocument(nil)
         }
-        let isEligibleSnippet = baselineContext.map {
-            !$0.snippet.isSecret && !$0.snippet.isImageSnippet && !$0.snippet.isAITransformSnippet
-        } ?? false
-        let hasSpeakableText = !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canSpeak = isEligibleSnippet && hasSpeakableText
+        let canSpeak: Bool
+        if var candidate = baselineContext?.snippet {
+            candidate.replacementText = text
+            canSpeak = speechController.hasSpeakableText(for: candidate)
+        } else {
+            canSpeak = false
+        }
         speechSession.setContentEligibility(isVisible: canSpeak, isPlayable: canSpeak)
     }
 
